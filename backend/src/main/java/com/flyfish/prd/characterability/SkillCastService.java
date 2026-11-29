@@ -143,7 +143,7 @@ public class SkillCastService {
                 .orElseThrow(() -> new BizException(ErrorCode.CHARACTER_ABILITY_NOT_FOUND));   // 40424
         CastInfo info = prepareCast(characterId, row.getSkillId(), null, costItems);   // 40423 / 40000 / 40937
         List<SkillEffect> effects = requireStateEffects(info.skillId(), info.buffDurationRounds());  // 40938
-        List<CharacterStateDtos.CharacterStateView> states = createStates(characterId, info, effects);
+        List<CharacterStateDtos.CharacterStateView> states = createStates(characterId, null, info, effects);
 
         recordCastLog(userId, characterId, info, null);
         return new CharacterAbilityDtos.SkillCastView(
@@ -185,7 +185,7 @@ public class SkillCastService {
                 row.getSkillId(), cooldownRoundNo);
         List<SkillEffect> effects = requireStateEffects(info.skillId(), info.buffDurationRounds());  // 40938
         List<CharacterStateDtos.CharacterStateView> states =
-                createStates(context.targetCharacterId(), info, effects);
+                createStates(context.targetCharacterId(), targetCampaignCharacterId, info, effects);
 
         recordCastLog(userId, context.targetCharacterId(), info, new CampaignCastRef(
                 campaignId, casterCampaignCharacterId, targetCampaignCharacterId));
@@ -255,7 +255,8 @@ public class SkillCastService {
     @Transactional
     public void castInCampaignToMany(CampaignCastPlan plan, List<CastTarget> targets, String userId) {
         for (CastTarget target : targets) {
-            createStates(target.targetCharacterId(), plan.info(), plan.effects());
+            createStates(target.targetCharacterId(), target.targetCampaignCharacterId(),
+                    plan.info(), plan.effects());
             recordCastLog(userId, target.targetCharacterId(), plan.info(), new CampaignCastRef(
                     plan.campaignId(), plan.casterCampaignCharacterId(), target.targetCampaignCharacterId()));
         }
@@ -409,23 +410,42 @@ public class SkillCastService {
      * `remaining_rounds = 定义值`、`status = ACTIVE`）；**重复施放叠加新行，不合并、不设层数上限**。
      */
     private List<CharacterStateDtos.CharacterStateView> createStates(
-            String targetCharacterId, CastInfo info, List<SkillEffect> effects) {
+            String targetCharacterId, String targetCampaignCharacterId,
+            CastInfo info, List<SkillEffect> effects) {
         LocalDateTime now = LocalDateTime.now();
         List<CharacterStateDtos.CharacterStateView> states = new ArrayList<>(effects.size());
+        // （D161，批次 137）：战役内 NPC 的状态写**状态副本**（实际卡不动）；玩家卡 / 战斗外仍写实际卡。
+        boolean mirror = targetCampaignCharacterId != null && !targetCampaignCharacterId.isBlank()
+                && campaignSnapshotManager.hasSnapshot(targetCampaignCharacterId);
         for (SkillEffect effect : effects) {
-            CharacterStateEntity state = new CharacterStateEntity();
-            state.setStateId(UserService.newId());
-            state.setCharacterId(targetCharacterId);
-            state.setAttrCode(effect.attrCode());
-            state.setModifierValue(effect.numValue());
-            state.setSourceType(BattleBuffSources.SKILL);
-            state.setSourceId(info.skillId());
-            state.setRemainingRounds(info.buffDurationRounds());
-            state.setStatus(CharacterStates.ACTIVE);
-            state.setCreatedAt(now);
-            state.setUpdatedAt(now);
-            characterStateRepository.save(state);
-            states.add(CharacterStateDtos.CharacterStateView.of(state, info.skillName()));
+            String stateId = UserService.newId();
+            if (mirror) {
+                jdbc.update("insert into public.t_campaign_character_state_snapshot"
+                                + " (campaign_character_state_snapshot_id, campaign_character_id, source_state_id,"
+                                + " attr_code, modifier_value, source_type, source_id, remaining_rounds, status,"
+                                + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        stateId, targetCampaignCharacterId, stateId, effect.attrCode(), effect.numValue(),
+                        BattleBuffSources.SKILL, info.skillId(), info.buffDurationRounds(),
+                        CharacterStates.ACTIVE, now, now);
+                states.add(new CharacterStateDtos.CharacterStateView(
+                        stateId, targetCharacterId, effect.attrCode(), effect.numValue(),
+                        BattleBuffSources.SKILL, info.skillId(), info.skillName(),
+                        info.buffDurationRounds(), CharacterStates.ACTIVE, now));
+            } else {
+                CharacterStateEntity state = new CharacterStateEntity();
+                state.setStateId(stateId);
+                state.setCharacterId(targetCharacterId);
+                state.setAttrCode(effect.attrCode());
+                state.setModifierValue(effect.numValue());
+                state.setSourceType(BattleBuffSources.SKILL);
+                state.setSourceId(info.skillId());
+                state.setRemainingRounds(info.buffDurationRounds());
+                state.setStatus(CharacterStates.ACTIVE);
+                state.setCreatedAt(now);
+                state.setUpdatedAt(now);
+                characterStateRepository.save(state);
+                states.add(CharacterStateDtos.CharacterStateView.of(state, info.skillName()));
+            }
         }
         return states;
     }
@@ -598,9 +618,10 @@ public class SkillCastService {
                             before, after, null, null, null));
                 }
                 case "ITEM" -> {
-                    ItemCandidate candidate = resolveItem(characterId, row, picked.get(row.skillCostId()));
+                    ItemCandidate candidate = resolveItem(characterId, campaignCharacterId, row,
+                            picked.get(row.skillCostId()));
                     int before = candidate.quantity();
-                    consumeItem(candidate, amount, now);
+                    consumeItem(campaignCharacterId, candidate, amount, now);
                     results.add(new CharacterAbilityDtos.SkillCostResult(
                             row.costType(), row.amountMode(), row.costAmount(), amount,
                             before, before - amount,
@@ -644,9 +665,10 @@ public class SkillCastService {
      * 2. 没指定且只有一件候选：自动选它；
      * 3. 没指定且有多件候选：`40963`（行动者自行决定，由界面弹选择器后带上指定重试）。
      */
-    private ItemCandidate resolveItem(String characterId, CostRow row, String pickedItemId) {
+    private ItemCandidate resolveItem(String characterId, String campaignCharacterId,
+                                     CostRow row, String pickedItemId) {
         int amount = row.costAmount() == null ? 0 : row.costAmount();
-        List<ItemCandidate> candidates = itemCandidates(characterId, row, amount);
+        List<ItemCandidate> candidates = itemCandidates(campaignCharacterId, characterId, row, amount);
         if (candidates.isEmpty()) {
             String need = row.itemId() != null
                     ? itemNameOf(row.itemId())
@@ -678,11 +700,36 @@ public class SkillCastService {
                         + row.skillCostId() + "）：" + names);
     }
 
-    /** 物品消耗的候选持有行：`HELD`、未装备、数量够、匹配 `itemId` 或 `itemType`。 */
-    private List<ItemCandidate> itemCandidates(String characterId, CostRow row, int amount) {
+    /**
+     * 物品消耗的候选持有行：`HELD`、未装备、数量够、匹配 `itemId` 或 `itemType`。
+     *
+     * （D161）：战役内 NPC 读**物品副本**（`t_campaign_character_item_snapshot`，返回的
+     * `characterItemId` 是来源持有行 id，与请求里的 id 同值）；玩家卡 / 战斗外读实际卡。
+     */
+    private List<ItemCandidate> itemCandidates(String campaignCharacterId, String characterId,
+                                               CostRow row, int amount) {
         boolean byItem = row.itemId() != null;
         String filter = byItem ? "ci.item_id = ?" : "i.item_type = ?";
         String key = byItem ? row.itemId() : row.itemType();
+        boolean mirror = campaignCharacterId != null && !campaignCharacterId.isBlank()
+                && campaignSnapshotManager.hasSnapshot(campaignCharacterId);
+        if (mirror) {
+            return jdbc.query(
+                    "select ci.source_character_item_id as character_item_id, ci.item_id, ci.quantity,"
+                            + " i.item_name, i.item_type"
+                            + " from public.t_campaign_character_item_snapshot ci"
+                            + " join public.t_item i on i.item_id = ci.item_id"
+                            + " where ci.campaign_character_id = ? and ci.status = ? and ci.equip_slot is null"
+                            + " and coalesce(ci.quantity, 1) >= ? and " + filter
+                            + " order by i.item_name, ci.source_character_item_id",
+                    (rs, rowNum) -> {
+                        Integer quantity = rs.getObject("quantity", Integer.class);
+                        return new ItemCandidate(rs.getString("character_item_id"),
+                                rs.getString("item_id"), rs.getString("item_name"),
+                                rs.getString("item_type"), quantity == null ? 1 : quantity);
+                    },
+                    campaignCharacterId, com.flyfish.prd.item.HoldStatuses.HELD, amount, key);
+        }
         return jdbc.query(
                 "select ci.character_item_id, ci.item_id, ci.quantity, i.item_name, i.item_type"
                         + " from public.t_character_item ci"
@@ -700,8 +747,26 @@ public class SkillCastService {
     }
 
     /** 扣物品：够扣就减数量，扣光则 `REMOVED` 且清空装备槽（与物品使用的移除口径一致）。 */
-    private void consumeItem(ItemCandidate candidate, int amount, LocalDateTime now) {
+    private void consumeItem(String campaignCharacterId, ItemCandidate candidate, int amount,
+                             LocalDateTime now) {
         int left = candidate.quantity() - amount;
+        boolean mirror = campaignCharacterId != null && !campaignCharacterId.isBlank()
+                && campaignSnapshotManager.hasSnapshot(campaignCharacterId);
+        if (mirror) {
+            // （D161）：战役内 NPC 扣**物品副本**的数量 / 状态，实际卡不动。
+            if (left <= 0) {
+                jdbc.update("update public.t_campaign_character_item_snapshot set quantity = 0, status = ?,"
+                                + " equip_slot = null, updated_at = ?"
+                                + " where campaign_character_id = ? and source_character_item_id = ?",
+                        com.flyfish.prd.item.HoldStatuses.REMOVED, now, campaignCharacterId,
+                        candidate.characterItemId());
+            } else {
+                jdbc.update("update public.t_campaign_character_item_snapshot set quantity = ?, updated_at = ?"
+                                + " where campaign_character_id = ? and source_character_item_id = ?",
+                        left, now, campaignCharacterId, candidate.characterItemId());
+            }
+            return;
+        }
         if (left <= 0) {
             jdbc.update("update public.t_character_item set quantity = 0, status = ?,"
                             + " equip_slot = null, updated_at = ? where character_item_id = ?",

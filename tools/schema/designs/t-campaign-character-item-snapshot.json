@@ -1,0 +1,97 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_CHARACTER_ITEM_SNAPSHOT",
+  "tableDesc": "战役角色物品副本（D161：拉卡时镜像 NPC 的 T_CHARACTER_ITEM 持有中行；战役内使用 / 技能消耗写副本，实际卡不动）",
+  "fields": [
+    {
+      "name": "campaign_character_item_snapshot_id",
+      "desc": "战役角色物品副本行ID",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "campaign_character_id",
+      "desc": "所属战役角色卡（存战役角色卡的 campaign_character_id）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "source_character_item_id",
+      "desc": "来源持有行（存 T_CHARACTER_ITEM.character_item_id；镜像幂等与回溯用）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "item_id",
+      "desc": "物品定义（存 T_ITEM.item_id）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "equip_slot",
+      "desc": "装备位置（取字典 EQUIP_SLOT；散放在背包里留空）",
+      "type": "字符型",
+      "length": 64
+    },
+    {
+      "name": "quantity",
+      "desc": "数量（可堆叠物品用）",
+      "type": "整型"
+    },
+    {
+      "name": "status",
+      "desc": "状态（取字典 HOLD_STATUS：持有中 / 已移除）",
+      "type": "字符型",
+      "length": 64
+    },
+    {
+      "name": "created_at",
+      "desc": "创建时间",
+      "type": "时间戳"
+    },
+    {
+      "name": "updated_at",
+      "desc": "最后修改时间",
+      "type": "时间戳"
+    },
+    {
+      "name": "reserve_1",
+      "desc": "备用字段1（用途待定）",
+      "type": "字符型",
+      "length": 200
+    },
+    {
+      "name": "reserve_2",
+      "desc": "备用字段2（用途待定）",
+      "type": "字符型",
+      "length": 200
+    },
+    {
+      "name": "reserve_3",
+      "desc": "备用字段3（用途待定）",
+      "type": "字符型",
+      "length": 200
+    }
+  ],
+  "pk": {
+    "fields": [
+      "campaign_character_item_snapshot_id"
+    ]
+  },
+  "indexes": [
+    {
+      "name": "uq_t_campaign_character_item_snapshot",
+      "fields": [
+        "campaign_character_id",
+        "source_character_item_id"
+      ],
+      "unique": true
+    },
+    {
+      "fields": [
+        "item_id"
+      ]
+    }
+  ]
+}

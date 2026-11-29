@@ -723,7 +723,9 @@ public class BattleService {
             int constitution = effectiveBase == null ? base.constitution() : effectiveBase.constitution();
             int charm = effectiveBase == null ? base.charm() : effectiveBase.charm();
             int spirit = effectiveBase == null ? base.spirit() : effectiveBase.spirit();
-            EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService.residentSums(base.characterId());
+            // （D161）：战役内常驻四路读**能力副本**（天赋 / 技能 / 物品 / 状态），不读实际卡。
+            EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService
+                    .residentSumsForCampaign(base.campaignCharacterId(), base.characterId());
             rows.add(new CampaignInitiativeRow(base.campaignCharacterId(), base.characterId(),
                     base.characterName(), base.createdAt(),
                     agility + resident.agility(),
@@ -1037,7 +1039,7 @@ public class BattleService {
         String characterItemId = request.characterItemId();
         WeaponRef weapon = characterItemId == null
                 ? WeaponRef.EMPTY_HAND
-                : requireHeldWeapon(actor.characterId(), characterItemId);                             // 40416 / 40000
+                : requireHeldWeapon(actor.campaignCharacterId(), actor.characterId(), characterItemId);   // 40416 / 40000
         // （契约 §59）：武器伤害受武器攻击距离限制（≤ item.attack_range；空手 = 1）；
         // 判在「武器行 / 装备槽 / 启用」校验之后——可用性先于距离。
         requireTargetInRange(battle.getMapId(), "武器伤害",
@@ -1119,8 +1121,27 @@ public class BattleService {
      * 判定顺序固定：行不存在 / 不属于行动者 → `40416`；其余（不是持有中、定义停用或不存在、
      * 不是武器、不在左右手槽）→ `40000`——契约只给了这两个码，不另造 `40415` / `40018`。
      */
-    private WeaponRef requireHeldWeapon(String characterId, String characterItemId) {
-        WeaponRow row = jdbc.query(
+    private WeaponRef requireHeldWeapon(String campaignCharacterId, String characterId, String characterItemId) {
+        WeaponRow row;
+        if (campaignCharacterId != null && !campaignCharacterId.isBlank()
+                && campaignSnapshotManager.hasSnapshot(campaignCharacterId)) {
+            // （D161）：战役内 NPC 的武器校验读**物品副本**（按来源持有行 id 映射）；
+            // 实际卡后续调整不进战役，镜像卡在战役内不可调整。
+            row = jdbc.query(
+                    "select ? as character_id, ci.item_id, ci.equip_slot, ci.status,"
+                            + " i.item_type, i.status as item_status, i.weapon_damage, i.attack_range"
+                            + " from public.t_campaign_character_item_snapshot ci"
+                            + " left join public.t_item i on i.item_id = ci.item_id"
+                            + " where ci.campaign_character_id = ? and ci.source_character_item_id = ?",
+                    rs -> rs.next() ? new WeaponRow(
+                            rs.getString("character_id"), rs.getString("item_id"),
+                            rs.getString("equip_slot"), rs.getString("status"),
+                            rs.getString("item_type"), rs.getString("item_status"),
+                            rs.getObject("weapon_damage", Integer.class),
+                            rs.getObject("attack_range", Integer.class)) : null,
+                    characterId, campaignCharacterId, characterItemId);
+        } else {
+            row = jdbc.query(
                 "select ci.character_id, ci.item_id, ci.equip_slot, ci.status,"
                         + " i.item_type, i.status as item_status, i.weapon_damage, i.attack_range"
                         + " from public.t_character_item ci"
@@ -1133,6 +1154,7 @@ public class BattleService {
                         rs.getObject("weapon_damage", Integer.class),
                         rs.getObject("attack_range", Integer.class)) : null,
                 characterItemId);
+        }
         if (row == null || characterId == null || !characterId.equals(row.characterId())) {
             throw new BizException(ErrorCode.CHARACTER_ITEM_NOT_FOUND,
                     "characterItemId 指向的物品记录不存在，或不属于行动者");                     // 40416
@@ -2971,7 +2993,7 @@ public class BattleService {
         String characterItemId = request.characterItemId();
         WeaponRef weapon = characterItemId == null
                 ? WeaponRef.EMPTY_HAND
-                : requireHeldWeapon(actor.characterId(), characterItemId);                     // 40416 / 40000
+                : requireHeldWeapon(actor.campaignCharacterId(), actor.characterId(), characterItemId);   // 40416 / 40000
         // （契约 §59）：武器攻击距离（空手 = 1），与战斗内同一口径
         requireTargetInRange(context.mapId(), "武器伤害",
                 weapon.attackRange(), actor.characterId(), target.characterId());              // 40949
@@ -3065,7 +3087,9 @@ public class BattleService {
         int spirit = base == null ? 0 : base.spirit();
         int agility = base == null ? 0 : base.agility();
         int charm = base == null ? 0 : base.charm();
-        EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService.residentSums(characterId);
+        // （D161）：战役内常驻四路读能力副本；玩家卡 / 未镜像角色回实际卡。
+        EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService
+                .residentSumsForCampaign(campaignCharacterId, characterId);
         CampaignBuffAttrBonus bonus = campaignBuffAttrBonus(campaignId, campaignCharacterId);
         return new EffectiveAttrs(
                 strength + resident.strength() + bonus.strength(),
@@ -3498,15 +3522,30 @@ public class BattleService {
                         + " updated_at = ? where battle_id in"
                         + " (select battle_id from public.t_battle where campaign_id = ?)",
                 now, campaignId);
+        // （D161）：NPC 的角色状态在战役内以**副本**为准——副本行递减 / 到期；
+        // 实际卡只对**玩家卡**递减（玩家卡不镜像，战役内变化仍写实际卡）。
+        jdbc.update("update public.t_campaign_character_state_snapshot set"
+                        + " remaining_rounds = case when coalesce(remaining_rounds, 0) > 0"
+                        + "   then remaining_rounds - 1 else 0 end,"
+                        + " status = case when coalesce(remaining_rounds, 0) <= 1 then ? else ? end,"
+                        + " updated_at = ?"
+                        + " where status = ? and campaign_character_id in ("
+                        + "   select campaign_character_id from public.t_campaign_character where campaign_id = ?)",
+                CharacterStates.EXPIRED, CharacterStates.ACTIVE, now,
+                CharacterStates.ACTIVE, campaignId);
         jdbc.update("update public.t_character_state set"
                         + " remaining_rounds = case when coalesce(remaining_rounds, 0) > 0"
                         + "   then remaining_rounds - 1 else 0 end,"
                         + " status = case when coalesce(remaining_rounds, 0) <= 1 then ? else ? end,"
                         + " updated_at = ?"
                         + " where status = ? and character_id in ("
-                        + "   select character_id from public.t_campaign_character where campaign_id = ?)",
+                        + "   select cc.character_id from public.t_campaign_character cc"
+                        + "   join public.t_character c on c.character_id = cc.character_id"
+                        + "   where cc.campaign_id = ? and (c.character_kind = ? or not exists ("
+                        + "     select 1 from public.t_campaign_character_snapshot s"
+                        + "     where s.campaign_character_id = cc.campaign_character_id)))",
                 CharacterStates.EXPIRED, CharacterStates.ACTIVE, now,
-                CharacterStates.ACTIVE, campaignId);
+                CharacterStates.ACTIVE, campaignId, "PLAYER");
     }
 
     /**
@@ -3891,8 +3930,10 @@ public class BattleService {
     private EffectiveAttrs effectiveAttrs(String battleId, String participantId, String characterId,
                                           int strength, int constitution, int spirit, int agility, int charm,
                                           CampaignBuffScope campaignBuff) {
-        // 角色卡有效属性（常驻三路）→ 唯一实现；本类不再自己写天赋 / 技能 / 物品的 SQL
-        EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService.residentSums(characterId);
+        // 角色卡有效属性（常驻四路）→ 唯一实现；本类不再自己写天赋 / 技能 / 物品 / 状态的 SQL。
+        // （D161）：战役内读能力副本——NPC 的天赋 / 技能 / 物品 / 状态以拉卡时镜像为准。
+        EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService
+                .residentSumsForCampaign(campaignBuff.campaignCharacterId(), characterId);
         // 本场战斗增益（T_BATTLE_BUFF）与本战役增减益（T_CAMPAIGN_BUFF）**并存但不合并**
         // （契约 §70.12 第 6 条 / §70.13 末条）：两路各自求和后同向相加，谁也不改写谁。
         CampaignBuffAttrBonus campaignBonus = campaignBuffAttrBonus(

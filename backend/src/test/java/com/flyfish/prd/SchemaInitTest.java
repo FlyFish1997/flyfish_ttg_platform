@@ -1877,6 +1877,53 @@ class SchemaInitTest {
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                         // （批次 135，契约 §128.5）：战役技能冷却（7 + 3 列）——按战役角色卡 × 技能各算各的
+                        // （批次 137，契约 §130）：NPC 能力镜像四表（D161）
+                        new ExpectedTable("T_CAMPAIGN_CHARACTER_TALENT_SNAPSHOT",
+                                "战役角色天赋副本（D161：拉卡时镜像 NPC 的 T_CHARACTER_TALENT 生效行；镜像后实际卡变化不进战役，战役内天赋只读、不可调整）",
+                                List.of("战役角色天赋副本行ID",
+                                "所属战役角色卡（存战役角色卡的 campaign_character_id）",
+                                "来源持有行（存 T_CHARACTER_TALENT.character_talent_id；镜像幂等与回溯用）",
+                                "天赋定义（存 T_TALENT.talent_id）",
+                                "来源类型（取字典 ABILITY_SOURCE：种族自带 / 职业自带 / 手动授予）",
+                                "来源主键（种族 / 职业 / 授予记录 ID；手动授予为空）",
+                                "状态（取字典 TALENT_HOLD_STATUS：生效中 / 已失效）",
+                                "创建时间", "最后修改时间",
+                                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                        new ExpectedTable("T_CAMPAIGN_CHARACTER_SKILL_SNAPSHOT",
+                                "战役角色技能副本（D161：拉卡时镜像 NPC 的 T_CHARACTER_SKILL 生效行；镜像后实际卡变化不进战役，战役内技能只读、不可调整）",
+                                List.of("战役角色技能副本行ID",
+                                "所属战役角色卡（存战役角色卡的 campaign_character_id）",
+                                "来源持有行（存 T_CHARACTER_SKILL.character_skill_id；镜像幂等与回溯用）",
+                                "技能定义（存 T_SKILL.skill_id）",
+                                "来源类型（取字典 ABILITY_SOURCE：职业自带 / 手动授予）",
+                                "来源主键（职业 / 授予记录 ID；手动授予为空）",
+                                "状态（取字典 SKILL_HOLD_STATUS：已装配 / 已解除）",
+                                "创建时间", "最后修改时间",
+                                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                        new ExpectedTable("T_CAMPAIGN_CHARACTER_ITEM_SNAPSHOT",
+                                "战役角色物品副本（D161：拉卡时镜像 NPC 的 T_CHARACTER_ITEM 持有中行；战役内使用 / 技能消耗写副本，实际卡不动）",
+                                List.of("战役角色物品副本行ID",
+                                "所属战役角色卡（存战役角色卡的 campaign_character_id）",
+                                "来源持有行（存 T_CHARACTER_ITEM.character_item_id；镜像幂等与回溯用）",
+                                "物品定义（存 T_ITEM.item_id）",
+                                "装备位置（取字典 EQUIP_SLOT；散放在背包里留空）",
+                                "数量（可堆叠物品用）",
+                                "状态（取字典 HOLD_STATUS：持有中 / 已移除）",
+                                "创建时间", "最后修改时间",
+                                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                        new ExpectedTable("T_CAMPAIGN_CHARACTER_STATE_SNAPSHOT",
+                                "战役角色状态副本（D161：拉卡时镜像 NPC 的 T_CHARACTER_STATE 生效行；战役内创建 / 回合递减 / 到期写副本，实际卡不动）",
+                                List.of("战役角色状态副本行ID",
+                                "所属战役角色卡（存战役角色卡的 campaign_character_id）",
+                                "来源状态行（存 T_CHARACTER_STATE.state_id；镜像幂等与回溯用）",
+                                "修正的属性（取字典 CHAR_ATTR）",
+                                "属性修正值（可为负；不受属性上限约束）",
+                                "来源类别（取字典 BATTLE_BUFF_SOURCE：技能 / 物品）",
+                                "来源主键（技能存 skill_id、物品存 item_id）",
+                                "剩余回合（每个战役回合 −1；为 0 即失效，行保留）",
+                                "状态（取字典 CHARACTER_STATE_STATUS：生效中 / 已失效）",
+                                "创建时间", "最后修改时间",
+                                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                         new ExpectedTable("T_CAMPAIGN_SKILL_COOLDOWN",
                                 "战役技能冷却（按战役角色卡 × 技能一行：技能施放后记录最早可再次施放的战役回合号；走到该回合即恢复，冷却时长 = 技能定义的 cooldown_rounds；同一技能在不同角色卡上各算各的）",
                                 List.of(
@@ -3235,11 +3282,11 @@ class SchemaInitTest {
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(77);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(81);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1005);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1055);
     }
 
     /**

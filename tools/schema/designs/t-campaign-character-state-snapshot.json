@@ -1,0 +1,108 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_CHARACTER_STATE_SNAPSHOT",
+  "tableDesc": "战役角色状态副本（D161：拉卡时镜像 NPC 的 T_CHARACTER_STATE 生效行；战役内创建 / 回合递减 / 到期写副本，实际卡不动）",
+  "fields": [
+    {
+      "name": "campaign_character_state_snapshot_id",
+      "desc": "战役角色状态副本行ID",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "campaign_character_id",
+      "desc": "所属战役角色卡（存战役角色卡的 campaign_character_id）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "source_state_id",
+      "desc": "来源状态行（存 T_CHARACTER_STATE.state_id；镜像幂等与回溯用）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "attr_code",
+      "desc": "修正的属性（取字典 CHAR_ATTR）",
+      "type": "字符型",
+      "length": 64
+    },
+    {
+      "name": "modifier_value",
+      "desc": "属性修正值（可为负；不受属性上限约束）",
+      "type": "整型"
+    },
+    {
+      "name": "source_type",
+      "desc": "来源类别（取字典 BATTLE_BUFF_SOURCE：技能 / 物品）",
+      "type": "字符型",
+      "length": 64
+    },
+    {
+      "name": "source_id",
+      "desc": "来源主键（技能存 skill_id、物品存 item_id）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "remaining_rounds",
+      "desc": "剩余回合（每个战役回合 −1；为 0 即失效，行保留）",
+      "type": "整型"
+    },
+    {
+      "name": "status",
+      "desc": "状态（取字典 CHARACTER_STATE_STATUS：生效中 / 已失效）",
+      "type": "字符型",
+      "length": 64
+    },
+    {
+      "name": "created_at",
+      "desc": "创建时间",
+      "type": "时间戳"
+    },
+    {
+      "name": "updated_at",
+      "desc": "最后修改时间",
+      "type": "时间戳"
+    },
+    {
+      "name": "reserve_1",
+      "desc": "备用字段1（用途待定）",
+      "type": "字符型",
+      "length": 200
+    },
+    {
+      "name": "reserve_2",
+      "desc": "备用字段2（用途待定）",
+      "type": "字符型",
+      "length": 200
+    },
+    {
+      "name": "reserve_3",
+      "desc": "备用字段3（用途待定）",
+      "type": "字符型",
+      "length": 200
+    }
+  ],
+  "pk": {
+    "fields": [
+      "campaign_character_state_snapshot_id"
+    ]
+  },
+  "indexes": [
+    {
+      "name": "uq_t_campaign_character_state_snapshot",
+      "fields": [
+        "campaign_character_id",
+        "source_state_id"
+      ],
+      "unique": true
+    },
+    {
+      "fields": [
+        "campaign_character_id"
+      ]
+    }
+  ]
+}

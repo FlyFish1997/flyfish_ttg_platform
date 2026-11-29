@@ -1,0 +1,98 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_CHARACTER_SKILL_SNAPSHOT",
+  "tableDesc": "战役角色技能副本（D161：拉卡时镜像 NPC 的 T_CHARACTER_SKILL 生效行；镜像后实际卡变化不进战役，战役内技能只读、不可调整）",
+  "fields": [
+    {
+      "name": "campaign_character_skill_snapshot_id",
+      "desc": "战役角色技能副本行ID",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "campaign_character_id",
+      "desc": "所属战役角色卡（存战役角色卡的 campaign_character_id）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "source_character_skill_id",
+      "desc": "来源持有行（存 T_CHARACTER_SKILL.character_skill_id；镜像幂等与回溯用）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "skill_id",
+      "desc": "技能定义（存 T_SKILL.skill_id）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "source_type",
+      "desc": "来源类型（取字典 ABILITY_SOURCE：职业自带 / 手动授予）",
+      "type": "字符型",
+      "length": 64
+    },
+    {
+      "name": "source_id",
+      "desc": "来源主键（职业 / 授予记录 ID；手动授予为空）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "status",
+      "desc": "状态（取字典 SKILL_HOLD_STATUS：已装配 / 已解除）",
+      "type": "字符型",
+      "length": 64
+    },
+    {
+      "name": "created_at",
+      "desc": "创建时间",
+      "type": "时间戳"
+    },
+    {
+      "name": "updated_at",
+      "desc": "最后修改时间",
+      "type": "时间戳"
+    },
+    {
+      "name": "reserve_1",
+      "desc": "备用字段1（用途待定）",
+      "type": "字符型",
+      "length": 200
+    },
+    {
+      "name": "reserve_2",
+      "desc": "备用字段2（用途待定）",
+      "type": "字符型",
+      "length": 200
+    },
+    {
+      "name": "reserve_3",
+      "desc": "备用字段3（用途待定）",
+      "type": "字符型",
+      "length": 200
+    }
+  ],
+  "pk": {
+    "fields": [
+      "campaign_character_skill_snapshot_id"
+    ]
+  },
+  "indexes": [
+    {
+      "name": "uq_t_campaign_character_skill_snapshot",
+      "fields": [
+        "campaign_character_id",
+        "source_character_skill_id"
+      ],
+      "unique": true
+    },
+    {
+      "fields": [
+        "skill_id"
+      ]
+    }
+  ]
+}

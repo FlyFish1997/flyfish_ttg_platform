@@ -795,6 +795,78 @@ create index if not exists idx_t_campaign_buff_02 on public.t_campaign_buff (cam
 
 create index if not exists idx_t_campaign_buff_03 on public.t_campaign_buff (target_type, target_id);
 
+-- ======== t-campaign-character-item-snapshot.json ========
+create table if not exists public.t_campaign_character_item_snapshot (
+    campaign_character_item_snapshot_id varchar(32) not null,
+    campaign_character_id varchar(32),
+    source_character_item_id varchar(32),
+    item_id varchar(32),
+    equip_slot varchar(64),
+    quantity int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_character_item_snapshot is '战役角色物品副本（D161：拉卡时镜像 NPC 的 T_CHARACTER_ITEM 持有中行；战役内使用 / 技能消耗写副本，实际卡不动）';
+comment on column public.t_campaign_character_item_snapshot.campaign_character_item_snapshot_id is '战役角色物品副本行ID';
+comment on column public.t_campaign_character_item_snapshot.campaign_character_id is '所属战役角色卡（存战役角色卡的 campaign_character_id）';
+comment on column public.t_campaign_character_item_snapshot.source_character_item_id is '来源持有行（存 T_CHARACTER_ITEM.character_item_id；镜像幂等与回溯用）';
+comment on column public.t_campaign_character_item_snapshot.item_id is '物品定义（存 T_ITEM.item_id）';
+comment on column public.t_campaign_character_item_snapshot.equip_slot is '装备位置（取字典 EQUIP_SLOT；散放在背包里留空）';
+comment on column public.t_campaign_character_item_snapshot.quantity is '数量（可堆叠物品用）';
+comment on column public.t_campaign_character_item_snapshot.status is '状态（取字典 HOLD_STATUS：持有中 / 已移除）';
+comment on column public.t_campaign_character_item_snapshot.created_at is '创建时间';
+comment on column public.t_campaign_character_item_snapshot.updated_at is '最后修改时间';
+comment on column public.t_campaign_character_item_snapshot.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_character_item_snapshot.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_character_item_snapshot.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_character_item_snapshot add constraint if not exists pk_t_campaign_character_item_snapshot primary key (campaign_character_item_snapshot_id);
+
+create unique index if not exists uq_t_campaign_character_item_snapshot on public.t_campaign_character_item_snapshot (campaign_character_id, source_character_item_id);
+
+create index if not exists idx_t_campaign_character_item_snapshot_02 on public.t_campaign_character_item_snapshot (item_id);
+
+-- ======== t-campaign-character-skill-snapshot.json ========
+create table if not exists public.t_campaign_character_skill_snapshot (
+    campaign_character_skill_snapshot_id varchar(32) not null,
+    campaign_character_id varchar(32),
+    source_character_skill_id varchar(32),
+    skill_id varchar(32),
+    source_type varchar(64),
+    source_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_character_skill_snapshot is '战役角色技能副本（D161：拉卡时镜像 NPC 的 T_CHARACTER_SKILL 生效行；镜像后实际卡变化不进战役，战役内技能只读、不可调整）';
+comment on column public.t_campaign_character_skill_snapshot.campaign_character_skill_snapshot_id is '战役角色技能副本行ID';
+comment on column public.t_campaign_character_skill_snapshot.campaign_character_id is '所属战役角色卡（存战役角色卡的 campaign_character_id）';
+comment on column public.t_campaign_character_skill_snapshot.source_character_skill_id is '来源持有行（存 T_CHARACTER_SKILL.character_skill_id；镜像幂等与回溯用）';
+comment on column public.t_campaign_character_skill_snapshot.skill_id is '技能定义（存 T_SKILL.skill_id）';
+comment on column public.t_campaign_character_skill_snapshot.source_type is '来源类型（取字典 ABILITY_SOURCE：职业自带 / 手动授予）';
+comment on column public.t_campaign_character_skill_snapshot.source_id is '来源主键（职业 / 授予记录 ID；手动授予为空）';
+comment on column public.t_campaign_character_skill_snapshot.status is '状态（取字典 SKILL_HOLD_STATUS：已装配 / 已解除）';
+comment on column public.t_campaign_character_skill_snapshot.created_at is '创建时间';
+comment on column public.t_campaign_character_skill_snapshot.updated_at is '最后修改时间';
+comment on column public.t_campaign_character_skill_snapshot.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_character_skill_snapshot.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_character_skill_snapshot.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_character_skill_snapshot add constraint if not exists pk_t_campaign_character_skill_snapshot primary key (campaign_character_skill_snapshot_id);
+
+create unique index if not exists uq_t_campaign_character_skill_snapshot on public.t_campaign_character_skill_snapshot (campaign_character_id, source_character_skill_id);
+
+create index if not exists idx_t_campaign_character_skill_snapshot_02 on public.t_campaign_character_skill_snapshot (skill_id);
+
 -- ======== t-campaign-character-snapshot.json ========
 create table if not exists public.t_campaign_character_snapshot (
     snapshot_id varchar(32) not null,
@@ -876,6 +948,82 @@ alter table public.t_campaign_character_snapshot add constraint if not exists pk
 create unique index if not exists uq_t_campaign_character_snapshot on public.t_campaign_character_snapshot (campaign_id, source_character_id);
 
 create unique index if not exists idx_t_campaign_character_snapshot_02 on public.t_campaign_character_snapshot (campaign_character_id);
+
+-- ======== t-campaign-character-state-snapshot.json ========
+create table if not exists public.t_campaign_character_state_snapshot (
+    campaign_character_state_snapshot_id varchar(32) not null,
+    campaign_character_id varchar(32),
+    source_state_id varchar(32),
+    attr_code varchar(64),
+    modifier_value int,
+    source_type varchar(64),
+    source_id varchar(32),
+    remaining_rounds int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_character_state_snapshot is '战役角色状态副本（D161：拉卡时镜像 NPC 的 T_CHARACTER_STATE 生效行；战役内创建 / 回合递减 / 到期写副本，实际卡不动）';
+comment on column public.t_campaign_character_state_snapshot.campaign_character_state_snapshot_id is '战役角色状态副本行ID';
+comment on column public.t_campaign_character_state_snapshot.campaign_character_id is '所属战役角色卡（存战役角色卡的 campaign_character_id）';
+comment on column public.t_campaign_character_state_snapshot.source_state_id is '来源状态行（存 T_CHARACTER_STATE.state_id；镜像幂等与回溯用）';
+comment on column public.t_campaign_character_state_snapshot.attr_code is '修正的属性（取字典 CHAR_ATTR）';
+comment on column public.t_campaign_character_state_snapshot.modifier_value is '属性修正值（可为负；不受属性上限约束）';
+comment on column public.t_campaign_character_state_snapshot.source_type is '来源类别（取字典 BATTLE_BUFF_SOURCE：技能 / 物品）';
+comment on column public.t_campaign_character_state_snapshot.source_id is '来源主键（技能存 skill_id、物品存 item_id）';
+comment on column public.t_campaign_character_state_snapshot.remaining_rounds is '剩余回合（每个战役回合 −1；为 0 即失效，行保留）';
+comment on column public.t_campaign_character_state_snapshot.status is '状态（取字典 CHARACTER_STATE_STATUS：生效中 / 已失效）';
+comment on column public.t_campaign_character_state_snapshot.created_at is '创建时间';
+comment on column public.t_campaign_character_state_snapshot.updated_at is '最后修改时间';
+comment on column public.t_campaign_character_state_snapshot.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_character_state_snapshot.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_character_state_snapshot.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_character_state_snapshot add constraint if not exists pk_t_campaign_character_state_snapshot primary key (campaign_character_state_snapshot_id);
+
+create unique index if not exists uq_t_campaign_character_state_snapshot on public.t_campaign_character_state_snapshot (campaign_character_id, source_state_id);
+
+create index if not exists idx_t_campaign_character_state_snapshot_02 on public.t_campaign_character_state_snapshot (campaign_character_id);
+
+-- ======== t-campaign-character-talent-snapshot.json ========
+create table if not exists public.t_campaign_character_talent_snapshot (
+    campaign_character_talent_snapshot_id varchar(32) not null,
+    campaign_character_id varchar(32),
+    source_character_talent_id varchar(32),
+    talent_id varchar(32),
+    source_type varchar(64),
+    source_id varchar(32),
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_character_talent_snapshot is '战役角色天赋副本（D161：拉卡时镜像 NPC 的 T_CHARACTER_TALENT 生效行；镜像后实际卡变化不进战役，战役内天赋只读、不可调整）';
+comment on column public.t_campaign_character_talent_snapshot.campaign_character_talent_snapshot_id is '战役角色天赋副本行ID';
+comment on column public.t_campaign_character_talent_snapshot.campaign_character_id is '所属战役角色卡（存战役角色卡的 campaign_character_id）';
+comment on column public.t_campaign_character_talent_snapshot.source_character_talent_id is '来源持有行（存 T_CHARACTER_TALENT.character_talent_id；镜像幂等与回溯用）';
+comment on column public.t_campaign_character_talent_snapshot.talent_id is '天赋定义（存 T_TALENT.talent_id）';
+comment on column public.t_campaign_character_talent_snapshot.source_type is '来源类型（取字典 ABILITY_SOURCE：种族自带 / 职业自带 / 手动授予）';
+comment on column public.t_campaign_character_talent_snapshot.source_id is '来源主键（种族 / 职业 / 授予记录 ID；手动授予为空）';
+comment on column public.t_campaign_character_talent_snapshot.status is '状态（取字典 TALENT_HOLD_STATUS：生效中 / 已失效）';
+comment on column public.t_campaign_character_talent_snapshot.created_at is '创建时间';
+comment on column public.t_campaign_character_talent_snapshot.updated_at is '最后修改时间';
+comment on column public.t_campaign_character_talent_snapshot.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_character_talent_snapshot.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_character_talent_snapshot.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_character_talent_snapshot add constraint if not exists pk_t_campaign_character_talent_snapshot primary key (campaign_character_talent_snapshot_id);
+
+create unique index if not exists uq_t_campaign_character_talent_snapshot on public.t_campaign_character_talent_snapshot (campaign_character_id, source_character_talent_id);
+
+create index if not exists idx_t_campaign_character_talent_snapshot_02 on public.t_campaign_character_talent_snapshot (talent_id);
 
 -- ======== t-campaign-character.json ========
 create table if not exists public.t_campaign_character (

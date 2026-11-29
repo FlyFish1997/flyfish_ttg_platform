@@ -395,7 +395,114 @@ public class CampaignSnapshotManager {
         row.setActionPoint(characterProgressService.actionPointCapOf(
                 row.getLevel(), row.getProfessionId(), row.getProfessionLevel()));
         snapshotRepository.save(row);
+        // （D161，批次 137）：拉卡即镜像 NPC 的**四类能力行**（天赋 / 技能 / 物品 / 角色状态）——
+        // 战役内这四类行只读副本（实际卡后续调整不进战役），战役内玩法变化写副本。
+        mirrorCharacterAbilities(campaignCharacterId, characterId, LocalDateTime.now());
         return true;
+    }
+
+    /**
+     * **拉卡时复制 NPC 的四类能力行**到对应副本表（D161 / 契约 §130）：
+     * 天赋（`EFFECTIVE`）/ 技能（`EQUIPPED`）/ 物品（`HELD`）/ 角色状态（`ACTIVE`）。
+     *
+     * 幂等：任一副本表已有该战役角色卡的行 → 直接返回，**绝不刷新**（镜像语义）；
+     * 空能力（四类都没有）重复调用也只会空转。玩家卡不调用本方法。
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void mirrorCharacterAbilities(String campaignCharacterId, String characterId, LocalDateTime now) {
+        if (alreadyMirroredAbilities(campaignCharacterId)) {
+            return;
+        }
+        List<AbilitySnapshotRow> talents = jdbc.query(
+                "select character_talent_id, talent_id, source_type, source_id, status"
+                        + " from public.t_character_talent where character_id = ? and status = ?",
+                (rs, rowNum) -> new AbilitySnapshotRow(rs.getString(1), rs.getString(2),
+                        rs.getString(3), rs.getString(4), rs.getString(5)),
+                characterId, "EFFECTIVE");
+        for (AbilitySnapshotRow row : talents) {
+            jdbc.update("insert into public.t_campaign_character_talent_snapshot"
+                            + " (campaign_character_talent_snapshot_id, campaign_character_id,"
+                            + " source_character_talent_id, talent_id, source_type, source_id, status,"
+                            + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    UserService.newId(), campaignCharacterId, row.sourceRowId(), row.definitionId(),
+                    row.sourceType(), row.sourceRef(), row.status(), now, now);
+        }
+        List<AbilitySnapshotRow> skills = jdbc.query(
+                "select character_skill_id, skill_id, source_type, source_id, status"
+                        + " from public.t_character_skill where character_id = ? and status = ?",
+                (rs, rowNum) -> new AbilitySnapshotRow(rs.getString(1), rs.getString(2),
+                        rs.getString(3), rs.getString(4), rs.getString(5)),
+                characterId, "EQUIPPED");
+        for (AbilitySnapshotRow row : skills) {
+            jdbc.update("insert into public.t_campaign_character_skill_snapshot"
+                            + " (campaign_character_skill_snapshot_id, campaign_character_id,"
+                            + " source_character_skill_id, skill_id, source_type, source_id, status,"
+                            + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    UserService.newId(), campaignCharacterId, row.sourceRowId(), row.definitionId(),
+                    row.sourceType(), row.sourceRef(), row.status(), now, now);
+        }
+        List<ItemSnapshotRow> items = jdbc.query(
+                "select character_item_id, item_id, equip_slot, quantity, status"
+                        + " from public.t_character_item where character_id = ? and status = ?",
+                (rs, rowNum) -> new ItemSnapshotRow(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getObject(4, Integer.class), rs.getString(5)),
+                characterId, "HELD");
+        for (ItemSnapshotRow row : items) {
+            jdbc.update("insert into public.t_campaign_character_item_snapshot"
+                            + " (campaign_character_item_snapshot_id, campaign_character_id,"
+                            + " source_character_item_id, item_id, equip_slot, quantity, status,"
+                            + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    UserService.newId(), campaignCharacterId, row.sourceRowId(), row.itemId(),
+                    row.equipSlot(), row.quantity(), row.status(), now, now);
+        }
+        List<StateSnapshotRow> states = jdbc.query(
+                "select state_id, attr_code, modifier_value, source_type, source_id, remaining_rounds, status"
+                        + " from public.t_character_state where character_id = ? and status = ?",
+                (rs, rowNum) -> new StateSnapshotRow(rs.getString(1), rs.getString(2),
+                        rs.getObject(3, Integer.class), rs.getString(4), rs.getString(5),
+                        rs.getObject(6, Integer.class), rs.getString(7)),
+                characterId, "ACTIVE");
+        for (StateSnapshotRow row : states) {
+            jdbc.update("insert into public.t_campaign_character_state_snapshot"
+                            + " (campaign_character_state_snapshot_id, campaign_character_id, source_state_id,"
+                            + " attr_code, modifier_value, source_type, source_id, remaining_rounds, status,"
+                            + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    UserService.newId(), campaignCharacterId, row.sourceRowId(), row.attrCode(),
+                    row.modifierValue(), row.sourceType(), row.sourceRef(), row.remainingRounds(),
+                    row.status(), now, now);
+        }
+    }
+
+    /** 四类副本表里任一行已存在 = 已镜像（幂等开关）。 */
+    private boolean alreadyMirroredAbilities(String campaignCharacterId) {
+        Integer count = jdbc.queryForObject(
+                "select (select count(*) from public.t_campaign_character_talent_snapshot"
+                        + " where campaign_character_id = ?)"
+                        + " + (select count(*) from public.t_campaign_character_skill_snapshot"
+                        + " where campaign_character_id = ?)"
+                        + " + (select count(*) from public.t_campaign_character_item_snapshot"
+                        + " where campaign_character_id = ?)"
+                        + " + (select count(*) from public.t_campaign_character_state_snapshot"
+                        + " where campaign_character_id = ?)",
+                Integer.class, campaignCharacterId, campaignCharacterId,
+                campaignCharacterId, campaignCharacterId);
+        return count != null && count > 0;
+    }
+
+    /** 一条能力副本来源行（天赋 / 技能共用形状）。 */
+    private record AbilitySnapshotRow(String sourceRowId, String definitionId, String sourceType,
+                                      String sourceRef, String status) {
+    }
+
+    /** 一条物品副本来源行。 */
+    private record ItemSnapshotRow(String sourceRowId, String itemId, String equipSlot,
+                                   Integer quantity, String status) {
+    }
+
+    /** 一条角色状态副本来源行。 */
+    private record StateSnapshotRow(String sourceRowId, String attrCode, Integer modifierValue,
+                                    String sourceType, String sourceRef, Integer remainingRounds,
+                                    String status) {
     }
 
     // ==================== 生效卡面（双轨判定的唯一出口） ====================

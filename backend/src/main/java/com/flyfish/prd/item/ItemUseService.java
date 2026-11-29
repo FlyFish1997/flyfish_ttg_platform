@@ -146,6 +146,10 @@ public class ItemUseService {
             PreparedUse prepared) {
     }
 
+    /** （D161）物品副本行：来源持有行 id 对外、物品定义与数量状态对内。 */
+    private record SnapshotItemRow(String itemId, Integer quantity, String status) {
+    }
+
     /**
      * **战斗外**使用消耗品（卡主，或该角色未结束战役的店家；目标 = 该角色本人）。
      *
@@ -219,6 +223,14 @@ public class ItemUseService {
                                               String userId) {
         CharacterUseAccess.CampaignUseContext context = characterUseAccess.requireCampaignUse(
                 campaignId, casterCampaignCharacterId, anchorTargetCampaignCharacterId, userId, "使用物品");
+        // （D161，批次 137）：战役内 NPC 的消耗读 / 写**物品副本**（实际卡不动、镜像卡不可调整）；
+        // 玩家卡 / 未镜像角色仍走实际卡（与 D95 双轨一致）。
+        if (campaignSnapshotManager.hasSnapshot(casterCampaignCharacterId)) {
+            requireCasterItemSnapshotRow(casterCampaignCharacterId, characterItemId);   // 不属于施放者 → 40000
+            PreparedUse prepared = prepareUseFromSnapshot(casterCampaignCharacterId, characterItemId);
+            return new CampaignUsePlan(campaignId, casterCampaignCharacterId,
+                    context.casterCharacterId(), context.targetCharacterId(), prepared);
+        }
         requireCasterItemRow(context.casterCharacterId(), characterItemId);   // 不属于施放者 → 40000
         PreparedUse prepared = prepareUse(context.casterCharacterId(), characterItemId);
         return new CampaignUsePlan(campaignId, casterCampaignCharacterId,
@@ -265,6 +277,72 @@ public class ItemUseService {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "施放者没有这条物品记录（不是他持有的物品）");                        // 40000
         }
+    }
+
+    /** （D161）战役内物品副本版：校验来源持有行属于施放者（40000）。 */
+    private void requireCasterItemSnapshotRow(String campaignCharacterId, String characterItemId) {
+        if (characterItemId == null || characterItemId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "characterItemId 必填");   // 40000
+        }
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_character_item_snapshot"
+                        + " where campaign_character_id = ? and source_character_item_id = ?",
+                Integer.class, campaignCharacterId, characterItemId);
+        if (count == null || count == 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "施放者没有这条物品记录（不是他持有的物品）");                        // 40000
+        }
+    }
+
+    /**
+     * （D161）**战役内 NPC 的「校验 + 消耗一次」**：与 {@link #prepareUse} 逐条同判据，
+     * 只把读写目标换成物品副本（扣副本数量 / 置 REMOVED，实际卡不动）。
+     */
+    private PreparedUse prepareUseFromSnapshot(String campaignCharacterId, String characterItemId) {
+        if (characterItemId == null || characterItemId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "characterItemId 必填");   // 40000
+        }
+        List<SnapshotItemRow> rows = jdbc.query(
+                "select item_id, quantity, status from public.t_campaign_character_item_snapshot"
+                        + " where campaign_character_id = ? and source_character_item_id = ?",
+                (rs, rowNum) -> new SnapshotItemRow(rs.getString("item_id"),
+                        rs.getObject("quantity", Integer.class), rs.getString("status")),
+                campaignCharacterId, characterItemId);
+        if (rows.isEmpty()) {
+            throw new BizException(ErrorCode.CHARACTER_ITEM_NOT_FOUND);            // 40416
+        }
+        SnapshotItemRow row = rows.get(0);
+        ItemEntity item = itemService.requireItem(row.itemId());                   // 40415
+        if (!ItemStatuses.ENABLED.equals(item.getStatus())
+                || !ItemTypes.CONSUMABLE.equals(item.getItemType())
+                || ((item.getHealAmount() == null || item.getHealAmount() < 1)
+                        && !hasUseBuffRows(item.getItemId()))) {
+            throw new BizException(ErrorCode.ITEM_NOT_USABLE);                     // 40018
+        }
+        int quantity = row.quantity() == null ? 1 : row.quantity();
+        if (!HoldStatuses.HELD.equals(row.status()) || quantity < 1) {
+            throw new BizException(ErrorCode.CHARACTER_ITEM_NOT_FOUND,
+                    "这条物品记录不存在（已移除或数量不足）");                 // 40416
+        }
+        LocalDateTime now = LocalDateTime.now();
+        boolean stackable = item.getStackable() != null && item.getStackable() == 1;
+        int remaining = stackable ? Math.max(0, quantity - 1) : 0;
+        String statusAfter = HoldStatuses.HELD;
+        if (remaining == 0) {
+            statusAfter = HoldStatuses.REMOVED;
+            jdbc.update("update public.t_campaign_character_item_snapshot"
+                            + " set quantity = 0, status = ?, equip_slot = null, updated_at = ?"
+                            + " where campaign_character_id = ? and source_character_item_id = ?",
+                    statusAfter, now, campaignCharacterId, characterItemId);
+        } else {
+            jdbc.update("update public.t_campaign_character_item_snapshot"
+                            + " set quantity = ?, updated_at = ?"
+                            + " where campaign_character_id = ? and source_character_item_id = ?",
+                    remaining, now, campaignCharacterId, characterItemId);
+        }
+        boolean reviveItem = item.getReviveEffect() != null && item.getReviveEffect() == 1;
+        return new PreparedUse(item.getItemId(), item.getItemName(), item.getHealAmount(),
+                remaining, statusAfter, reviveItem);
     }
 
     /**

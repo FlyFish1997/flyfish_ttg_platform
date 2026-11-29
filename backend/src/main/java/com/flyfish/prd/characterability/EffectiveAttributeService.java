@@ -208,6 +208,150 @@ public class EffectiveAttributeService implements CharacterCapModifierSource {
         return sums(rows);
     }
 
+    // ==================== 战役内生效卡面的常驻四路（D161，批次 137） ====================
+
+    /**
+     * **战役内**常驻四路之和（D161 / 契约 §130）：天赋 / 已装配被动技能 / 已装备物品 / 角色状态
+     * 一律读**副本表**（`T_CAMPAIGN_CHARACTER_*_SNAPSHOT`）；没有启用副本行的角色
+     * （玩家卡 / 未镜像）回实际卡口径，与 D95 双轨一致。
+     */
+    @Transactional(readOnly = true)
+    public EffectiveAttrsDtos.AttrValues residentSumsForCampaign(String campaignCharacterId, String characterId) {
+        if (isBlank(characterId)) {
+            return EffectiveAttrsDtos.AttrValues.ZERO;
+        }
+        if (isBlank(campaignCharacterId) || !hasCampaignSnapshot(campaignCharacterId)) {
+            return residentSums(characterId);
+        }
+        List<Modifier> rows = new ArrayList<>();
+        rows.addAll(talentSnapshotModifiers(campaignCharacterId));
+        rows.addAll(passiveSkillSnapshotModifiers(campaignCharacterId));
+        rows.addAll(itemSnapshotModifiers(campaignCharacterId));
+        rows.addAll(stateSnapshotModifiers(campaignCharacterId));
+        rows.removeIf(row -> row.value() == 0);
+        rows.sort(MODIFIER_ORDER);
+        return sums(rows);
+    }
+
+    /** 战役内**常驻三路**之和（不含角色状态；体力上限推导用，D161）。 */
+    @Transactional(readOnly = true)
+    public EffectiveAttrsDtos.AttrValues residentSumsWithoutStateForCampaign(String campaignCharacterId,
+                                                                            String characterId) {
+        if (isBlank(characterId)) {
+            return EffectiveAttrsDtos.AttrValues.ZERO;
+        }
+        if (isBlank(campaignCharacterId) || !hasCampaignSnapshot(campaignCharacterId)) {
+            return residentSumsWithoutState(characterId);
+        }
+        List<Modifier> rows = new ArrayList<>();
+        rows.addAll(talentSnapshotModifiers(campaignCharacterId));
+        rows.addAll(passiveSkillSnapshotModifiers(campaignCharacterId));
+        rows.addAll(itemSnapshotModifiers(campaignCharacterId));
+        return sums(rows);
+    }
+
+    /** 有没有启用副本行——「战役内读副本 / 回实际卡」的唯一开关（D161）。 */
+    @Transactional(readOnly = true)
+    public boolean hasCampaignSnapshot(String campaignCharacterId) {
+        if (isBlank(campaignCharacterId)) {
+            return false;
+        }
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_character_snapshot"
+                        + " where campaign_character_id = ? and status = ?",
+                Integer.class, campaignCharacterId, "ENABLED");
+        return count != null && count > 0;
+    }
+
+    // ---------- 副本侧四路 SQL（与实际卡四路逐条对应，只换表与过滤列） ----------
+
+    private List<Modifier> talentSnapshotModifiers(String campaignCharacterId) {
+        return jdbc.query(
+                "select av.attr_code, av.num_value, ct.talent_id as source_id,"
+                        + " t.talent_name as source_name"
+                        + " from public.t_campaign_character_talent_snapshot ct"
+                        + " join public.t_talent t on t.talent_id = ct.talent_id"
+                        + " join public.t_attr_value av"
+                        + "   on av.owner_type = ? and av.owner_id = ct.talent_id"
+                        + " where ct.campaign_character_id = ? and ct.status = ? and t.status = ?"
+                        + "   and av.status = ? and av.attr_code in (?, ?, ?, ?, ?)"
+                        + " order by ct.talent_id, av.attr_code",
+                (rs, rowNum) -> new Modifier(
+                        AttrOwnerTypes.TALENT, rs.getString("source_id"),
+                        rs.getString("source_name"), rs.getString("attr_code"),
+                        toInt(rs.getBigDecimal("num_value")), null),
+                AttrOwnerTypes.TALENT, campaignCharacterId, TalentHoldStatuses.EFFECTIVE,
+                TalentStatuses.ENABLED, ATTR_STATUS_ENABLED,
+                CHAR_ATTR_CODES.get(0), CHAR_ATTR_CODES.get(1), CHAR_ATTR_CODES.get(2),
+                CHAR_ATTR_CODES.get(3), CHAR_ATTR_CODES.get(4));
+    }
+
+    private List<Modifier> passiveSkillSnapshotModifiers(String campaignCharacterId) {
+        return jdbc.query(
+                "select av.attr_code, av.num_value, cs.skill_id as source_id,"
+                        + " s.skill_name as source_name"
+                        + " from public.t_campaign_character_skill_snapshot cs"
+                        + " join public.t_skill s on s.skill_id = cs.skill_id"
+                        + " join public.t_attr_value av"
+                        + "   on av.owner_type = ? and av.owner_id = cs.skill_id"
+                        + " where cs.campaign_character_id = ? and cs.status = ? and s.status = ?"
+                        + "   and s.skill_type = ?"
+                        + "   and av.status = ? and av.attr_code in (?, ?, ?, ?, ?)"
+                        + " order by cs.skill_id, av.attr_code",
+                (rs, rowNum) -> new Modifier(
+                        AttrOwnerTypes.SKILL, rs.getString("source_id"),
+                        rs.getString("source_name"), rs.getString("attr_code"),
+                        toInt(rs.getBigDecimal("num_value")), null),
+                AttrOwnerTypes.SKILL, campaignCharacterId, SkillHoldStatuses.EQUIPPED,
+                SkillStatuses.ENABLED, SKILL_TYPE_PASSIVE, ATTR_STATUS_ENABLED,
+                CHAR_ATTR_CODES.get(0), CHAR_ATTR_CODES.get(1), CHAR_ATTR_CODES.get(2),
+                CHAR_ATTR_CODES.get(3), CHAR_ATTR_CODES.get(4));
+    }
+
+    private List<Modifier> itemSnapshotModifiers(String campaignCharacterId) {
+        return jdbc.query(
+                "select av.attr_code, av.num_value, ci.item_id as source_id,"
+                        + " i.item_name as source_name"
+                        + " from public.t_campaign_character_item_snapshot ci"
+                        + " join public.t_item i on i.item_id = ci.item_id"
+                        + " join public.t_attr_value av"
+                        + "   on av.owner_type = ? and av.owner_id = ci.item_id"
+                        + " where ci.campaign_character_id = ? and ci.status = ? and ci.equip_slot is not null"
+                        + "   and i.status = ?"
+                        + "   and av.status = ? and av.attr_code in (?, ?, ?, ?, ?)"
+                        + " order by ci.item_id, av.attr_code",
+                (rs, rowNum) -> new Modifier(
+                        AttrOwnerTypes.ITEM, rs.getString("source_id"),
+                        rs.getString("source_name"), rs.getString("attr_code"),
+                        toInt(rs.getBigDecimal("num_value")), null),
+                AttrOwnerTypes.ITEM, campaignCharacterId, HoldStatuses.HELD, ItemStatuses.ENABLED,
+                ATTR_STATUS_ENABLED,
+                CHAR_ATTR_CODES.get(0), CHAR_ATTR_CODES.get(1), CHAR_ATTR_CODES.get(2),
+                CHAR_ATTR_CODES.get(3), CHAR_ATTR_CODES.get(4));
+    }
+
+    private List<Modifier> stateSnapshotModifiers(String campaignCharacterId) {
+        return jdbc.query(
+                "select st.attr_code, st.modifier_value, st.source_id, st.source_type,"
+                        + " st.remaining_rounds, coalesce(s.skill_name, i.item_name) as source_name"
+                        + " from public.t_campaign_character_state_snapshot st"
+                        + " left join public.t_skill s"
+                        + "   on st.source_type = ? and s.skill_id = st.source_id"
+                        + " left join public.t_item i"
+                        + "   on st.source_type = ? and i.item_id = st.source_id"
+                        + " where st.campaign_character_id = ? and st.status = ? and st.remaining_rounds > 0"
+                        + "   and st.attr_code in (?, ?, ?, ?, ?)"
+                        + " order by st.source_id, st.attr_code, st.created_at, st.source_state_id",
+                (rs, rowNum) -> new Modifier(
+                        CharacterStates.VIEW_SOURCE_STATE, rs.getString("source_id"),
+                        rs.getString("source_name"), rs.getString("attr_code"),
+                        toInt(rs.getBigDecimal("modifier_value")),
+                        rs.getObject("remaining_rounds", Integer.class)),
+                SOURCE_TYPE_SKILL, SOURCE_TYPE_ITEM, campaignCharacterId, CharacterStates.ACTIVE,
+                CHAR_ATTR_CODES.get(0), CHAR_ATTR_CODES.get(1), CHAR_ATTR_CODES.get(2),
+                CHAR_ATTR_CODES.get(3), CHAR_ATTR_CODES.get(4));
+    }
+
     /**
      * 上限公式（契约 §89 / 业务规则 §41）要的「对应属性常驻修正」。
      *

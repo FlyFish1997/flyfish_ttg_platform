@@ -214,6 +214,9 @@ class Batch136SnapshotBattleStatsFlowTest extends AbstractApiTest {
         // 实际卡：等级 1 / 力量 5 / 敏捷 11 / 魅力 11 / 生命 100；exp 显式 0，让副本经验初值可预期
         setCharacter(npc, 1, 5, 0, 0, 11, 11, 100, 10, 0);
         jdbc.update("update public.t_character set exp = 0 where character_id = ?", npc);
+        // 武器与持有行必须在**拉卡前**建好：D161 起战役内武器校验读物品副本（拉卡后实际卡变化不进战役）。
+        String weaponId = newWeapon("经验结算武器", 7, "ENABLED");
+        String characterItemId = heldItem(npc, weaponId, "RIGHT_HAND", "HELD");
         String npcCc = ccidOf(addCardOk(world.token(), world.campaignId(), npc));
         // 副本等级抬高到 10（实际卡仍是 1）——这一行就是「实际卡与副本不一致」的前置状态
         jdbc.update("update public.t_campaign_character_snapshot set level = 10 where campaign_character_id = ?", npcCc);
@@ -229,8 +232,6 @@ class Batch136SnapshotBattleStatsFlowTest extends AbstractApiTest {
         addParticipant(world.token(), battleId, playerCc);
 
         // 武器修正 7 + 副本力量 5 = 12 ≥ 玩家生命 5；命中 10 + 副本敏捷 11 + 副本力量 5 + 副本魅力 11 − 0 = 37 必中
-        String weaponId = newWeapon("经验结算武器", 7, "ENABLED");
-        String characterItemId = heldItem(npc, weaponId, "RIGHT_HAND", "HELD");
         Map<String, Object> action = data(attackWeapon(world.token(), battleId, npcCc, playerCc, characterItemId));
 
         assertThat(intOf(action, "isHit")).isEqualTo(1);

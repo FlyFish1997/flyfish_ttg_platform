@@ -505,6 +505,130 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
         assertThat(viewAfter.get("healthPoint")).as("/board 读副本，扣血立刻体现").isEqualTo(expectedHealth);
     }
 
+    // ==================== （批次 137 / D161）NPC 能力镜像 ====================
+
+    /**
+     * 拉卡镜像四类能力行（天赋 / 技能 / 物品 / 角色状态，契约 §130 / D161）：
+     * 四张副本表各 1 行；之后改实际卡（加天赋、物品改数量、移除状态、解除技能）不进战役。
+     */
+    @Test
+    void npcAbilitiesMirroredOnPullAndActualChangesStayOutOfCampaign() {
+        World world = newWorld("ability");
+        String npc = newNpcCard(world.token(), "能力镜像NPC");
+        LocalDateTime now = LocalDateTime.now();
+        String talentId = newId("tal");
+        String skillId = newId("skl");
+        String itemId = newId("itm");
+        String talentRowId = newId("ct");
+        String skillRowId = newId("cs");
+        String itemRowId = newId("ci");
+        String stateId = newId("st");
+        jdbc.update("insert into public.t_talent (talent_id, talent_name, status, created_at, updated_at)"
+                + " values (?, ?, 'ENABLED', ?, ?)", talentId, "镜像天赋_" + talentId, now, now);
+        jdbc.update("insert into public.t_character_talent (character_talent_id, character_id, talent_id,"
+                + " source_type, source_id, status, created_at, updated_at)"
+                + " values (?, ?, ?, 'MANUAL', null, 'EFFECTIVE', ?, ?)",
+                talentRowId, npc, talentId, now, now);
+        jdbc.update("insert into public.t_skill (skill_id, skill_name, status, created_at, updated_at)"
+                + " values (?, ?, 'ENABLED', ?, ?)", skillId, "镜像技能_" + skillId, now, now);
+        jdbc.update("insert into public.t_character_skill (character_skill_id, character_id, skill_id,"
+                + " status, created_at, updated_at) values (?, ?, ?, 'EQUIPPED', ?, ?)",
+                skillRowId, npc, skillId, now, now);
+        jdbc.update("insert into public.t_item (item_id, item_name, item_type, volume, status,"
+                + " created_at, updated_at) values (?, ?, 'CONSUMABLE', 1, 'ENABLED', ?, ?)",
+                itemId, "镜像物品_" + itemId, now, now);
+        jdbc.update("insert into public.t_character_item (character_item_id, character_id, item_id,"
+                + " equip_slot, quantity, status, created_at, updated_at)"
+                + " values (?, ?, ?, null, 2, 'HELD', ?, ?)", itemRowId, npc, itemId, now, now);
+        jdbc.update("insert into public.t_character_state (state_id, character_id, attr_code,"
+                + " modifier_value, source_type, source_id, remaining_rounds, status, created_at, updated_at)"
+                + " values (?, ?, 'STRENGTH', 3, 'SKILL', ?, 2, 'ACTIVE', ?, ?)",
+                stateId, npc, skillId, now, now);
+
+        String ccid = ccidOf(addCardOk(world.token(), world.campaignId(), npc));
+
+        assertThat(count("t_campaign_character_talent_snapshot", "campaign_character_id", ccid))
+                .as("天赋副本 1 行").isEqualTo(1);
+        assertThat(count("t_campaign_character_skill_snapshot", "campaign_character_id", ccid))
+                .as("技能副本 1 行").isEqualTo(1);
+        assertThat(count("t_campaign_character_item_snapshot", "campaign_character_id", ccid))
+                .as("物品副本 1 行").isEqualTo(1);
+        assertThat(count("t_campaign_character_state_snapshot", "campaign_character_id", ccid))
+                .as("状态副本 1 行").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select source_character_item_id"
+                + " from public.t_campaign_character_item_snapshot where campaign_character_id = ?",
+                String.class, ccid)).as("副本按来源持有行 id 映射").isEqualTo(itemRowId);
+
+        // 实际卡调整：全部不进战役（实际卡可调整、镜像卡不可调整）
+        String extraTalentId = newId("tal");
+        jdbc.update("insert into public.t_talent (talent_id, talent_name, status, created_at, updated_at)"
+                + " values (?, ?, 'ENABLED', ?, ?)", extraTalentId, "镜像天赋2_" + extraTalentId, now, now);
+        jdbc.update("insert into public.t_character_talent (character_talent_id, character_id, talent_id,"
+                + " source_type, source_id, status, created_at, updated_at)"
+                + " values (?, ?, ?, 'MANUAL', null, 'EFFECTIVE', ?, ?)",
+                newId("ct"), npc, extraTalentId, now, now);
+        jdbc.update("update public.t_character_item set quantity = 0, status = 'REMOVED'"
+                + " where character_item_id = ?", itemRowId);
+        jdbc.update("delete from public.t_character_state where state_id = ?", stateId);
+        jdbc.update("update public.t_character_skill set status = 'UNEQUIPPED' where character_skill_id = ?",
+                skillRowId);
+
+        assertThat(count("t_campaign_character_talent_snapshot", "campaign_character_id", ccid))
+                .as("实际卡加天赋不进战役").isEqualTo(1);
+        assertThat(jdbc.queryForObject("select quantity from public.t_campaign_character_item_snapshot"
+                + " where campaign_character_id = ?", Integer.class, ccid))
+                .as("实际卡改数量不进战役").isEqualTo(2);
+        assertThat(count("t_campaign_character_state_snapshot", "campaign_character_id", ccid))
+                .as("实际卡删状态不进战役").isEqualTo(1);
+    }
+    /**
+     * 战役内攻击读**能力副本**（D161）：拉卡后把实际卡的武器改坏（伤害 99 + 卸下），
+     * 战役内武器攻击仍按副本（原伤害 5、装在右手）结算；命中值取副本属性。
+     * 读实际卡会 40000（已卸下）或伤害 99。
+     */
+    @Test
+    void battleReadsAbilitySnapshotNotActualForWeapon() {
+        World world = newWorld("weaponmirror");
+        String npcActor = newNpcCard(world.token(), "副本武器NPC");
+        String npcTarget = newNpcCard(world.token(), "副本武器目标");
+        setNumeric(npcActor, 1, 1, 0, 0, 20, 20, 50, 20);
+        setNumeric(npcTarget, 1, 0, 0, 0, 0, 0, 50, 20);
+        LocalDateTime now = LocalDateTime.now();
+        String itemId = newId("wpn");
+        String itemRowId = newId("ci");
+        jdbc.update("insert into public.t_item (item_id, item_name, item_type, volume, weapon_damage,"
+                + " status, created_at, updated_at) values (?, ?, 'WEAPON', 1, 5, 'ENABLED', ?, ?)",
+                itemId, "镜像武器_" + itemId, now, now);
+        jdbc.update("insert into public.t_character_item (character_item_id, character_id, item_id,"
+                + " equip_slot, quantity, status, created_at, updated_at)"
+                + " values (?, ?, ?, 'RIGHT_HAND', 1, 'HELD', ?, ?)", itemRowId, npcActor, itemId, now, now);
+
+        String actorCc = ccidOf(addCardOk(world.token(), world.campaignId(), npcActor));
+        String targetCc = ccidOf(addCardOk(world.token(), world.campaignId(), npcTarget));
+        Duel duel = startDuel(world, actorCc, npcActor, targetCc, npcTarget);
+
+        // 实际卡武器卸下并移除（定义表仍按 §130.5 实时读，所以只改持有行）；
+        // 读实际卡会 40000（已卸下），读副本则照常按原武器伤害 5 结算。
+        jdbc.update("update public.t_character_item set equip_slot = null, status = 'REMOVED'"
+                + " where character_item_id = ?", itemRowId);
+
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("actionType", "WEAPON_DAMAGE");
+        body.put("actorCampaignCharacterId", actorCc);
+        body.put("targetCampaignCharacterId", targetCc);
+        body.put("characterItemId", itemRowId);
+        ResponseEntity<Map> resp = postAction(duel.battleId(), body, world.token());
+        assertThat(resp.getStatusCode()).as("武器校验读副本，实际卡卸下不影响：%s", resp.getBody())
+                .isEqualTo(HttpStatus.OK);
+        Map<String, Object> action = data(resp);
+        assertThat(action.get("isHit")).as("命中值 10 + 副本敏捷 20 + 力量 1 + 魅力 20 = 51 必中")
+                .isEqualTo(1);
+        // 武器 5（副本）+ 力量 1 − 目标体质 0 − 目标力量 0 = 6（读实际卡会 100）
+        assertThat(((Number) action.get("damageValue")).intValue()).isEqualTo(6);
+        assertThat(jdbc.queryForObject("select status from public.t_character_item"
+                + " where character_item_id = ?", String.class, itemRowId))
+                .as("实际卡已移除，战役内仍按副本可用，证明读的是副本").isEqualTo("REMOVED");
+    }
     // ==================== 夹具 ====================
 
     /** 「店家 + 已发布双章剧本 + 两个战役（同剧本）+ 第 1 章地图」+ 可选玩家。 */
