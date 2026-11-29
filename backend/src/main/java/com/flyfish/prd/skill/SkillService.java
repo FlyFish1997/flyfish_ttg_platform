@@ -153,6 +153,9 @@ public class SkillService {
     /** 增益持续回合上限（契约 §39.2：`buff_duration_rounds` 0~99）。 */
     private static final int MAX_BUFF_DURATION_ROUNDS = 99;
 
+    /** 冷却时长上限（契约 §128.2 / 业务规则 §75：`cooldown_rounds` 0~99，缺省 0 = 不冷却）。 */
+    private static final int MAX_COOLDOWN_ROUNDS = 99;
+
     /**
      * 技能释放距离（契约 §59 / §77：`use_range` **0~99**，空 = 1；0 = 只可以作用于自身）。
      *
@@ -584,6 +587,14 @@ public class SkillService {
                             + " 之间，当前 " + buffDurationRounds);
         }
 
+        // 9.5 （契约 §128.2 / 业务规则 §75）：冷却时长 0~99，缺省按 0 读（0 = 不冷却、可连续施放）
+        Integer cooldownRounds = request.cooldownRounds() == null ? 0 : request.cooldownRounds();
+        if (cooldownRounds < 0 || cooldownRounds > MAX_COOLDOWN_ROUNDS) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "cooldownRounds 必须在 0 ~ " + MAX_COOLDOWN_ROUNDS
+                            + " 之间，当前 " + cooldownRounds);
+        }
+
         // 11. （契约 §59 / 校验第 70 条；契约 §77 / 业务规则 §34）：技能释放距离，
         //     缺省 / 空 → 1，范围 0~99（0 = 只可以作用于自身）
         Integer useRange = request.useRange() == null ? DEFAULT_USE_RANGE : request.useRange();
@@ -624,7 +635,7 @@ public class SkillService {
         List<ValidSkillBuff> buffs = validateBuffRows(request.buffs(), skillType);
 
         return new ValidSkill(skillName, request.skillDesc(), skillType, damageValue,
-                request.effectDesc(), request.costDesc(), costs, buffDurationRounds,
+                request.effectDesc(), request.costDesc(), costs, buffDurationRounds, cooldownRounds,
                 // 10. （契约 §52.2 / 校验第 68 条）：必然先手，缺省按 0 读，只收 0 / 1
                 validateFirstStrike(request.firstStrike()),
                 // 10.5 （契约 §75.3 / 业务规则 §32 R4）：复活效果，缺省按 0 读，只收 0 / 1
@@ -907,6 +918,7 @@ public class SkillService {
         skill.setCostDesc(valid.costDesc());
         skill.setDamageValue(valid.damageValue());
         skill.setBuffDurationRounds(valid.buffDurationRounds());
+        skill.setCooldownRounds(valid.cooldownRounds());
         skill.setFirstStrike(valid.firstStrike());
         skill.setReviveEffect(valid.reviveEffect());
         skill.setUseRange(valid.useRange());
@@ -1211,6 +1223,7 @@ public class SkillService {
             String costDesc,
             List<ValidSkillCost> costs,
             Integer buffDurationRounds,
+            Integer cooldownRounds,
             int firstStrike,
             int reviveEffect,
             Integer useRange,

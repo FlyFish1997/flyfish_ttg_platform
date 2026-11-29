@@ -20,6 +20,7 @@ import type {
   CampaignBoardParticipantView,
   CampaignBoardView,
   CampaignCharacterView,
+  CampaignSkillCooldownView,
   CharacterItemView,
   CharacterSkillView,
   SkillCostView
@@ -356,6 +357,18 @@ const itemsOwnerCampaignCharacterId = ref('')
 /** 持有物品读数的序号：后发起的请求胜出（与 `loadBoard` 的 `boardSeq` 同一套写法，防换人时旧回包覆盖）。 */
 let itemsSeq = 0
 const selectedSkillId = ref('')
+/**
+ * 行动者**当前仍在冷却中**的技能（`GET .../characters/{id}/skill-cooldowns`，只含 `remainingRounds >= 1`）。
+ *
+ * 只用查询结果禁选技能 / 禁确认按钮，**不做本地推算**：真被冷却拦住时后端回 409 / 40965
+ * （`SKILL_ON_COOLDOWN`），前端提前拦只是不让用户点出必然失败的按钮。
+ */
+const skillCooldowns = ref<CampaignSkillCooldownView[]>([])
+const skillCooldownsLoading = ref(false)
+/** 冷却查询失败时的说明（读不到不挡施放：后端仍会判）。 */
+const skillCooldownsNote = ref('')
+/** 冷却查询序号：后发起的请求胜出（防换行动者时旧回包覆盖，与 `itemsSeq` 同一套写法）。 */
+let skillCooldownsSeq = 0
 const selectedTargetId = ref('')
 /**
  * 物品 / 技能模式的**释放点**（契约 **§76.5** / 业务规则 **§33 R2**）：
@@ -2681,6 +2694,8 @@ async function loadActorSkills(): Promise<void> {
     return
   }
   skillsLoading.value = true
+  // 冷却与技能清单并行读（都是行动者维度的只读请求，互不依赖）
+  void loadSkillCooldowns()
   try {
     const data = await characterAbilityApi.get(char.characterId)
     actorSkills.value = data?.skills ?? []
@@ -2693,6 +2708,89 @@ async function loadActorSkills(): Promise<void> {
     skillsLoading.value = false
   }
 }
+
+/**
+ * 读**行动者**的技能冷却（`GET /api/campaigns/{campaignId}/characters/{id}/skill-cooldowns`）。
+ *
+ * 只按后端查询结果禁选技能 / 禁确认按钮，**不做本地推算**；读失败不挡施放（后端仍会回 40965），
+ * 只在面板上给一句说明。与 {@link loadActorSkills} 并行发起，两件都是行动者维度的读。
+ */
+async function loadSkillCooldowns(): Promise<void> {
+  const actorId = actorCampaignCharacterId.value
+  const seq = ++skillCooldownsSeq
+  skillCooldowns.value = []
+  skillCooldownsNote.value = ''
+  if (!actorId) {
+    return
+  }
+  skillCooldownsLoading.value = true
+  try {
+    const data = await campaignCharacterApi.skillCooldowns(campaignId.value, actorId)
+    if (seq !== skillCooldownsSeq) {
+      return
+    }
+    skillCooldowns.value = data?.cooldowns ?? []
+  } catch (e) {
+    if (seq !== skillCooldownsSeq) {
+      return
+    }
+    skillCooldowns.value = []
+    skillCooldownsNote.value = `读不到技能冷却（${errText(e)}）：冷却中的技能后端仍会拦（40965）`
+  } finally {
+    if (seq === skillCooldownsSeq) {
+      skillCooldownsLoading.value = false
+    }
+  }
+}
+
+/** 冷却中行按 `skillId` 索引（面板按技能定义 id 查，不遍历数组）。 */
+const skillCooldownMap = computed<Map<string, CampaignSkillCooldownView>>(() => {
+  const map = new Map<string, CampaignSkillCooldownView>()
+  for (const row of skillCooldowns.value) {
+    if (row?.skillId) {
+      map.set(row.skillId, row)
+    }
+  }
+  return map
+})
+
+/** 某技能还需等几个回合（0 = 不在冷却中 / 可施放）。 */
+function cooldownRemainingOf(skillId: string): number {
+  return skillCooldownMap.value.get(skillId)?.remainingRounds ?? 0
+}
+
+/** 技能下拉文案：冷却中的追加「· 冷却中（还需 N 回合）」（对应选项同时 disabled）。 */
+function skillOptionLabel(skill: CharacterSkillView): string {
+  const base = skill.skillName ?? skill.skillId
+  const remaining = cooldownRemainingOf(skill.skillId)
+  return remaining > 0 ? `${base} · 冷却中（还需 ${remaining} 回合）` : base
+}
+
+/** 面板上的冷却汇总（有冷却行才显示；含「第 N 回合可再施放」）。 */
+const skillCooldownSummary = computed(() => {
+  if (skillCooldowns.value.length === 0) {
+    return ''
+  }
+  const parts = skillCooldowns.value.map(
+    (row) =>
+      `${row.skillName || row.skillId}（还需 ${row.remainingRounds} 回合，第 ${row.readyRoundNo} 回合可再施放）`
+  )
+  return `冷却中：${parts.join('、')}`
+})
+
+/** 选中技能仍在冷却中时的禁用原因（按钮禁用 + 文案，不做无声禁用）。 */
+const selectedSkillCooldownReason = computed(() => {
+  const skill = skillOptions.value.find((row) => row.characterSkillId === selectedSkillId.value)
+  if (!skill) {
+    return ''
+  }
+  const row = skillCooldownMap.value.get(skill.skillId)
+  if (!row || row.remainingRounds < 1) {
+    return ''
+  }
+  return `该技能冷却中（还需 ${row.remainingRounds} 回合，第 ${row.readyRoundNo} 回合才能再施放）：换一个技能，或推进到该回合。`
+})
+const selectedSkillOnCooldown = computed(() => selectedSkillCooldownReason.value !== '')
 
 // ---------- 行动 ----------
 
@@ -2853,6 +2951,13 @@ const actorCampaignCharacterId = computed(() => {
     return currentParticipant.value?.campaignCharacterId ?? ''
   }
   return panelActor.value?.campaignCharacterId ?? ''
+})
+
+// 行动者变了（换回合 / 换卡）→ 冷却列表跟着换；不在技能模式时不白读（进技能模式会再读一次）。
+watch(actorCampaignCharacterId, () => {
+  if (mode.value === 'skill') {
+    void loadSkillCooldowns()
+  }
 })
 
 /**
@@ -3602,6 +3707,11 @@ async function doSkillCast(): Promise<void> {
     ElMessage.warning('请选要施放的技能（只列行动者「已装配」的技能）')
     return
   }
+  // 冷却（只按后端查询结果拦，不做本地推算）：按钮已禁用，这里再兜一层，避免旧选中值残留
+  if (selectedSkillOnCooldown.value) {
+    ElMessage.warning(selectedSkillCooldownReason.value)
+    return
+  }
   // 契约 §109 / 批次 118：范围技能只选释放点（不选目标角色）；单体技能只选目标角色（不带释放点）
   const area = skillIsArea.value
   if (area) {
@@ -3662,6 +3772,8 @@ async function doSkillCast(): Promise<void> {
     // 行动面板的消耗候选 / 武器列表也同步（不能等用户手动点「刷新」）。
     panelReloadKey.value += 1
     void loadActorItems()
+    // 施放成功后冷却 / 战役回合可能变化：按后端查询结果重读（不做本地推算）
+    void loadSkillCooldowns()
     await loadBoard()
   })
 }
@@ -4718,7 +4830,7 @@ const actionLogEmptyText = computed(() => {
         <div v-if="mode === 'skill'" class="panel-body" data-testid="board-skill-panel">
           <el-select
             v-model="selectedSkillId"
-            :loading="skillsLoading"
+            :loading="skillsLoading || skillCooldownsLoading"
             placeholder="选一个已装配技能"
             class="w-full"
             data-testid="board-skill-select"
@@ -4726,10 +4838,26 @@ const actionLogEmptyText = computed(() => {
             <el-option
               v-for="skill in skillOptions"
               :key="skill.characterSkillId"
-              :label="skill.skillName ?? skill.skillId"
+              :label="skillOptionLabel(skill)"
               :value="skill.characterSkillId"
+              :disabled="cooldownRemainingOf(skill.skillId) > 0"
             />
           </el-select>
+          <!-- 冷却（只按后端查询结果禁选，不做本地推算）：有冷却行时点名「还需 N 回合」 -->
+          <el-text v-if="skillCooldownSummary" size="small" type="warning" data-testid="board-skill-cooldown">
+            {{ skillCooldownSummary }}
+          </el-text>
+          <el-text v-if="skillCooldownsNote" size="small" type="info" data-testid="board-skill-cooldown-note">
+            {{ skillCooldownsNote }}
+          </el-text>
+          <el-text
+            v-if="selectedSkillOnCooldown"
+            size="small"
+            type="warning"
+            data-testid="board-skill-cooldown-blocked"
+          >
+            {{ selectedSkillCooldownReason }}
+          </el-text>
           <!-- 契约 §39.6：物品消耗行由行动者指定扣哪一件（多件候选必选） -->
           <div
             v-for="cost in selectedSkillItemCosts"
@@ -4841,7 +4969,7 @@ const actionLogEmptyText = computed(() => {
           <el-button
             type="primary"
             :loading="acting"
-            :disabled="!selectedSkillId || releaseOutOfRange || (skillIsArea && !releasePoint)"
+            :disabled="!selectedSkillId || releaseOutOfRange || (skillIsArea && !releasePoint) || selectedSkillOnCooldown"
             data-testid="board-skill-confirm"
             @click="doSkillCast"
           >

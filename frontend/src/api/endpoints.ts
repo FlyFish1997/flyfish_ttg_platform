@@ -34,6 +34,7 @@ import type {
   CampaignInitiativeView,
   CampaignMemberView,
   CampaignSessionView,
+  CampaignSkillCooldownsView,
   CampaignView,
   CellSpec,
   CellTypeStaminaView,
@@ -1577,6 +1578,18 @@ export const campaignCharacterApi = {
     http.post<SkillCastView>(
       `/api/campaigns/${campaignId}/characters/${casterCampaignCharacterId}/skills/${characterSkillId}/cast`,
       body
+    ),
+
+  /**
+   * **读本战役角色卡的技能冷却**：`GET /api/campaigns/{campaignId}/characters/{campaignCharacterId}/skill-cooldowns`。
+   *
+   * 响应 {@link CampaignSkillCooldownsView} 只含**仍在冷却中**的行（`remainingRounds >= 1`），
+   * 并带当前战役回合号 `roundNo`。面板据它把技能选项标「冷却中（还需 N 回合）」并禁用、
+   * 确认按钮禁用并给原因；**不做本地推算**——真被冷却拦住时后端回 `409 / 40965`（`SKILL_ON_COOLDOWN`）。
+   */
+  skillCooldowns: (campaignId: string, campaignCharacterId: string) =>
+    http.get<CampaignSkillCooldownsView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/skill-cooldowns`
     ),
 
   /**

@@ -73,6 +73,8 @@ class SkillFlowTest extends AbstractApiTest {
         assertThat(created.keySet()).containsExactlyInAnyOrder(
                 "skillId", "creatorId", "skillName", "skillDesc", "skillType", "damageValue",
                 "effectDesc", "costDesc", "costs", "buffDurationRounds",
+                // （批次 135，契约 §128.2）：冷却时长，按列顺序在 buffDurationRounds 之后
+                "cooldownRounds",
                 "effects", "status", "createdAt", "updatedAt", "firstStrike", "reviveEffect", "useRange",
                 // （契约 §76.2）：作用距离在 useRange 之后、图标两项之前
                 "effectRange",

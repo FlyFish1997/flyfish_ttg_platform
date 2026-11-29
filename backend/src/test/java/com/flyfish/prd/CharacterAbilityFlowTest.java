@@ -120,7 +120,10 @@ class CharacterAbilityFlowTest extends AbstractApiTest {
         Map<String, Object> row = data(granted);
         assertThat(row.keySet()).containsExactlyInAnyOrder(
                 "characterSkillId", "skillId", "skillName", "skillType", "damageValue",
-                "effectDesc", "costs", "buffDurationRounds", "effects",
+                "effectDesc", "costs", "buffDurationRounds",
+                // （批次 135，契约 §128.2）：冷却时长（定义字段）
+                "cooldownRounds",
+                "effects",
                 "sourceType", "sourceId", "status", "createdAt", "updatedAt",
                 "iconUrl", "iconIsDefault", "description", "useRange", "effectRange",
                 "firstStrike");

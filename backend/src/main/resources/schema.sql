@@ -1063,6 +1063,40 @@ create unique index if not exists uq_t_campaign_scenario_snapshot on public.t_ca
 
 create index if not exists idx_t_campaign_scenario_snapshot_02 on public.t_campaign_scenario_snapshot (scenario_id);
 
+-- ======== t-campaign-skill-cooldown.json ========
+create table if not exists public.t_campaign_skill_cooldown (
+    campaign_skill_cooldown_id varchar(32) not null,
+    campaign_id varchar(32),
+    campaign_character_id varchar(32),
+    skill_id varchar(32),
+    ready_round_no int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_skill_cooldown is '战役技能冷却（按战役角色卡 × 技能一行：技能施放后记录最早可再次施放的战役回合号；走到该回合即恢复，冷却时长 = 技能定义的 cooldown_rounds；同一技能在不同角色卡上各算各的）';
+comment on column public.t_campaign_skill_cooldown.campaign_skill_cooldown_id is '战役技能冷却行ID';
+comment on column public.t_campaign_skill_cooldown.campaign_id is '所属战役（存战役的 campaign_id；冷却按战役隔离）';
+comment on column public.t_campaign_skill_cooldown.campaign_character_id is '冷却归属的战役角色卡（存战役角色卡的 campaign_character_id；冷却按角色各自计算）';
+comment on column public.t_campaign_skill_cooldown.skill_id is '技能定义（存技能定义的 skill_id；与角色卡一起唯一确定一条冷却）';
+comment on column public.t_campaign_skill_cooldown.ready_round_no is '最早可再次施放的战役回合号（含；= 施放时战役回合号 + 技能冷却时长；当前回合号 ≥ 本列即可再次施放）';
+comment on column public.t_campaign_skill_cooldown.created_at is '创建时间';
+comment on column public.t_campaign_skill_cooldown.updated_at is '最后修改时间';
+comment on column public.t_campaign_skill_cooldown.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_skill_cooldown.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_skill_cooldown.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_skill_cooldown add constraint if not exists pk_t_campaign_skill_cooldown primary key (campaign_skill_cooldown_id);
+
+create unique index if not exists uq_t_campaign_skill_cooldown on public.t_campaign_skill_cooldown (campaign_character_id, skill_id);
+
+create index if not exists idx_t_campaign_skill_cooldown_02 on public.t_campaign_skill_cooldown (campaign_id);
+
+create index if not exists idx_t_campaign_skill_cooldown_03 on public.t_campaign_skill_cooldown (skill_id);
+
 -- ======== t-campaign.json ========
 create table if not exists public.t_campaign (
     campaign_id varchar(32) not null,
@@ -2508,6 +2542,7 @@ create table if not exists public.t_skill (
     effect_desc varchar(2000),
     cost_desc varchar(500),
     buff_duration_rounds int,
+    cooldown_rounds int,
     first_strike int,
     revive_effect int,
     use_range int,
@@ -2532,6 +2567,7 @@ comment on column public.t_skill.damage_value is '技能基础伤害（0~999；0
 comment on column public.t_skill.effect_desc is '效果说明（规则相关，先用文本描述）';
 comment on column public.t_skill.cost_desc is '消耗说明（自由文本备注；数值消耗见 T_SKILL_COST，不参与自动扣除）';
 comment on column public.t_skill.buff_duration_rounds is '施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）';
+comment on column public.t_skill.cooldown_rounds is '冷却时长（回合；0 = 不冷却、可以连续施放；1 = 下一个战役回合才能再次施放；按角色各自计算——同一技能在不同角色之间互不影响）';
 comment on column public.t_skill.first_strike is '必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；契约 §52）';
 comment on column public.t_skill.revive_effect is '是否拥有复活效果：1 有 / 0 无（只有拥有复活效果的技能与物品能给生命值归 0 的角色增加生命值；业务规则 §32）';
 comment on column public.t_skill.use_range is '技能释放距离（格；空 = 1；0~99；0 = 只可以作用于自身；对自身施放恒合法（距离 0）；契约 §59 / §77）';

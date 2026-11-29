@@ -80,6 +80,13 @@ const buffLabel = computed(() => {
   return rounds && rounds > 0 ? `${rounds} 回合` : '不产生增益'
 })
 
+/** 技能**冷却时长**（回合）：`0 / null` = 可连续施放；定义物理缺失时按 0 读（详情文案与技能页同一口径）。 */
+const cooldownLabel = computed(() => {
+  const rounds = props.skill?.cooldownRounds
+  if (rounds === null || rounds === undefined) return '—'
+  return rounds > 0 ? `${rounds} 回合` : '0（可连续施放）'
+})
+
 const useRangeLabel = computed(() => {
   const v = props.skill?.useRange
   if (v === null || v === undefined) return '—'
@@ -158,6 +165,10 @@ function signed(v: number | null | undefined): string {
           </el-descriptions-item>
           <el-descriptions-item label="增益回合">
             <span data-testid="ability-detail-buff">{{ buffLabel }}</span>
+          </el-descriptions-item>
+          <!-- 冷却时长（回合）：0 = 可连续施放；1 = 下个战役回合才能再施放；按（战役角色卡, 技能）独立 -->
+          <el-descriptions-item label="冷却时长">
+            <span data-testid="ability-detail-cooldown">{{ cooldownLabel }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="释放距离">
             <span data-testid="ability-detail-use-range">{{ useRangeLabel }}</span>

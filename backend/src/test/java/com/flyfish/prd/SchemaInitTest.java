@@ -1602,6 +1602,8 @@ class SchemaInitTest {
                         "消耗说明（自由文本备注；数值消耗见 T_SKILL_COST，不参与自动扣除）",
                         // （D53，契约 §39.2）：增益持续回合列（列顺序在 cost_desc 之后）
                         "施放后增益的持续回合数（0 或空 = 不产生增益；1~99；战斗内施放时生效，回合开始时递减）",
+                        // （批次 135，契约 §128.2 / 业务规则 §75）：冷却时长列（列顺序在 buff_duration_rounds 之后）
+                        "冷却时长（回合；0 = 不冷却、可以连续施放；1 = 下一个战役回合才能再次施放；按角色各自计算——同一技能在不同角色之间互不影响）",
                         // （契约 §52.2）：必然先手列（列顺序在 buff_duration_rounds 之后、status 之前）
                         "必然先手：0 不声明 / 1 必然先手（角色已装配该技能时先手排序排前；主动 / 被动都算；契约 §52）",
                         // （契约 §75.2 / 业务规则 §32 R4）：复活效果列（列顺序在 first_strike 之后、
@@ -1873,7 +1875,18 @@ class SchemaInitTest {
                         "作用对象：自身 / 被使用对象（取字典 ITEM_BUFF_TARGET；自身挂到使用者，被使用对象挂到目标；业务规则 §35 R5 / R6）",
                         "作用时点：持有 / 使用（取字典 ITEM_BUFF_TIMING；作用对象 = 被使用对象时固定为使用；持有 = 回合开始挂载，使用 = 使用物品时挂载）",
                         "创建时间", "最后修改时间",
-                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                        // （批次 135，契约 §128.5）：战役技能冷却（7 + 3 列）——按战役角色卡 × 技能各算各的
+                        new ExpectedTable("T_CAMPAIGN_SKILL_COOLDOWN",
+                                "战役技能冷却（按战役角色卡 × 技能一行：技能施放后记录最早可再次施放的战役回合号；走到该回合即恢复，冷却时长 = 技能定义的 cooldown_rounds；同一技能在不同角色卡上各算各的）",
+                                List.of(
+                                "战役技能冷却行ID",
+                                "所属战役（存战役的 campaign_id；冷却按战役隔离）",
+                                "冷却归属的战役角色卡（存战役角色卡的 campaign_character_id；冷却按角色各自计算）",
+                                "技能定义（存技能定义的 skill_id；与角色卡一起唯一确定一条冷却）",
+                                "最早可再次施放的战役回合号（含；= 施放时战役回合号 + 技能冷却时长；当前回合号 ≥ 本列即可再次施放）",
+                                "创建时间", "最后修改时间",
+                                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
 
         for (ExpectedTable t : expected) {
             assertThat(tableExists(t.table())).as("%s 应由启动脚本建出", t.table()).isTrue();
@@ -3222,11 +3235,11 @@ class SchemaInitTest {
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(76);
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(77);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(994);
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1005);
     }
 
     /**

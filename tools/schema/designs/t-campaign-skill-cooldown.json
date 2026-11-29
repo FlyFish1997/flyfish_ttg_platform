@@ -1,0 +1,24 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_SKILL_COOLDOWN",
+  "tableDesc": "战役技能冷却（按战役角色卡 × 技能一行：技能施放后记录最早可再次施放的战役回合号；走到该回合即恢复，冷却时长 = 技能定义的 cooldown_rounds；同一技能在不同角色卡上各算各的）",
+  "fields": [
+    { "name": "campaign_skill_cooldown_id", "desc": "战役技能冷却行ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_id", "desc": "所属战役（存战役的 campaign_id；冷却按战役隔离）", "type": "字符型", "length": 32 },
+    { "name": "campaign_character_id", "desc": "冷却归属的战役角色卡（存战役角色卡的 campaign_character_id；冷却按角色各自计算）", "type": "字符型", "length": 32 },
+    { "name": "skill_id", "desc": "技能定义（存技能定义的 skill_id；与角色卡一起唯一确定一条冷却）", "type": "字符型", "length": 32 },
+    { "name": "ready_round_no", "desc": "最早可再次施放的战役回合号（含；= 施放时战役回合号 + 技能冷却时长；当前回合号 ≥ 本列即可再次施放）", "type": "整型" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["campaign_skill_cooldown_id"] },
+  "indexes": [
+    { "name": "uq_t_campaign_skill_cooldown", "fields": ["campaign_character_id", "skill_id"], "unique": true },
+    { "fields": ["campaign_id"] },
+    { "fields": ["skill_id"] }
+  ]
+}

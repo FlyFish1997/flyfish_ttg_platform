@@ -280,6 +280,12 @@ public class BattleService {
     /** 施放技能的前置 + 扣点唯一实现（§39.5）：战斗外端点与这里共用 {@code prepareCast}。 */
     private final SkillCastService skillCastService;
     /**
+     * 战役技能冷却（契约 §128.4 / 业务规则 §75）：SKILL_CAST / SKILL_DAMAGE 两条使用技能的路径
+     * 都在**产生任何副作用之前**判 40965，施放成功后按「战役角色卡 × 技能」起冷却。
+     * 冷却走战役层回合号（T_CAMPAIGN.round_no）——战斗内也按战役回合算，§57.3 同一真源。
+     */
+    private final com.flyfish.prd.campaignskillcooldown.CampaignSkillCooldownService campaignSkillCooldownService;
+    /**
      * **角色卡有效属性**的唯一实现（D54，契约 §40.4）：天赋 + 被动技能 + 物品三路。
      * 本类只把它的读数加上「本场生效增益」，不自己写这三路的 SQL。
      */
@@ -367,7 +373,8 @@ public class BattleService {
                          MovementManager movementManager,
                          com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager,
                          com.flyfish.prd.damage.DamageManager damageManager,
-                         com.flyfish.prd.character.CharacterCapService capService) {
+                         com.flyfish.prd.character.CharacterCapService capService,
+                         com.flyfish.prd.campaignskillcooldown.CampaignSkillCooldownService campaignSkillCooldownService) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -389,6 +396,7 @@ public class BattleService {
         this.campaignBuffManager = campaignBuffManager;
         this.damageManager = damageManager;
         this.capService = capService;
+        this.campaignSkillCooldownService = campaignSkillCooldownService;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -859,6 +867,10 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 skillId");
         }
         requireEquippedSkill(actor.characterId(), skillId);                                          // 40400
+        // 契约 §128.4：SKILL_DAMAGE 也是「使用技能」，与 SKILL_CAST 共用同一份冷却闸。
+        int cooldownRoundNo = campaignRoundNo(battle.getCampaignId());
+        campaignSkillCooldownService.requireReady(battle.getCampaignId(),
+                actor.campaignCharacterId(), skillId, cooldownRoundNo);
         // （契约 §109）：单体技能只能选角色作为施放目标；范围技能可选地图格或角色作为施放点。
         String rangeType = skillRangeType(skillId);
         boolean area = "AREA".equals(rangeType);
@@ -948,6 +960,8 @@ public class BattleService {
                 firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
             }
         }
+        campaignSkillCooldownService.startCooldown(battle.getCampaignId(),
+                actor.campaignCharacterId(), skillId, cooldownRoundNo);
         return firstView;
     }
 
@@ -1255,9 +1269,15 @@ public class BattleService {
         // （契约 §109）：单体技能只能选角色作为施放目标，不接受地图格释放点。
         requireAreaForExplicitRelease(skillId, request);
 
+        // 契约 §128.4：冷却闸在扣点之前；施放成功后起冷却（同一事务，后面任何一步失败都一起回滚）。
+        int cooldownRoundNo = campaignRoundNo(battle.getCampaignId());
+        campaignSkillCooldownService.requireReady(battle.getCampaignId(),
+                actor.campaignCharacterId(), skillId, cooldownRoundNo);
         // 契约 §76.4 第 3 条：**点数只扣一次**（prepareCast 一次），逐对象生成增益行。
         SkillCastService.CastInfo cast = skillCastService.prepareCast(
                 actor.characterId(), skillId, actor.campaignCharacterId(), request.costItems());
+        campaignSkillCooldownService.startCooldown(battle.getCampaignId(),
+                actor.campaignCharacterId(), skillId, cooldownRoundNo);
         int remainingRounds = cast.buffDurationRounds() == null ? 0 : cast.buffDurationRounds();
         // （契约 §78.6 / 业务规则 §35 R7）：有 `T_SKILL_BUFF` 行即放行——旧属性效果行 /
         // `buff_duration_rounds` 都可以为空；没有增减益行时旧口径逐字不变（40938）。
@@ -2854,6 +2874,9 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID, "SKILL_DAMAGE 必须给 skillId");
         }
         requireEquippedSkill(actor.characterId(), skillId);                                    // 40000
+        // 契约 §128.4：SKILL_DAMAGE 也是「使用技能」，与 SKILL_CAST 共用同一份冷却闸。
+        campaignSkillCooldownService.requireReady(context.campaignId(),
+                actor.campaignCharacterId(), skillId, context.roundNo());
         // （契约 §109）：单体只能选角色；范围可选地图格或角色作为施放点。
         String rangeType = skillRangeType(skillId);
         boolean area = "AREA".equals(rangeType);
@@ -2921,6 +2944,8 @@ public class BattleService {
                 firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
             }
         }
+        campaignSkillCooldownService.startCooldown(context.campaignId(),
+                actor.campaignCharacterId(), skillId, context.roundNo());
         return firstView;
     }
 

@@ -156,6 +156,11 @@ const rowViews = computed(() =>
     /** 增益持续回合（§39.2）：0 / 空 = 不产生增益。 */
     buffRoundsText: s.buffDurationRounds && s.buffDurationRounds > 0 ? String(s.buffDurationRounds) : '—',
     /**
+     * 冷却时长（回合）：0 / null = 可连续施放（不是「空」），列表显示 `0`——
+     * 与「伤害」列同一口径，0 是真实值，不能显示「—」。
+     */
+    cooldownText: String(s.cooldownRounds ?? 0),
+    /**
      * 释放距离（§59.1 / §77.2，批次 80 起 0~99）：空 / null = 1（后端归一），显示「—」表示按默认 1 格；
      * **0 是真实值不是「空」**（0 = 只可以作用于自身），必须显示 `0` 而不是「—」。
      */
@@ -238,6 +243,11 @@ interface SkillForm {
   /** 增益持续回合（§39.2 / §39.7）：0~99，0 = 不产生增益。 */
   buffDurationRounds: number | undefined
   /**
+   * **技能冷却时长（回合）**：0~99 的整数，缺省 0（表单用 0 而不是 `undefined`，
+   * 因为「没填」与「0 = 可连续施放」是同一个含义，`PUT` 整体替换时直接发 0）。
+   */
+  cooldownRounds: number
+  /**
    * **技能释放距离**（§59.1 / §59.2，批次 80 起 §77.2）：**0~99** 的整数；**空 = 1**（后端口径）。
    * 表单用 `undefined` 表示「空」，提交时显式 `null`（`PUT` 整体替换，漏字段会退回 1）。
    * **0 是合法值**（0 = 只可以作用于自身），只有 `undefined` / `null` 才算「没填」。
@@ -287,6 +297,8 @@ const form = reactive<SkillForm>({
   costs: [],
   costDesc: '',
   buffDurationRounds: 0,
+  // 冷却时长缺省 0（可连续施放；PUT 整体替换，缺省就显式发 0）
+  cooldownRounds: 0,
   useRange: undefined,
   // 作用距离缺省 0（契约 §76.5：0 = 只作用释放点那一格）
   effectRange: 0,
@@ -334,6 +346,8 @@ function resetForm(): void {
   lastSkillType = ''
   form.costDesc = ''
   form.buffDurationRounds = 0
+  // 冷却时长缺省 0（可连续施放）
+  form.cooldownRounds = 0
   form.useRange = undefined
   // 作用距离缺省 0（契约 §76.5；PUT 整体替换，缺省就显式发 0）
   form.effectRange = 0
@@ -572,6 +586,8 @@ async function openEdit(row: SkillView): Promise<void> {
   form.costs = costRowsOfView(row.costs)
   form.costDesc = row.costDesc ?? ''
   form.buffDurationRounds = row.buffDurationRounds ?? 0
+  // 冷却时长：读侧历史 NULL 按 0 回显（0 = 可连续施放；这里再兜一层）
+  form.cooldownRounds = Number(row.cooldownRounds ?? 0)
   // §59.1 / §77.2：空 / null = 1（后端归一），表单用 undefined 表示「空」；
   // `?? undefined` 只在 null / undefined 生效，**0 会原样回显**（0 = 只可以作用于自身）
   form.useRange = row.useRange ?? undefined
@@ -597,6 +613,7 @@ async function openEdit(row: SkillView): Promise<void> {
     form.costs = costRowsOfView(fresh.costs)
     form.costDesc = fresh.costDesc ?? ''
     form.buffDurationRounds = fresh.buffDurationRounds ?? 0
+    form.cooldownRounds = Number(fresh.cooldownRounds ?? 0)
     form.useRange = fresh.useRange ?? undefined
     form.effectRange =
       typeof fresh.effectRange === 'number' && Number.isFinite(fresh.effectRange) ? fresh.effectRange : 0
@@ -678,6 +695,11 @@ function validate(): string {
   if (!Number.isInteger(rounds) || rounds < 0 || rounds > 99) {
     return `增益持续回合必须是 0~99 的整数（0 = 不产生增益）：实际 ${JSON.stringify(rounds)}`
   }
+  // 冷却时长（回合）：0~99 的整数（0 = 可连续施放、1 = 下个战役回合才能再施放）
+  const cooldown = form.cooldownRounds ?? 0
+  if (!Number.isInteger(cooldown) || cooldown < 0 || cooldown > 99) {
+    return `冷却时长必须是 0~99 的整数（0 = 可连续施放）：实际 ${JSON.stringify(cooldown)}`
+  }
   // §59.1 / §59.2 / §77.2：释放距离**可空**（空 = 1），填了就必须是 **0~99** 的整数
   // （批次 80 起下界 0 合法 = 只可以作用于自身；只有 undefined / null 才算「空」）
   const useRange = form.useRange
@@ -734,6 +756,8 @@ async function submit(): Promise<void> {
     costs: isPassive.value ? [] : costPayload(form.costs),
     // §39.2：增益持续回合 0~99（0 = 不产生增益）；PUT 整体替换必须带上
     buffDurationRounds: Number(form.buffDurationRounds ?? 0),
+    // 冷却时长 0~99（0 = 可连续施放）；PUT 整体替换，始终显式提交
+    cooldownRounds: Number(form.cooldownRounds ?? 0),
     // §59.1 / §59.2 / §77.2：释放距离 **0~99**（批次 80 起下界放开；0 = 只可以作用于自身），空 = 1（后端归一）。
     // PUT 整体替换、始终显式提交；只有 undefined / null 才发 null —— **0 必须原样发出**，不能被 `|| 1` 吞掉
     useRange: form.useRange === undefined || form.useRange === null ? null : Number(form.useRange),
@@ -934,6 +958,12 @@ onMounted(() => {
             <span data-testid="skill-row-buff-rounds">{{ row.buffRoundsText }}</span>
           </template>
         </el-table-column>
+        <!-- 冷却时长（回合）：0 = 可连续施放、1 = 下个战役回合才能再施放（冷却按角色卡 × 技能独立算） -->
+        <el-table-column label="冷却时长" width="100">
+          <template #default="{ row }">
+            <span data-testid="skill-row-cooldown">{{ row.cooldownText }}</span>
+          </template>
+        </el-table-column>
         <!-- §59.1，批次 80 起 0~99（§77.2）：技能释放距离（空 = 1，显示「—」；0 = 只作用于自身，显示 0） -->
         <el-table-column label="释放距离" width="100">
           <template #default="{ row }">
@@ -1026,6 +1056,8 @@ onMounted(() => {
         **被动技能不得有消耗、主动技能必须至少一条**（否则后端 40000）；
         `ITEM` 行必须且只能指定「具体物品」或「物品类型」之一；同一类型 + 同一物品不能重复、最多 20 行；
         增益回合（§39.2）是**战斗内施放**生成的增益持续回合（0 = 不产生增益），战斗外施放只扣消耗、不产生战斗效果；
+        冷却时长（回合）0~99：0 = 可连续施放、1 = 下个战役回合才能再施放，冷却按（战役角色卡, 技能）独立计算；
+        战役桌面与战斗控制台按 `GET .../skill-cooldowns` 的查询结果把冷却中的技能标「冷却中（还需 N 回合）」并禁用；
         释放距离（§59.1，批次 80 起 §77.2 为 0~99 格、空 = 1；**0 = 只可以作用于自身**），超距后端回 40949；
         作用距离（§76.2）0~99 格（0 = 只作用释放点那一格），按以释放点为中心的切比雪夫距离命中范围内全部角色；
         图标（默认素材通用规则 §25 R1 / R4）不传就用默认技能图标，列表里显示的是服务端算出的**生效值**。
@@ -1234,6 +1266,21 @@ onMounted(() => {
           />
           <el-text size="small" type="info" class="tip" data-testid="skill-form-buff-rounds-tip">
             战斗内施放后增益的持续回合（0 = 不产生增益；1~99 生效，回合开始递减）。战斗外施放不产生增益。
+          </el-text>
+        </el-form-item>
+        <!-- 冷却时长（回合）：0 = 可连续施放；1 = 下个战役回合才能再施放；冷却按（战役角色卡, 技能）独立 -->
+        <el-form-item label="冷却时长（回合）">
+          <el-input-number
+            v-model="form.cooldownRounds"
+            :min="0"
+            :max="99"
+            :step="1"
+            :precision="0"
+            data-testid="skill-form-cooldown"
+          />
+          <el-text size="small" type="info" class="tip" data-testid="skill-form-cooldown-tip">
+            0 = 可连续施放（同一战役回合可再次施放）；1 = 下个战役回合才能再施放。冷却按（战役角色卡, 技能）
+            独立计算：A 冷却不影响 B。施放被冷却拦住时后端回 409 / 40965（SKILL_ON_COOLDOWN）。
           </el-text>
         </el-form-item>
         <!-- §59.1 / §59.2，批次 80 放开下界（§77.2）：技能释放距离（0~99 格；空 = 1；0 = 只可以作用于自身） -->

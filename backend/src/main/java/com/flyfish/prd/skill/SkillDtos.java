@@ -171,7 +171,13 @@ public final class SkillDtos {
              * 不传 = 按 `effectRange` 推断（0 → 单体、> 0 → 范围），兼容旧调用方；
              * 单体 + `effectRange > 0` → `40000`。
              */
-            String rangeType) {
+            String rangeType,
+            /**
+             * 冷却时长（回合；契约 §128.2 / 业务规则 §75）：**可选、缺省 0**、0~99（否则 40000）。
+             * 0 = 不冷却、可以连续施放；1 = 下一个战役回合才能再次施放；按角色各自计算。
+             * PUT 是整体替换：不传 = 回到 0（不冷却）。
+             */
+            Integer cooldownRounds) {
 
         /** 兼容构造器：契约 §78 之前的调用方不传 `buffs` / `rangeType`。 */
         public SaveSkillRequest(String skillName, String skillDesc, String skillType,
@@ -182,7 +188,20 @@ public final class SkillDtos {
                                 String iconUrl, List<EffectInput> effects) {
             this(skillName, skillDesc, skillType, damageValue, effectDesc, costDesc,
                     costs, buffDurationRounds, firstStrike, reviveEffect,
-                    useRange, effectRange, iconUrl, effects, null, null);
+                    useRange, effectRange, iconUrl, effects, null, null, null);
+        }
+
+        /** 兼容构造器：批次 135 之前的调用方不传 cooldownRounds（缺省 0）。 */
+        public SaveSkillRequest(String skillName, String skillDesc, String skillType,
+                                Integer damageValue, String effectDesc, String costDesc,
+                                List<SaveSkillCostItem> costs,
+                                Integer buffDurationRounds, Integer firstStrike,
+                                Integer reviveEffect, Integer useRange, Integer effectRange,
+                                String iconUrl, List<EffectInput> effects,
+                                List<SaveSkillBuffItem> buffs, String rangeType) {
+            this(skillName, skillDesc, skillType, damageValue, effectDesc, costDesc,
+                    costs, buffDurationRounds, firstStrike, reviveEffect,
+                    useRange, effectRange, iconUrl, effects, buffs, rangeType, null);
         }
     }
 
@@ -229,6 +248,8 @@ public final class SkillDtos {
             /** 消耗明细（契约 §39.6）：**无行 = 空数组**，按 `sortNo` 升序；不返回 `null`。 */
             List<SkillCostView> costs,
             Integer buffDurationRounds,
+            /** 冷却时长（契约 §128.2）：**0~99**；历史 NULL 归一成 **0**（= 不冷却）。 */
+            Integer cooldownRounds,
             List<EffectView> effects,
             Integer firstStrike,
             /** 是否拥有复活效果（契约 §75.3）：**1 有 / 0 无**；历史 `NULL` 归一成 `0`。 */
@@ -258,7 +279,10 @@ public final class SkillDtos {
                     skill.getDamageValue() == null ? 0 : skill.getDamageValue(),
                     skill.getEffectDesc(),
                     skill.getCostDesc(), costs == null ? List.of() : costs,
-                    skill.getBuffDurationRounds(), effects,
+                    skill.getBuffDurationRounds(),
+                    // 视图口径：NULL → 0（契约 §128.2「0 = 不冷却」，历史行按 0 读）
+                    skill.getCooldownRounds() == null ? 0 : skill.getCooldownRounds(),
+                    effects,
                     // 视图口径：NULL（历史行 / 未填）→ 0，前端不必区分 null 与 0（契约 §52.5）
                     skill.getFirstStrike() == null ? 0 : skill.getFirstStrike(),
                     // 视图口径：NULL → 0（契约 §75.3「1 有 / 0 无」，历史行按 0 读）

@@ -83,6 +83,17 @@ public class SkillEntity {
     private Integer buffDurationRounds;
 
     /**
+     * 冷却时长（回合；契约 §128.2 / 业务规则 §75）：**0~99**；NULL（历史行 / 未填）按 **0** 读。
+     *
+     * 0 = 不冷却、可以连续施放；1 = 下一个战役回合才能再次施放；2 = 隔一个回合……
+     * **按角色各自计算**：同一技能在 A 卡上冷却不影响 B 卡（冷却行落 T_CAMPAIGN_SKILL_COOLDOWN，
+     * 键 = 战役角色卡 + 技能）。只在**战役内**技能施放路径被读；
+     * 角色卡范围的施放（无回合概念）不读它（契约 §128.4 效力边界）。
+     */
+    @Column(name = "COOLDOWN_ROUNDS")
+    private Integer cooldownRounds;
+
+    /**
      * 必然先手（契约 §52.2 / 应用层校验第 68 条）：**0 不声明 / 1 必然先手**；
      * `NULL`（历史行 / 未填）按 **0** 读，落库与视图都归一成 0 / 1。
      *
@@ -255,6 +266,14 @@ public class SkillEntity {
 
     public void setBuffDurationRounds(Integer buffDurationRounds) {
         this.buffDurationRounds = buffDurationRounds;
+    }
+
+    public Integer getCooldownRounds() {
+        return cooldownRounds;
+    }
+
+    public void setCooldownRounds(Integer cooldownRounds) {
+        this.cooldownRounds = cooldownRounds;
     }
 
     public Integer getFirstStrike() {

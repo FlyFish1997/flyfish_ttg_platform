@@ -89,19 +89,26 @@ public class SkillCastService {
      * 有无战役上下文用 {@code campaignCharacterId} 是否为空区分。
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
+    /**
+     * 战役技能冷却（契约 §128.4）：战役内两条施放入口（单目标 / 多目标）在**扣点之前**判 40965，
+     * 施放成功后起冷却；角色卡范围的施放不经过它（无回合概念，§128.4 效力边界）。
+     */
+    private final com.flyfish.prd.campaignskillcooldown.CampaignSkillCooldownService campaignSkillCooldownService;
 
     public SkillCastService(CharacterSkillRepository characterSkillRepository,
                             CharacterStateRepository characterStateRepository,
                             CharacterUseAccess characterUseAccess,
                             OperationLogService operationLogService,
                             JdbcTemplate jdbc,
-                            com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
+                            com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
+                            com.flyfish.prd.campaignskillcooldown.CampaignSkillCooldownService campaignSkillCooldownService) {
         this.characterSkillRepository = characterSkillRepository;
         this.characterStateRepository = characterStateRepository;
         this.characterUseAccess = characterUseAccess;
         this.operationLogService = operationLogService;
         this.jdbc = jdbc;
         this.campaignSnapshotManager = campaignSnapshotManager;
+        this.campaignSkillCooldownService = campaignSkillCooldownService;
     }
 
     /** 一次施放的「前置 + 扣减」结果（战斗内外共用的中间值；契约 §39.6）。 */
@@ -167,8 +174,15 @@ public class SkillCastService {
                 .findByCharacterSkillIdAndCharacterId(characterSkillId, context.casterCharacterId())
                 .orElseThrow(() -> new BizException(ErrorCode.PARAM_INVALID,
                         "施放者没有这条技能记录（技能未装配）"));                        // 40000
+        // 契约 §128.4：冷却闸在**扣点之前**（定义 / 被动 / 已装配之后）——还在冷却 → 40965。
+        int cooldownRoundNo = campaignSkillCooldownService.campaignRoundNo(campaignId);
+        campaignSkillCooldownService.requireReady(campaignId, casterCampaignCharacterId,
+                row.getSkillId(), cooldownRoundNo);
         CastInfo info = prepareCast(context.casterCharacterId(), row.getSkillId(),
                 casterCampaignCharacterId, costItems);
+        // 施放成功即起冷却（同一事务；后续任何一步失败都会连它一起回滚）。
+        campaignSkillCooldownService.startCooldown(campaignId, casterCampaignCharacterId,
+                row.getSkillId(), cooldownRoundNo);
         List<SkillEffect> effects = requireStateEffects(info.skillId(), info.buffDurationRounds());  // 40938
         List<CharacterStateDtos.CharacterStateView> states =
                 createStates(context.targetCharacterId(), info, effects);
@@ -220,8 +234,14 @@ public class SkillCastService {
                 .findByCharacterSkillIdAndCharacterId(characterSkillId, context.casterCharacterId())
                 .orElseThrow(() -> new BizException(ErrorCode.PARAM_INVALID,
                         "施放者没有这条技能记录（技能未装配）"));                        // 40000
+        // 契约 §128.4：多目标施放同样在**扣点之前**判冷却（多点施放只起一次冷却）。
+        int cooldownRoundNo = campaignSkillCooldownService.campaignRoundNo(campaignId);
+        campaignSkillCooldownService.requireReady(campaignId, casterCampaignCharacterId,
+                row.getSkillId(), cooldownRoundNo);
         CastInfo info = prepareCast(context.casterCharacterId(), row.getSkillId(),
                 casterCampaignCharacterId, costItems);
+        campaignSkillCooldownService.startCooldown(campaignId, casterCampaignCharacterId,
+                row.getSkillId(), cooldownRoundNo);
         List<SkillEffect> effects = requireStateEffects(info.skillId(), info.buffDurationRounds());  // 40938
         return new CampaignCastPlan(campaignId, casterCampaignCharacterId,
                 context.casterCharacterId(), characterSkillId, info, effects);

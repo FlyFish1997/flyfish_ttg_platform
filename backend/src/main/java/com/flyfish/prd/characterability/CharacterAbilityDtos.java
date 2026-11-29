@@ -143,6 +143,8 @@ public final class CharacterAbilityDtos {
             /** 消耗明细（契约 §39.6）：无行 = 空数组，按 `sortNo` 升序。 */
             List<SkillDtos.SkillCostView> costs,
             Integer buffDurationRounds,
+            /** 冷却时长（回合；契约 §128.2）：0 = 不冷却；定义缺失时为 null。 */
+            Integer cooldownRounds,
             List<SkillDtos.EffectView> effects,
             String sourceType,
             String sourceId,
@@ -171,6 +173,7 @@ public final class CharacterAbilityDtos {
                     definition == null ? null : definition.effectDesc(),
                     definition == null ? List.of() : definition.costs(),
                     definition == null ? null : definition.buffDurationRounds(),
+                     definition == null ? null : definition.cooldownRounds(),
                     definition == null ? List.of() : definition.effects(),
                     row.getSourceType(), row.getSourceId(), row.getStatus(),
                     row.getCreatedAt(), row.getUpdatedAt(),

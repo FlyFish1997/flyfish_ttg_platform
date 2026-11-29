@@ -906,6 +906,15 @@ export interface SkillView {
    */
   buffDurationRounds: number | null
   /**
+   * **技能冷却时长**（回合；表设计总览 `T_SKILL.cooldown_rounds`）：`0` = 可连续施放（同一战役回合
+   * 可再次施放）；`1` = 下个战役回合才能再施放；取值 `0~99`。读侧把历史 `NULL` 归一成 `0`。
+   *
+   * 冷却按（战役角色卡, 技能）独立计算（`T_CAMPAIGN_SKILL_COOLDOWN`）：A 冷却不影响 B。
+   * 施放被冷却拦住时后端回 `409 / 40965`（`SKILL_ON_COOLDOWN`）；前端只用
+   * `GET .../skill-cooldowns` 的查询结果禁选 / 禁按钮，**不做本地推算**。
+   */
+  cooldownRounds: number | null
+  /**
    * 必然先手（契约 **§52.2 / §52.3**）：`1` = 声明必然先手、`0`（缺省）= 不声明。
    * 先手结算第 1 步读它（角色**已装配**该技能 + 定义启用才算，主动 / 被动都算）。
    */
@@ -1029,6 +1038,12 @@ export interface SaveSkillRequest {
    */
   costs?: SaveSkillCostItem[] | null
   buffDurationRounds?: number | null
+  /**
+   * **技能冷却时长（回合）**：可选、缺省 0，`0~99` 的整数；`0` = 可连续施放、
+   * `1` = 下个战役回合才能再施放（越界 → `40000`）。
+   * `PUT` 是整体替换，不传会退回 0，所以前端**始终显式提交**（缺省发 `0`）。
+   */
+  cooldownRounds?: number | null
   /**
    * **技能释放距离**（格；契约 **§59.1 / §59.2**，批次 80 起 **§77.2**）：`0~99` 的整数；空 / `null` = 1（后端口径）。
    *
@@ -2251,6 +2266,11 @@ export interface CharacterSkillView {
    * 面板据此显示「增益 N 回合」，战斗页「施放技能」也据此提示。
    */
   buffDurationRounds: number | null
+  /**
+   * 技能定义的**冷却时长**（回合）：`0 / null` = 可连续施放（历史 `NULL` 按 0 读）；
+   * 定义物理缺失时也按 `0` 读。冷却按（战役角色卡, 技能）独立计算。
+   */
+  cooldownRounds: number | null
   effects: AbilityEffectsView[]
   sourceType: string
   sourceId: string | null
@@ -2294,6 +2314,32 @@ export interface CharacterAbilitiesView {
 export interface SkippedSkillView {
   skillId: string
   skillName: string | null
+}
+
+/**
+ * 一条**仍在冷却中**的技能行（`GET /api/campaigns/{campaignId}/characters/{campaignCharacterId}/skill-cooldowns`）。
+ *
+ * 端点只返回 `remainingRounds >= 1` 的行：`readyRoundNo` = 最早可再次施放的战役回合号（含），
+ * `remainingRounds` = 还需等几个回合。冷却按（战役角色卡, 技能）独立计算。
+ */
+export interface CampaignSkillCooldownView {
+  skillId: string
+  /** 定义名（定义物理缺失时后端给 `null`；界面回退显示 `skillId`）。 */
+  skillName: string | null
+  /** 技能的冷却时长（回合；正常恒 >= 1，0 = 可连续施放不会出现在冷却列表里）。 */
+  cooldownRounds: number
+  /** 最早可再次施放的战役回合号（含）。 */
+  readyRoundNo: number
+  /** 还需等几个回合（>= 1）。 */
+  remainingRounds: number
+}
+
+/** 战役内技能冷却查询响应（同一端点）：`roundNo` = 当前战役回合号。 */
+export interface CampaignSkillCooldownsView {
+  campaignId: string
+  campaignCharacterId: string
+  roundNo: number
+  cooldowns: CampaignSkillCooldownView[]
 }
 
 // ---------- 仓库（契约 §31.4）----------
