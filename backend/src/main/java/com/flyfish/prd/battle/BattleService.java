@@ -716,14 +716,21 @@ public class BattleService {
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         List<CampaignInitiativeRow> rows = new ArrayList<>(bases.size());
         for (CampaignInitiativeBaseRow base : bases) {
+            // （D106）：战役级先手同样取**生效卡面**的基础五项（NPC 副本 / 玩家卡实际卡）。
+            CharacterStats effectiveBase = effectiveStats(base.campaignCharacterId(), base.characterId());
+            int agility = effectiveBase == null ? base.agility() : effectiveBase.agility();
+            int strength = effectiveBase == null ? base.strength() : effectiveBase.strength();
+            int constitution = effectiveBase == null ? base.constitution() : effectiveBase.constitution();
+            int charm = effectiveBase == null ? base.charm() : effectiveBase.charm();
+            int spirit = effectiveBase == null ? base.spirit() : effectiveBase.spirit();
             EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService.residentSums(base.characterId());
             rows.add(new CampaignInitiativeRow(base.campaignCharacterId(), base.characterId(),
                     base.characterName(), base.createdAt(),
-                    base.agility() + resident.agility(),
-                    base.strength() + resident.strength(),
-                    base.constitution() + resident.constitution(),
-                    base.charm() + resident.charm(),
-                    base.spirit() + resident.spirit()));
+                    agility + resident.agility(),
+                    strength + resident.strength(),
+                    constitution + resident.constitution(),
+                    charm + resident.charm(),
+                    spirit + resident.spirit()));
         }
         return rows;
     }
@@ -901,7 +908,7 @@ public class BattleService {
 
         // 本批恒为 0 的修正项统一从这里进来（接口留位）
         BattleModifiers modifiers = BattleModifiers.ZERO;
-        CharacterStats attackerStats = requireStats(actor.characterId());
+        CharacterStats attackerStats = requireEffectiveStats(actor.campaignCharacterId(), actor.characterId());
         EffectiveAttrs attacker = effectiveAttrs(battle.getBattleId(), actor.participantId(),
                 actor.characterId(), attackerStats,
                 new CampaignBuffScope(battle.getCampaignId(), actor.campaignCharacterId()));
@@ -918,7 +925,8 @@ public class BattleService {
         // 契约 §76.4 第 1 条：每个作用对象**独立**走一遍命中；伤害按 §109 的分摊值结算。
         for (int index = 0; index < targets.size(); index++) {
             EffectTarget target = targets.get(index);
-            CharacterStats defenderStats = requireStats(target.characterId());
+            CharacterStats defenderStats =
+                    requireEffectiveStats(target.campaignCharacterId(), target.characterId());
             EffectiveAttrs defender = effectiveAttrs(battle.getBattleId(), target.participantId(),
                     target.characterId(), defenderStats,
                     new CampaignBuffScope(battle.getCampaignId(), target.campaignCharacterId()));
@@ -1041,8 +1049,8 @@ public class BattleService {
 
         // 天赋修正 / 目标减伤仍按本批口径取 0（接口留位）；武器修正从所选武器定义来，空手按 0
         BattleModifiers modifiers = BattleModifiers.ZERO;
-        CharacterStats attackerStats = requireStats(actor.characterId());
-        CharacterStats defenderStats = requireStats(target.characterId());
+        CharacterStats attackerStats = requireEffectiveStats(actor.campaignCharacterId(), actor.characterId());
+        CharacterStats defenderStats = requireEffectiveStats(target.campaignCharacterId(), target.characterId());
         EffectiveAttrs attacker = effectiveAttrs(battle.getBattleId(), actor.participantId(),
                 actor.characterId(), attackerStats,
                 new CampaignBuffScope(battle.getCampaignId(), actor.campaignCharacterId()));
@@ -1312,7 +1320,7 @@ public class BattleService {
         CellBonus damageAttackerCell = null;
         int damageShare = 0;
         if (dealsDamage) {
-            CharacterStats attackerStats = requireStats(actor.characterId());
+            CharacterStats attackerStats = requireEffectiveStats(actor.campaignCharacterId(), actor.characterId());
             damageAttacker = effectiveAttrs(battle.getBattleId(), actor.participantId(),
                     actor.characterId(), attackerStats,
                     new CampaignBuffScope(battle.getCampaignId(), actor.campaignCharacterId()));
@@ -1358,7 +1366,8 @@ public class BattleService {
             action.setSkillId(skillId);
             if (dealsDamage) {
                 // 契约 §76.4 第 1 条：每个作用对象**独立**掷一次命中；未命中时伤害 / 生命字段留空。
-                CharacterStats defenderStats = requireStats(target.characterId());
+                CharacterStats defenderStats =
+                        requireEffectiveStats(target.campaignCharacterId(), target.characterId());
                 EffectiveAttrs defender = effectiveAttrs(battle.getBattleId(), target.participantId(),
                         target.characterId(), defenderStats,
                         new CampaignBuffScope(battle.getCampaignId(), target.campaignCharacterId()));
@@ -3047,14 +3056,23 @@ public class BattleService {
      */
     private EffectiveAttrs campaignEffectiveAttrs(String campaignId, String campaignCharacterId,
                                                   String characterId) {
+        // （D106 / D87）：基础五项取**生效卡面**（NPC 副本 / 玩家卡实际卡）——此前只加常驻三路，
+        // 无战斗的命中 / 伤害因此漏算基础属性；与战斗内 `effectiveAttrs` 同口径：
+        // 基础 + 常驻三路 + 本战役 ATTR 增减益（本场战斗增益这里没有战斗上下文，恒 0）。
+        CharacterStats base = effectiveStats(campaignCharacterId, characterId);
+        int strength = base == null ? 0 : base.strength();
+        int constitution = base == null ? 0 : base.constitution();
+        int spirit = base == null ? 0 : base.spirit();
+        int agility = base == null ? 0 : base.agility();
+        int charm = base == null ? 0 : base.charm();
         EffectiveAttrsDtos.AttrValues resident = effectiveAttributeService.residentSums(characterId);
         CampaignBuffAttrBonus bonus = campaignBuffAttrBonus(campaignId, campaignCharacterId);
         return new EffectiveAttrs(
-                resident.strength() + bonus.strength(),
-                resident.constitution() + bonus.constitution(),
-                resident.spirit() + bonus.spirit(),
-                resident.agility() + bonus.agility(),
-                resident.charm() + bonus.charm());
+                strength + resident.strength() + bonus.strength(),
+                constitution + resident.constitution() + bonus.constitution(),
+                spirit + resident.spirit() + bonus.spirit(),
+                agility + resident.agility() + bonus.agility(),
+                charm + resident.charm() + bonus.charm());
     }
 
     /**
@@ -3452,7 +3470,8 @@ public class BattleService {
             }
             // （D95 双轨）：回满与职业点都走唯一分流点——NPC 落副本表、玩家落实际卡。
             staminaStore.refillByCampaignCharacter(actor.campaignCharacterId());
-            CharacterStats stats = statsOf(actor.characterId());
+            // （D106）：职业点上限按**生效卡面**的等级 / 职业等级算（NPC 读副本、玩家卡读实际卡）。
+            CharacterStats stats = effectiveStats(actor.campaignCharacterId(), actor.characterId());
             if (stats != null) {
                 campaignSnapshotManager.writeProfessionPoint(
                         actor.campaignCharacterId(), professionCap(stats), now);
@@ -4330,6 +4349,37 @@ public class BattleService {
         return stats;
     }
 
+    /**
+     * **生效卡面的公式输入列**（D106 / 契约 §72.4）：NPC 读战役副本
+     * `T_CAMPAIGN_CHARACTER_SNAPSHOT`、玩家卡读实际卡 `T_CHARACTER`；
+     * 副本读不出（无副本行 / 脏数据）→ 回实际卡兜底，两边都读不出 → `null`。
+     *
+     * <p>命中 / 伤害 / 先手 / 经验等级差**只准走这里**——这是「战役内 NPC 成长只在桌面生效、
+     * 战斗公式不认」缺口的唯一收口点（D106）；常驻三路（天赋 / 被动技能 / 物品 / 角色状态）
+     * 仍按 D95 留白读实际表，不在本方法里镜像。
+     */
+    private CharacterStats effectiveStats(String campaignCharacterId, String characterId) {
+        if (campaignCharacterId != null) {
+            com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats effective =
+                    campaignSnapshotReader.statsOf(campaignCharacterId);
+            if (effective != null) {
+                return new CharacterStats(effective.level(), effective.professionLevel(),
+                        effective.strength(), effective.constitution(), effective.spirit(),
+                        effective.agility(), effective.charm(), effective.healthPoint());
+            }
+        }
+        return statsOf(characterId);
+    }
+
+    /** {@link #effectiveStats} 的必存在版本：两张卡都读不出 → `40400`。 */
+    private CharacterStats requireEffectiveStats(String campaignCharacterId, String characterId) {
+        CharacterStats stats = effectiveStats(campaignCharacterId, characterId);
+        if (stats == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "参战者的角色卡不存在");
+        }
+        return stats;
+    }
+
     private MapRef findMap(String mapId) {
         if (mapId == null || mapId.isBlank()) {
             return null;
@@ -4395,7 +4445,7 @@ public class BattleService {
      * 本类只读花名册算「发多少」，不自己持有经验值。
      */
     private List<RosterRow> rosterOf(String battleId) {
-        return jdbc.query(
+        List<RosterRow> rows = jdbc.query(
                 "select p.participant_id, p.campaign_character_id, cc.character_id, c.character_name,"
                         + " c.character_kind, cc.combat_status, p.participant_status, c.level"
                         + " from public.t_battle_participant p"
@@ -4411,6 +4461,15 @@ public class BattleService {
                         rs.getString("participant_status"),
                         rs.getObject("level", Integer.class)),
                 battleId);
+        // （D106）：经验等级差取**生效卡面**的等级（NPC 副本 / 玩家卡实际卡），与先手 / 命中 / 伤害同源。
+        List<RosterRow> out = new ArrayList<>(rows.size());
+        for (RosterRow row : rows) {
+            CharacterStats effective = effectiveStats(row.campaignCharacterId(), row.characterId());
+            out.add(effective == null ? row : new RosterRow(row.participantId(), row.campaignCharacterId(),
+                    row.characterId(), row.characterName(), row.characterKind(), row.combatStatus(),
+                    row.participantStatus(), effective.level()));
+        }
+        return out;
     }
 
     private boolean isActiveMember(String campaignId, String userId) {
@@ -4564,8 +4623,15 @@ public class BattleService {
         // 「只在战役内生效」对战斗内先手结算一样成立。battle_id → campaign_id 只查一次。
         String campaignId = campaignIdOfBattle(battleId);
         for (InitiativeBaseRow base : bases) {
+            // （D106）：先手的基础五项取**生效卡面**（NPC 副本 / 玩家卡实际卡），与命中 / 伤害同源。
+            CharacterStats effectiveBase = effectiveStats(base.campaignCharacterId(), base.characterId());
+            int strength = effectiveBase == null ? base.strength() : effectiveBase.strength();
+            int constitution = effectiveBase == null ? base.constitution() : effectiveBase.constitution();
+            int spirit = effectiveBase == null ? base.spirit() : effectiveBase.spirit();
+            int agility = effectiveBase == null ? base.agility() : effectiveBase.agility();
+            int charm = effectiveBase == null ? base.charm() : effectiveBase.charm();
             EffectiveAttrs effective = effectiveAttrs(battleId, base.participantId(), base.characterId(),
-                    base.strength(), base.constitution(), base.spirit(), base.agility(), base.charm(),
+                    strength, constitution, spirit, agility, charm,
                     new CampaignBuffScope(campaignId, base.campaignCharacterId()));
             rows.add(new InitiativeRow(base.participantId(), base.campaignCharacterId(), base.characterId(),
                     base.createdAt(), effective.agility(), effective.strength(), effective.constitution(),
