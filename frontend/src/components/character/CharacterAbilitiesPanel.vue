@@ -272,10 +272,16 @@ async function loadOptions(): Promise<void> {
 
 /** 刷新 = 按种族 / 职业自带清单同步（§37.4 / §94.3）；返回与 GET 同一形状，直接用回包渲染。 */
 async function refresh(): Promise<void> {
+  // （批次 139 / D161 续）战役内查看 NPC 卡时禁止刷新同步：它改实际卡，而战役内读镜像副本。
+  if (props.campaignCharacterId) {
+    errorText.value = '战役内不可执行刷新同步（镜像卡不可调整）：请到角色卡详情页刷新'
+    return
+  }
   acting.value = true
   errorText.value = ''
   try {
-    const view = await characterAbilityApi.refresh(props.characterId, props.campaignId)
+    const view = await characterAbilityApi.refresh(
+      props.characterId, props.campaignId, props.campaignCharacterId ?? undefined)
     data.value = view
     const skipped = view.skippedSkills ?? []
     if (skipped.length > 0) {
@@ -405,7 +411,13 @@ onMounted(() => {
           <span class="summary">
             技能槽 <b data-testid="skill-slot-text">{{ grantedCount }} / {{ slotLimit }}</b>
           </span>
-          <el-button :loading="loading || acting" data-testid="ability-refresh" @click="refresh">刷新</el-button>
+          <el-button
+            :loading="loading || acting"
+            :disabled="!!campaignCharacterId"
+            :title="campaignCharacterId ? '战役内不可执行刷新同步（镜像卡不可调整）：请到角色卡详情页刷新' : ''"
+            data-testid="ability-refresh"
+            @click="refresh"
+          >刷新</el-button>
         </div>
       </div>
     </template>

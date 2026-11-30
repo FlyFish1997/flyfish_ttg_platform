@@ -1914,9 +1914,12 @@ export const characterAbilityApi = {
    * （技能占槽，剩余槽位不足的不授予、记进 `skippedSkills`）；来源不在目标集合的行解除授予；
    * `MANUAL` 行不动。返回与 {@link get} 同一形状。
    */
-  refresh: (characterId: string, campaignId?: string) =>
+  refresh: (characterId: string, campaignId?: string, campaignCharacterId?: string) =>
     http.post<CharacterAbilitiesView>(
-      withCampaign(`/api/characters/${characterId}/abilities/refresh`, campaignId)
+      withCampaign(`/api/characters/${characterId}/abilities/refresh`, campaignId) +
+        (campaignCharacterId
+          ? `${campaignId ? '&' : '?'}campaignCharacterId=${encodeURIComponent(campaignCharacterId)}`
+          : '')
     ),
 
   /**

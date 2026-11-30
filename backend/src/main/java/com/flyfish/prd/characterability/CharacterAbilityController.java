@@ -96,11 +96,18 @@ public class CharacterAbilityController {
                 characterId, campaignCharacterId, CurrentUser.id()));
     }
 
-    /** 刷新同步：按种族 / 职业自带清单对齐（§37.4），返回与 GET 同一形状。 */
+    /**
+     * 刷新同步：按种族 / 职业自带清单对齐（§37.4），返回与 GET 同一形状。
+     *
+     * （批次 139 / D161 续）战役内查看 NPC 卡时**禁止**刷新同步：它会改实际卡，而战役内读的是镜像副本，
+     * 既不符合「镜像卡不可调整」，也会让面板显示与实际卡回包不一致。传 `campaignCharacterId` → `40000`。
+     */
     @PostMapping("/{characterId}/abilities/refresh")
     public ApiResponse<CharacterAbilityDtos.CharacterAbilitiesView> refresh(
-            @PathVariable String characterId) {
-        return ApiResponse.ok(characterAbilityService.refresh(characterId, CurrentUser.id()));
+            @PathVariable String characterId,
+            @RequestParam(value = "campaignCharacterId", required = false) String campaignCharacterId) {
+        return ApiResponse.ok(characterAbilityService.refresh(
+                characterId, CurrentUser.id(), campaignCharacterId));
     }
 
     /**

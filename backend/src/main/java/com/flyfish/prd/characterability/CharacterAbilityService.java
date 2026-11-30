@@ -389,8 +389,15 @@ public class CharacterAbilityService {
      * 唯一索引是并发下的最后一道保险（本方法在单事务里执行）。
      */
     @Transactional
-    public CharacterAbilityDtos.CharacterAbilitiesView refresh(String characterId, String userId) {
+    public CharacterAbilityDtos.CharacterAbilitiesView refresh(String characterId, String userId,
+                                                             String campaignCharacterId) {
         CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
+        // （批次 139 / D161 续）战役内禁止刷新同步：它写实际卡，而战役内读镜像副本——
+        // 「镜像卡不可调整」，且回包会让战役面板显示实际卡。刷新只能在角色卡详情页（战役外）做。
+        if (campaignCharacterId != null && !campaignCharacterId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "战役内不可执行刷新同步（镜像卡不可调整）：请到角色卡详情页刷新");   // 40000
+        }
         Map<String, SourceRef> talentTargets = talentTargets(character);
         Map<String, SourceRef> skillTargets = skillTargets(character);
         LocalDateTime now = LocalDateTime.now();

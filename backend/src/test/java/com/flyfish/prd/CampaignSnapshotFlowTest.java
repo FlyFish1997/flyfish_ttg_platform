@@ -692,6 +692,34 @@ class CampaignSnapshotFlowTest extends AbstractApiTest {
         Map<String, Object> actualItems = data(get("/api/characters/" + npc + "/items", world.token()));
         assertThat((List<Object>) actualItems.get("items")).as("不传参数仍读实际卡").isEmpty();
     }
+    /**
+     * （批次 139 / D161 续）战役内 NPC 卡禁止「刷新同步」：传 campaignCharacterId → 40000，
+     * 且实际卡与副本都不变（它写实际卡、面板读副本，两者必须解耦）。
+     */
+    @Test
+    void campaignRefreshSyncIsRejectedForNpcMirror() {
+        World world = newWorld("refresh");
+        String npc = newNpcCard(world.token(), "刷新同步NPC");
+        LocalDateTime now = LocalDateTime.now();
+        String talentId = newId("tal");
+        jdbc.update("insert into public.t_talent (talent_id, talent_name, status, created_at, updated_at)"
+                + " values (?, ?, 'ENABLED', ?, ?)", talentId, "刷新天赋_" + talentId, now, now);
+        String ccid = ccidOf(addCardOk(world.token(), world.campaignId(), npc));
+        int talentBefore = count("t_character_talent", "character_id", npc);
+        int snapBefore = count("t_campaign_character_talent_snapshot", "campaign_character_id", ccid);
+
+        ResponseEntity<Map> resp = post("/api/characters/" + npc
+                + "/abilities/refresh?campaignCharacterId=" + ccid, null, world.token());
+        assertThat(resp.getStatusCode()).as("战役内刷新同步应被拒").isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.PARAM_INVALID.code());
+        assertThat(count("t_character_talent", "character_id", npc)).as("实际卡未改").isEqualTo(talentBefore);
+        assertThat(count("t_campaign_character_talent_snapshot", "campaign_character_id", ccid))
+                .as("镜像副本未改").isEqualTo(snapBefore);
+
+        // 不带战役参数（战役外入口）仍可刷新
+        ResponseEntity<Map> ok = post("/api/characters/" + npc + "/abilities/refresh", null, world.token());
+        assertThat(ok.getStatusCode()).as("战役外刷新同步不受影响").isEqualTo(HttpStatus.OK);
+    }
     // ==================== 夹具 ====================
 
     /** 「店家 + 已发布双章剧本 + 两个战役（同剧本）+ 第 1 章地图」+ 可选玩家。 */
