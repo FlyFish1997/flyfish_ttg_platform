@@ -3505,6 +3505,12 @@ export interface BuffView {
   /** 默认持续回合 1..99；施加 / 挂靠时可覆盖（§70.1 第 4 条）。 */
   durationRounds: number
   effectDesc: string | null
+  /**
+   * 能否对**固定物建筑**生效（D162 / 契约 §132）：`0` 不能 / `1` 能。
+   *
+   * 服务端把 `NULL` 按 `0` 读——**缺省就是「不能对建筑生效」**。要让它生效必须显式开 1。
+   */
+  affectBuilding: number
   /** 字典 `ENABLE_STATUS`。 */
   status: string
   effects: BuffEffectView[]
@@ -3526,6 +3532,8 @@ export interface SaveBuffRequest {
   /** 可选、缺省 1；给值必须 1..99（§70.4 第 3 条）。 */
   durationRounds?: number
   effectDesc?: string | null
+  /** 能否对固定物建筑生效（D162 / 契约 §132）：可选、缺省 0；只收 0 / 1。 */
+  affectBuilding?: number
   /** 至少 1 条；同一增减益内 `(effectTarget, attrCode)` 不得重复（§70.4 第 4 条）。 */
   effects: BuffEffectView[]
 }

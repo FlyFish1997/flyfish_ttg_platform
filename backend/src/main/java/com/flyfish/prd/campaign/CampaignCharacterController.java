@@ -44,11 +44,15 @@ public class CampaignCharacterController {
     private final CampaignCharacterService campaignCharacterService;
     /** 批次 84（契约 §81.3）：手动升级 / 属性点加点的权限 + 分流 + 日志实现。 */
     private final CharacterGrowthService characterGrowthService;
+    /** （D162，契约 §132）：战役内放入 / 移除固定物建筑的两个店家口子。 */
+    private final FixedBuildingService fixedBuildingService;
 
     public CampaignCharacterController(CampaignCharacterService campaignCharacterService,
-                                       CharacterGrowthService characterGrowthService) {
+                                       CharacterGrowthService characterGrowthService,
+                                       FixedBuildingService fixedBuildingService) {
         this.campaignCharacterService = campaignCharacterService;
         this.characterGrowthService = characterGrowthService;
+        this.fixedBuildingService = fixedBuildingService;
     }
 
     /** 把一张卡放进战役：body `{ characterId }`；**状态由服务端定**（R6，违反校验 19/14 只降级不报错）。 */
@@ -94,6 +98,36 @@ public class CampaignCharacterController {
      * 目标必须是本战役角色卡（`40414`）；置 `combat_status = FIGHTABLE`、生命值 `≤ 0` 时置 1；
      * 已可战斗 → 幂等 `200`；写 `BATTLE_COMBAT_RESTORE` 操作日志。
      */
+    /**
+     * **放入固定物建筑**（D162，契约 §132）：店家 / 管理员专属，只能操作自己的战役。
+     *
+     * <p>一次调用做完「建卡 + 启卡 + 拉进战役」：建出来的是 {@code FIXED_BUILDING} 类别的角色卡，
+     * 战役内不参与行动顺序、不写回合动作记录、不可被对话 / 复活，所在格不受通行属性影响。
+     * 终态战役 → {@code 40902}；不是本战役店家 → {@code 40302}。
+     */
+    @PostMapping("/fixed-building")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignCharacterDtos.CampaignCharacterView> placeFixedBuilding(
+            @PathVariable String campaignId,
+            @Valid @RequestBody FixedBuildingDtos.PlaceFixedBuildingRequest request) {
+        return ApiResponse.ok(fixedBuildingService.place(campaignId, CurrentUser.id(), request));
+    }
+
+    /**
+     * **移除固定物建筑**（D162，契约 §132）：把它在本战役里置停用（行保留，不物理删除）。
+     *
+     * <p>不是固定物建筑 → {@code 40000}（普通 NPC / 玩家卡走既有停用入口）；
+     * 不是本战役店家 → {@code 40302}；终态战役 → {@code 40902}。
+     */
+    @PostMapping("/{campaignCharacterId}/fixed-building-remove")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignCharacterDtos.CampaignCharacterView> removeFixedBuilding(
+            @PathVariable String campaignId,
+            @PathVariable String campaignCharacterId) {
+        return ApiResponse.ok(fixedBuildingService.remove(
+                campaignId, campaignCharacterId, CurrentUser.id()));
+    }
+
     @PostMapping("/{campaignCharacterId}/restore-combat")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<CampaignCharacterDtos.CampaignCharacterView> restoreCombat(

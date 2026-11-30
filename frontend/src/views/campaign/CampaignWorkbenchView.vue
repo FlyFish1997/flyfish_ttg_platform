@@ -1283,6 +1283,11 @@ interface TargetCandidate {
   colNo: number | null
   /** 该角色当前所在地图（`/board.characters[].mapId`；战斗参战者 / 无位置 → 空）。 */
   mapId?: string | null
+  /**
+   * 角色类别（D162 / 契约 §132）：固定物建筑**不可被对话**，所以对话候选要把它排除；
+   * 战斗参战者块不带这个字段，留空即可。
+   */
+  characterKind?: string | null
 }
 
 /** 行动者（施放者）的战役角色卡 ID：目标 = 自己时跳过距离判定。
@@ -1299,7 +1304,8 @@ const targetPool = computed<TargetCandidate[]>(() =>
     characterName: char.characterName,
     rowNo: char.rowNo,
     colNo: char.colNo,
-    mapId: char.mapId ?? null
+    mapId: char.mapId ?? null,
+    characterKind: char.characterKind ?? null
   }))
 )
 
@@ -1702,6 +1708,8 @@ const sayTargetCandidates = computed<TargetCandidate[]>(() => {
   return targetPool.value.filter(
     (char) =>
       char.campaignCharacterId !== selfId &&
+      // （D162，契约 §132）：固定物建筑不可被对话 —— 后端 40967，前端不列进候选。
+      char.characterKind !== 'FIXED_BUILDING' &&
       withinRange(char, 1) &&
       interactionAllowed(char.rowNo, char.colNo, char.mapId)
   )

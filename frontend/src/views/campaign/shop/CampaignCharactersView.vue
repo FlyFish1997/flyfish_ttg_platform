@@ -64,6 +64,14 @@ const expSubmitting = ref(false)
 /** 最近一次经验补发的回执（`expNow` 来自 `ExpAdjustView`——列表视图本身不带经验字段）。 */
 const expHint = ref('')
 
+// ---------- （D162，契约 §132）：放入 / 移除固定物建筑 ----------
+/** 放入弹窗：只要一个名字（性别 / 种族 / 立绘都走兜底——它是场景物件，不是人物）。 */
+const fixedVisible = ref(false)
+const fixedName = ref('')
+const fixedSubmitting = ref(false)
+/** 最近一次放入 / 移除的回执（持久显示，判据要能读到可见文本）。 */
+const fixedHint = ref('')
+
 /** 已启用的、我名下的 NPC 卡（草稿卡加不进战役：R4 → `40902`）。 */
 const selectableNpcs = computed(() => myNpcs.value.filter((n) => n.status === 'ACTIVE'))
 
@@ -138,7 +146,9 @@ const rowViews = computed(() =>
      * 「恢复可战斗」（§38.3）只对**不可战斗**的行出现：可战斗时后端是幂等 200，
      * 摆一个点了也不改变状态的按钮等于骗人。
      */
-    canRestore: r.combatStatus === 'UNFIGHTABLE'
+    canRestore: r.combatStatus === 'UNFIGHTABLE',
+    /** （D162，契约 §132）：固定物建筑的专用「移除」入口（置停用，行保留）。 */
+    canRemoveFixedBuilding: canRemoveFixedBuilding(r)
   }))
 )
 
@@ -325,6 +335,61 @@ async function submitExpAdjust(): Promise<void> {
   }
 }
 
+// ---------- （D162，契约 §132）：放入 / 移除固定物建筑 ----------
+
+/** 店家才给「移除」入口：固定物建筑由本战役店家创建、也只能由店家移除。 */
+function canRemoveFixedBuilding(row: CampaignCharacterView): boolean {
+  return (
+    row.characterKind === 'FIXED_BUILDING' &&
+    row.status === 'ACTIVE' &&
+    isShop.value
+  )
+}
+
+function openFixedDialog(): void {
+  fixedName.value = ''
+  fixedHint.value = ''
+  fixedVisible.value = true
+}
+
+/** 放入：后端一次做完「建卡 + 启卡 + 拉进战役」，界面只报结果。 */
+async function doPlaceFixedBuilding(): Promise<void> {
+  const name = fixedName.value.trim()
+  if (name === '') {
+    ElMessage.warning('请填固定物建筑的名称')
+    return
+  }
+  fixedSubmitting.value = true
+  fixedHint.value = ''
+  try {
+    const placed = await campaignCharacterApi.placeFixedBuilding(campaignId.value, { characterName: name })
+    fixedHint.value = `已放入固定物建筑「${placed.characterName ?? name}」：不参与行动顺序、不可被对话 / 复活，所在格不受通行限制。`
+    ElMessage.success(fixedHint.value)
+    fixedVisible.value = false
+    await loadRows()
+  } catch (e) {
+    fail(e)
+  } finally {
+    fixedSubmitting.value = false
+  }
+}
+
+/** 移除：置停用（行保留），固定物建筑消失但历史还在。 */
+async function doRemoveFixedBuilding(row: CampaignCharacterView): Promise<void> {
+  fixedSubmitting.value = true
+  fixedHint.value = ''
+  try {
+    const removed = await campaignCharacterApi.removeFixedBuilding(campaignId.value, row.campaignCharacterId)
+    fixedHint.value = `已移除固定物建筑「${removed.characterName ?? row.characterName ?? row.characterId}」：本战役内已停用（行保留）。`
+    ElMessage.success(fixedHint.value)
+    await loadRows()
+  } catch (e) {
+    fail(e)
+  } finally {
+    fixedSubmitting.value = false
+  }
+}
+
 watch(
   () => campaignId.value,
   () => {
@@ -385,6 +450,10 @@ watch(
         </el-select>
         <el-button type="primary" :loading="acting" data-testid="cc-add-button" @click="doAdd">
           放进这个战役
+        </el-button>
+        <!-- （D162，契约 §132）：固定物建筑是场景物件，单独一个入口（不占 NPC 下拉） -->
+        <el-button type="success" data-testid="cc-fixed-open" @click="openFixedDialog">
+          放入固定物建筑
         </el-button>
         <el-text v-if="selectableNpcs.length === 0" size="small" type="warning">
           我名下还没有「已启用」的 NPC 卡：先去「NPC 角色卡」页新建并启用一张。
@@ -480,6 +549,17 @@ watch(
             >
               经验补发
             </el-button>
+            <!-- （D162，契约 §132）：固定物建筑的行给一个专用「移除」入口（置停用，行保留） -->
+            <el-button
+              v-if="row.canRemoveFixedBuilding"
+              link
+              type="danger"
+              :loading="fixedSubmitting"
+              data-testid="cc-fixed-remove"
+              @click="doRemoveFixedBuilding(row)"
+            >
+              移除固定物建筑
+            </el-button>
             <el-text
               v-if="!row.canToggle && !row.canRestore && !row.canCampaignUse"
               size="small"
@@ -502,6 +582,9 @@ watch(
       </div>
       <div v-if="expHint" data-testid="cc-exp-hint" class="alert mt12">
         <el-alert type="success" :closable="false" :title="expHint" />
+      </div>
+      <div v-if="fixedHint" data-testid="cc-fixed-hint" class="alert mt12">
+        <el-alert type="success" :closable="false" :title="fixedHint" />
       </div>
 
       <el-text size="small" type="info" class="note">
@@ -556,6 +639,37 @@ watch(
           @click="submitExpAdjust"
         >
           确认补发
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- （D162，契约 §132）：放入固定物建筑 —— 只要一个名字 -->
+    <el-dialog v-model="fixedVisible" title="放入固定物建筑" width="520px" data-testid="cc-fixed-dialog">
+      <el-form label-width="96px">
+        <el-form-item label="名称">
+          <el-input
+            v-model="fixedName"
+            maxlength="200"
+            show-word-limit
+            data-testid="cc-fixed-name"
+            placeholder="例如「石墙」「火盆」「告示牌」"
+          />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="info"
+        :closable="false"
+        title="固定物建筑是 NPC 角色卡的一种特殊种类（契约 §132）：不参与行动顺序结算、不写回合动作记录、不能被其它角色对话、不可被复活；所处位置不受地图格通行属性影响，死亡（生命归 0）后其它角色可以通行它所在的格。增减益默认对它不生效，需要在增减益定义里打开「可对固定物建筑生效」。"
+      />
+      <template #footer>
+        <el-button @click="fixedVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="fixedSubmitting"
+          data-testid="cc-fixed-submit"
+          @click="doPlaceFixedBuilding"
+        >
+          放入
         </el-button>
       </template>
     </el-dialog>

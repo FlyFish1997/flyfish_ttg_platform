@@ -344,7 +344,8 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'CHARACTER_KIND' order by sort_no",
-                String.class)).containsExactly("玩家角色", "NPC");
+                // （D162，契约 §132）：CHARACTER_KIND 追加「固定物建筑」（sort_no 3）
+                String.class)).containsExactly("玩家角色", "NPC", "固定物建筑");
 
         // （D41，契约 §32.2）：ITEM_TYPE 加「货币」（sort_no 6，排在「其他」sort_no 99 之前）
         assertThat(jdbc.queryForList(
@@ -646,7 +647,8 @@ class SchemaInitTest {
     // （D158 / 批次 134）：MAP_CELL_TYPE 由 5 个码值改为 8 个（废止 FLOOR / WALL，
     //          新增 GRASS / SOIL / STONE / WOOD / SWAMP，标签与顺序见上面的逐项断言）
     //          → 218 + 3 = 221（类型数仍 68）
-    assertThat(n).isEqualTo(221);
+    // （D162，契约 §132）：CHARACTER_KIND 追加 FIXED_BUILDING 1 个码值 → 221 + 1 = 222（类型数仍 68）。
+    assertThat(n).isEqualTo(222);
     }
 
     /**
@@ -1740,6 +1742,8 @@ class SchemaInitTest {
                         "类别：增益 / 减益（取字典 BUFF_CATEGORY；纯展示分类，不参与效果计算）",
                         "默认持续回合（1~99；施加到角色或挂靠到地图格时可覆盖，缺省取本值）",
                         "效果说明（规则相关，先用文本描述）",
+                        // （D162，契约 §132）：能否对固定物建筑生效（0 / 1，空按 0 读）
+                        "能否对固定物建筑生效：0 不能 / 1 能（空按 0 读；固定物建筑是角色卡的一种类别，见契约 §132）",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS；停用后不能新施加、不能新挂靠，已存在的行照原回合数走完）",
                         "创建时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -3286,7 +3290,8 @@ class SchemaInitTest {
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1055);
+                // （D162，契约 §132）：T_BUFF.affect_building 1 列 → 1055 + 1 = 1056（表仍 81）。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1056);
     }
 
     /**

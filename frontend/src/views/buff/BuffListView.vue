@@ -155,6 +155,8 @@ interface BuffForm {
   buffCategory: string
   durationRounds: number | undefined
   effectDesc: string
+  /** 能否对固定物建筑生效（D162 / 契约 §132）：0 不能 / 1 能；缺省 0。 */
+  affectBuilding: number
   effects: EffectFormRow[]
 }
 
@@ -168,6 +170,8 @@ const form = reactive<BuffForm>({
   buffCategory: '',
   durationRounds: 1,
   effectDesc: '',
+  // 契约 §132：缺省 0 = 不能对固定物建筑生效（用户 2026-11-30 拍板）
+  affectBuilding: 0,
   effects: []
 })
 
@@ -180,6 +184,7 @@ function resetForm(): void {
   // 契约 §70.1 第 4 条：默认持续回合 1（可被施加 / 挂靠覆盖）
   form.durationRounds = 1
   form.effectDesc = ''
+  form.affectBuilding = 0
   form.effects = [blankEffectRow()]
   formError.value = ''
 }
@@ -198,6 +203,7 @@ function openEdit(row: BuffView): void {
   form.buffCategory = row.buffCategory
   form.durationRounds = row.durationRounds ?? 1
   form.effectDesc = row.effectDesc ?? ''
+  form.affectBuilding = row.affectBuilding ?? 0
   form.effects = (row.effects ?? []).map((e: BuffEffectView) => ({
     effectTarget: e.effectTarget,
     attrCode: e.attrCode ?? '',
@@ -304,6 +310,8 @@ async function submit(): Promise<void> {
     // PUT 整体替换：始终显式提交（缺省会退回 1）
     durationRounds: Number(form.durationRounds ?? 1),
     effectDesc: form.effectDesc.trim() || null,
+    // 契约 §132：始终显式提交（PUT 整体替换，缺省会被服务端按 0 读）
+    affectBuilding: form.affectBuilding === 1 ? 1 : 0,
     effects: effectsPayload()
   }
   saving.value = true
@@ -521,6 +529,17 @@ onMounted(() => {
             placeholder="可选，≤ 2000 字"
             data-testid="buff-desc"
           />
+        </el-form-item>
+        <el-form-item label="可对固定物建筑生效">
+          <el-switch
+            v-model="form.affectBuilding"
+            :active-value="1"
+            :inactive-value="0"
+            data-testid="buff-affect-building"
+          />
+          <el-text size="small" type="info" class="tip">
+            缺省<b>关</b>：这个增减益不能施加到「固定物建筑」类别的角色卡上（契约 §132）；开启后才可生效。
+          </el-text>
         </el-form-item>
         <el-form-item label="效果说明">
           <el-input

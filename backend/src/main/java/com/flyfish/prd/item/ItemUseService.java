@@ -89,19 +89,23 @@ public class ItemUseService {
      * 战斗外单卡使用（没有战役上下文）传 `null`，走原 `T_CHARACTER` 路径。
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
+    /** （D162，契约 §132）：固定物建筑不可被复活。只调用，不改 fixedbuilding 包。 */
+    private final com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport;
 
     public ItemUseService(CharacterItemRepository repository,
                           ItemService itemService,
                           CharacterUseAccess characterUseAccess,
                           JdbcTemplate jdbc,
                           OperationLogService operationLogService,
-                          com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
+                          com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
+                          com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport) {
         this.repository = repository;
         this.itemService = itemService;
         this.characterUseAccess = characterUseAccess;
         this.jdbc = jdbc;
         this.operationLogService = operationLogService;
         this.campaignSnapshotManager = campaignSnapshotManager;
+        this.fixedBuildingSupport = fixedBuildingSupport;
     }
 
     /** 一次使用的结算结果（两个入口共用的中间值）。 */
@@ -479,6 +483,12 @@ public class ItemUseService {
         //     目标处于**鬼魂态**（生效生命值 ≤ 0，空按 0）时，只有 `revive_effect = 1` 的物品能给它加血。
         //     「NULL 不算鬼魂态」（D100）旧口径已废止：空生命与 0 生命是同一件事，都进鬼魂态。
         boolean ghost = healthBefore <= 0;
+        // （D162，契约 §132）：固定物建筑**不可被复活**——生命值 ≤ 0 时任何复活物品都不能给它加血。
+        if (ghost && targetCampaignCharacterId != null && !targetCampaignCharacterId.isBlank()
+                && fixedBuildingSupport.isFixedBuildingCampaignCharacter(targetCampaignCharacterId)
+                && prepared.reviveItem()) {
+            throw new BizException(ErrorCode.FIXED_BUILDING_NOT_INTERACTABLE);   // 40967
+        }
         // （契约 §78.6）纯增减益物品的 `heal_amount` 可以是 0 / 空：空按 0 读，不让结算 NPE。
         int baseHealAmount = prepared.healAmount() == null ? 0 : prepared.healAmount();
         int healAmount;

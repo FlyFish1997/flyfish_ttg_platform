@@ -11,6 +11,7 @@
     { "name": "buff_category", "desc": "类别：增益 / 减益（取字典 BUFF_CATEGORY；纯展示分类，不参与效果计算）", "type": "字符型", "length": 64 },
     { "name": "duration_rounds", "desc": "默认持续回合（1~99；施加到角色或挂靠到地图格时可覆盖，缺省取本值）", "type": "整型" },
     { "name": "effect_desc", "desc": "效果说明（规则相关，先用文本描述）", "type": "字符型", "length": 2000 },
+    { "name": "affect_building", "desc": "能否对固定物建筑生效：0 不能 / 1 能（空按 0 读；固定物建筑是角色卡的一种类别，见契约 §132）", "type": "整型" },
     { "name": "status", "desc": "状态：启用 / 停用（取字典 ENABLE_STATUS；停用后不能新施加、不能新挂靠，已存在的行照原回合数走完）", "type": "字符型", "length": 64 },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },

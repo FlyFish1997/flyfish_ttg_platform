@@ -704,6 +704,28 @@ public enum ErrorCode {
     SKILL_ON_COOLDOWN(40965, HttpStatus.CONFLICT, "技能冷却中，暂时不能施放"),
 
     /**
+     * （D162，契约 §132）：**固定物建筑不参与行动**——不能发起任何战役动作，
+     * 也不能成为战斗参战者。它与「还没轮到你」（40948）不同：那个是时机，这个是类别不适用。
+     */
+    FIXED_BUILDING_NOT_ACTABLE(40966, HttpStatus.CONFLICT,
+            "固定物建筑不参与行动（不能发起动作、不进入行动顺序、不参战）"),
+
+    /**
+     * （D162，契约 §132）：**固定物建筑不可被对话，也不可被复活**。
+     * 与 40966 分开：那个是「建筑发起动作」，这个是「其它角色对建筑施加交互」。
+     */
+    FIXED_BUILDING_NOT_INTERACTABLE(40967, HttpStatus.CONFLICT,
+            "固定物建筑不可被对话，也不可被复活"),
+
+    /**
+     * （D162，契约 §132）：**这个增减益不能对固定物建筑生效**——
+     * T_BUFF.affect_building = 0（缺省）的定义不得施加到固定物建筑上。
+     */
+    BUFF_NOT_APPLICABLE_TO_BUILDING(40968, HttpStatus.CONFLICT,
+            "这个增减益不能对固定物建筑生效（增减益定义未开启「可对固定物建筑生效」）"),
+
+
+    /**
      * （契约 §46.6 / D28）：**AI 中心不可用**（连接失败 / 地址未配置）。
      */
     AI_CENTER_UNAVAILABLE(50200, HttpStatus.BAD_GATEWAY, "AI 中心不可用（连接失败）"),

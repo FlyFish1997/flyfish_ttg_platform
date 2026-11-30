@@ -358,7 +358,11 @@ public class CampaignSnapshotManager {
             return false;   // 数据不完整不镜像：调用方（拉卡）在这三个 id 齐全后才落库
         }
         CharacterEntity source = characterLookup.findById(characterId).orElse(null);
-        if (source == null || !CharacterKinds.NPC.equals(source.getCharacterKind())) {
+        // （D162，契约 §132）：固定物建筑与 NPC 一样要镜像——战役内读它的生命值 / 战斗状态
+        // 必须与 NPC 同一套读口（战役镜像不回流实际卡）。玩家卡仍不镜像。
+        if (source == null
+                || (!CharacterKinds.NPC.equals(source.getCharacterKind())
+                    && !CharacterKinds.FIXED_BUILDING.equals(source.getCharacterKind()))) {
             return false;   // 玩家卡 / 卡已被删：不镜像
         }
         if (snapshotRepository.findByCampaignCharacterId(campaignCharacterId).isPresent()

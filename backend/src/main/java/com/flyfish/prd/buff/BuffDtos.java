@@ -52,6 +52,13 @@ public final class BuffDtos {
             String buffCategory,
             Integer durationRounds,
             String effectDesc,
+            /**
+             * 能否对<b>固定物建筑</b>生效（D162，契约 §132）：可选，缺省 0 = 不能；只收 0 / 1。
+             *
+             * <p>放在末尾而不是 buffCategory 旁边：它与「类别」无关（那列是纯展示分类），
+             * 与「效果行」也不是一回事——它是<b>对哪种类别的目标适用</b>的开关。
+             */
+            Integer affectBuilding,
             List<BuffEffectInput> effects) {
     }
 
@@ -76,6 +83,8 @@ public final class BuffDtos {
             String buffCategoryLabel,
             Integer durationRounds,
             String effectDesc,
+            /** 能否对固定物建筑生效（0 / 1；视图侧把空值按 0 读，见 D162 / 契约 §132）。 */
+            Integer affectBuilding,
             String status,
             List<BuffEffectView> effects,
             LocalDateTime createdAt,
@@ -97,7 +106,10 @@ public final class BuffDtos {
                     // 定义层不存在 0——0 只可能出现在实例行的倒计时里。
                     buff.getDurationRounds() == null ? BuffService.DEFAULT_DURATION_ROUNDS
                             : buff.getDurationRounds(),
-                    buff.getEffectDesc(), buff.getStatus(), effects,
+                    buff.getEffectDesc(),
+                    // （D162）：空按 0 读——「不让它对建筑生效」是缺省语义，不是「未配置」。
+                    buff.getAffectBuilding() == null ? 0 : buff.getAffectBuilding(),
+                    buff.getStatus(), effects,
                     buff.getCreatedAt(), buff.getUpdatedAt());
         }
     }

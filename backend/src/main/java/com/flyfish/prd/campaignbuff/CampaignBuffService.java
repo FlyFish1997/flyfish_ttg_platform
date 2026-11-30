@@ -123,6 +123,11 @@ public class CampaignBuffService {
      * 让「逐行结算」变成「只有最后一行生效」。只做 refresh 读，不在这里写任何数值列。
      */
     private final jakarta.persistence.EntityManager entityManager;
+    /**
+     * （D162，契约 §132）：固定物建筑的类别判定——增减益是否对它生效、能否复活它。
+     * 依赖方向单向：它只依赖 JdbcTemplate，不依赖本类。
+     */
+    private final com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport;
 
     public CampaignBuffService(CampaignBuffRepository campaignBuffRepository,
                                CampaignRepository campaignRepository,
@@ -131,7 +136,8 @@ public class CampaignBuffService {
                                JdbcTemplate jdbc,
                                com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
                                com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader,
-                               jakarta.persistence.EntityManager entityManager) {
+                               jakarta.persistence.EntityManager entityManager,
+                               com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport) {
         this.campaignBuffRepository = campaignBuffRepository;
         this.campaignRepository = campaignRepository;
         this.campaignCharacterRepository = campaignCharacterRepository;
@@ -140,6 +146,31 @@ public class CampaignBuffService {
         this.campaignSnapshotManager = campaignSnapshotManager;
         this.campaignSnapshotReader = campaignSnapshotReader;
         this.entityManager = entityManager;
+        this.fixedBuildingSupport = fixedBuildingSupport;
+    }
+
+    /**
+     * （D162，契约 §132）：**增减益能否对固定物建筑生效**由 {@code T_BUFF.affect_building} 决定，
+     * 缺省 0 = 不能（用户 2026-11-30 拍板「加布尔列，缺省 0，不可对建筑生效」）。
+     *
+     * <p>判在「定义已取到、目标已确认在用」之后：本条只补类别维度的适用性，不动既有判序。
+     */
+    private void requireApplicableToTarget(String campaignCharacterId, BuffEntity buff) {
+        if (!fixedBuildingSupport.isFixedBuildingCampaignCharacter(campaignCharacterId)) {
+            return;     // 非固定物建筑：本闸门不适用（既有行为一字不变）
+        }
+        if (!applicableToTarget(campaignCharacterId, buff)) {
+            throw new BizException(ErrorCode.BUFF_NOT_APPLICABLE_TO_BUILDING);   // 40968
+        }
+    }
+
+    /** 适用性判定本身（手动施加抛 40968，触发 / 技能 / 物品挂载静默跳过）。 */
+    private boolean applicableToTarget(String campaignCharacterId, BuffEntity buff) {
+        if (!fixedBuildingSupport.isFixedBuildingCampaignCharacter(campaignCharacterId)) {
+            return true;     // 非固定物建筑：本闸门不适用（既有行为一字不变）
+        }
+        Integer affectBuilding = buff.getAffectBuilding();
+        return affectBuilding != null && affectBuilding == 1;
     }
 
     // ---------- 读 ----------
@@ -204,6 +235,7 @@ public class CampaignBuffService {
 
         String buffId = request.buffId();
         BuffEntity buff = buffService.requireEnabled(buffId);                          // 40432 / 40000
+        requireApplicableToTarget(target.getCampaignCharacterId(), buff);               // 40968（D162）
         int remainingRounds = resolveDurationRounds(request.durationRounds(), buff);   // 40000
 
         // ---- 即时结算 + 实例行 upsert：与「移动触发」共用同一份实现（settleAndUpsert）----
@@ -238,7 +270,8 @@ public class CampaignBuffService {
         if (campaignId == null || campaignCharacterId == null || buffId == null || buffId.isBlank()) {
             return null;
         }
-        if (buffService.findOrNull(buffId) == null) {
+        BuffEntity moveBuff = buffService.findOrNull(buffId);
+        if (moveBuff == null) {
             return null;   // 定义行缺失的脏数据：跳过该条，不 500（契约 §1 第 2 小条）
         }
         CampaignCharacterEntity target = campaignCharacterRepository
@@ -246,6 +279,10 @@ public class CampaignBuffService {
                 .orElse(null);
         if (target == null) {
             return null;   // 不是本战役的角色卡：不挂（也是"不加检查"口径下的安全兜底）
+        }
+        // （D162，契约 §132）：定义没开「可对固定物建筑生效」→ 触发式挂载直接跳过（不 500）。
+        if (!applicableToTarget(campaignCharacterId, moveBuff)) {
+            return null;
         }
         int rounds = (remainingRounds == null || remainingRounds <= 0) ? 1 : remainingRounds;
         return settleAndUpsert(campaignId, target.getCampaignCharacterId(), target.getCharacterId(),
@@ -283,8 +320,13 @@ public class CampaignBuffService {
         CampaignCharacterEntity target = campaignCharacterRepository
                 .findInCampaign(campaignId, campaignCharacterId)
                 .orElse(null);
-        if (target == null || buffService.findOrNull(buffId) == null) {
+        BuffEntity definition = buffService.findOrNull(buffId);
+        if (target == null || definition == null) {
             return;   // 目标卡不属于本战役 / 定义行缺失（脏数据）：跳过该条，不 500
+        }
+        // （D162，契约 §132）：定义没开「可对固定物建筑生效」→ 技能 / 物品的挂载直接跳过。
+        if (!applicableToTarget(campaignCharacterId, definition)) {
+            return;
         }
         int effectiveRounds = normalizeDefinitionRounds(rounds);
         boolean ghostAfterSettle = false;

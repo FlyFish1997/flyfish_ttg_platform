@@ -472,7 +472,9 @@ public class CampaignCharacterService {
      * 调用方无从分辨"这个战役不存在"与"这个战役不归我 / 我不在团"。
      */
     private void requireCallerMayPlace(CampaignEntity campaign, CharacterEntity character, String userId) {
-        if (CharacterKinds.NPC.equals(character.getCharacterKind())) {
+        // （D162，契约 §132）：固定物建筑与 NPC 同一条归属口径——只能由本战役的店家放进来。
+        if (CharacterKinds.NPC.equals(character.getCharacterKind())
+                || CharacterKinds.FIXED_BUILDING.equals(character.getCharacterKind())) {
             if (!userId.equals(campaign.getShopId())) {
                 throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND, "这个战役不是你的战役，不能往里放 NPC 卡");
             }
@@ -501,7 +503,9 @@ public class CampaignCharacterService {
      * 未结束战役里在用"→ `INACTIVE`（登记进来了，但先不在用），客户端可以从 `status` 看出这件事。
      */
     private String initialStatus(CampaignEntity campaign, CharacterEntity character) {
-        if (CharacterKinds.NPC.equals(character.getCharacterKind())) {
+        // （D162，契约 §132）：固定物建筑与 NPC 一样直接「在用」——校验 14 / 19 只约束玩家卡。
+        if (CharacterKinds.NPC.equals(character.getCharacterKind())
+                || CharacterKinds.FIXED_BUILDING.equals(character.getCharacterKind())) {
             return CampaignCharacterStatuses.ACTIVE;
         }
         if (hasActivePlayerCardInCampaign(campaign.getCampaignId(), character.getUserId(), null)) {
@@ -560,7 +564,13 @@ public class CampaignCharacterService {
                 .anyMatch(campaign -> CampaignStatuses.OPEN.contains(campaign.getStatus()));
     }
 
-    private CampaignCharacterEntity requireRowOfCampaign(String campaignId, String campaignCharacterId) {
+    /**
+     * 取一行并断言属于本战役（不属于 → {@code 40414}）。
+     *
+     * <p>包内可见：{@link FixedBuildingService}（D162，契约 §132）要复用它来做移除前的类别判定，
+     * 不再写第二份「行属不属于这个战役」的实现。
+     */
+    CampaignCharacterEntity requireRowOfCampaign(String campaignId, String campaignCharacterId) {
         return repository.findInCampaign(campaignId, campaignCharacterId)
                 .orElseThrow(() -> new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND));
     }

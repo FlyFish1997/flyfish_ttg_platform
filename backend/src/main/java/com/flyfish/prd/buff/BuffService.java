@@ -354,7 +354,14 @@ public class BuffService {
         // 4. effects：至少 1 条，逐条判目标 / 数值 / 属性码，再判 (目标, 属性码) 不重复
         List<BuffDtos.BuffEffectInput> effects = validateEffects(request.effects());
 
-        return new ValidBuff(buffName, buffDesc, buffCategory, durationRounds, effectDesc, effects);
+        // 5. 能否对固定物建筑生效（D162，契约 §132）：可选、缺省 0（用户 2026-11-30 拍板）；只收 0 / 1
+        int affectBuilding = request.affectBuilding() == null ? 0 : request.affectBuilding();
+        if (affectBuilding != 0 && affectBuilding != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "affectBuilding 只接受 0 或 1");
+        }
+
+        return new ValidBuff(buffName, buffDesc, buffCategory, durationRounds, effectDesc,
+                affectBuilding, effects);
     }
 
     /**
@@ -443,6 +450,7 @@ public class BuffService {
         buff.setBuffCategory(valid.buffCategory());
         buff.setDurationRounds(valid.durationRounds());
         buff.setEffectDesc(valid.effectDesc());
+        buff.setAffectBuilding(valid.affectBuilding());
     }
 
     // ---------- 效果子表 ----------
@@ -533,6 +541,8 @@ public class BuffService {
             String buffCategory,
             Integer durationRounds,
             String effectDesc,
+            /** 能否对固定物建筑生效（0 / 1；缺省 0，D162 / 契约 §132）。 */
+            Integer affectBuilding,
             List<BuffDtos.BuffEffectInput> effects) {
     }
 }

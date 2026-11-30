@@ -264,6 +264,31 @@ public class CharacterService {
      * 建玩家卡（§14.2；契约 §28D35 起支持可选数值，§28.2）：类别强制 {@code PLAYER}，
      * **数值规则与 NPC 卡完全一致**——同一个 {@link #applyNumbers}，不给数值照样不写（§25.2 第 6 条）。
      */
+    /**
+     * 建固定物建筑卡（D162，契约 §132）：类别强制 {@code FIXED_BUILDING}。
+     *
+     * 与 NPC 建卡共用 {@link #createOfKind}——身份字段、引用校验、初始「草稿」状态都同一条规则；
+     * 差别只有类别字面量。战役内的「放入 / 移除」入口在
+     * {@link com.flyfish.prd.campaign.FixedBuildingService}，那里会把卡直接置「启用」再拉进战役。
+     */
+    @Transactional
+    public CharacterEntity createFixedBuilding(String ownerId,
+                                               String characterName,
+                                               String gender,
+                                               String raceId,
+                                               String professionId,
+                                               String portraitUrl,
+                                               String background,
+                                               CharacterDtos.CharacterNumbers numbers) {
+        CharacterEntity card = createOfKind(CharacterKinds.FIXED_BUILDING, ownerId,
+                characterName, gender, raceId, professionId, portraitUrl, background, numbers);
+        // 固定物建筑由店家在战役里创建、建完立刻要用：直接落「启用」，不走「草稿 → 手动启用」两步。
+        // （不用 setStatus：那个入口写死 NPC 类别，走它会把这张卡判成「角色卡不存在」40406。）
+        card.setStatus(CharacterStatuses.CHARACTER_ACTIVE);
+        card.setUpdatedAt(LocalDateTime.now());
+        return repository.save(card);
+    }
+
     @Transactional
     public CharacterEntity createPlayer(String ownerId,
                                         String characterName,
@@ -591,7 +616,8 @@ public class CharacterService {
         CharacterEntity character = repository.findById(characterId)
                 .orElseThrow(() -> new BizException(ErrorCode.CHARACTER_NOT_FOUND));
         String kind = character.getCharacterKind();
-        if (!CharacterKinds.NPC.equals(kind) && !CharacterKinds.PLAYER.equals(kind)) {
+        if (!CharacterKinds.NPC.equals(kind) && !CharacterKinds.PLAYER.equals(kind)
+                && !CharacterKinds.FIXED_BUILDING.equals(kind)) {
             throw new BizException(ErrorCode.CHARACTER_NOT_FOUND);
         }
         return character;

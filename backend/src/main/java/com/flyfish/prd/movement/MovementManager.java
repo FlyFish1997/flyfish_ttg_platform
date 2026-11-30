@@ -70,10 +70,17 @@ public class MovementManager {
 
     private final JdbcTemplate jdbc;
     private final CampaignBuffService campaignBuffService;
+    /**
+     * （D162，契约 §132）：已死亡的固定物建筑所占的格对其它角色可通行、且不再算被占。
+     * 只调用，不改 fixedbuilding 包（依赖方向 movement → fixedbuilding 单向）。
+     */
+    private final com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport;
 
-    public MovementManager(JdbcTemplate jdbc, CampaignBuffService campaignBuffService) {
+    public MovementManager(JdbcTemplate jdbc, CampaignBuffService campaignBuffService,
+                           com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport) {
         this.jdbc = jdbc;
         this.campaignBuffService = campaignBuffService;
+        this.fixedBuildingSupport = fixedBuildingSupport;
     }
 
     // ==================== 一、解析并校验路径 ====================
@@ -147,6 +154,9 @@ public class MovementManager {
                                                      int fromRow, int fromCol, long targetKey) {
         long startKey = coordKey(fromRow, fromCol);
         Set<Long> occupied = occupiedOf(mapId, movingCharacterId);
+        // （D162，契约 §132）：已死亡的固定物建筑不再占格，它所在的格子对其它角色可通行。
+        Set<Long> deadBuildingCells = fixedBuildingSupport.deadBuildingCells(mapId);
+        occupied.removeAll(deadBuildingCells);
 
         Map<Long, SearchBest> best = new HashMap<>();
         // 路径重建：Dijkstra 只在「找到更优（消耗更低，或同消耗但斜走更少）」时记前驱
@@ -172,7 +182,10 @@ public class MovementManager {
                 int nextCol = current.colNo() + direction[1];
                 long nextKey = coordKey(nextRow, nextCol);
                 CellRef next = cells.get(nextKey);
-                if (next == null || next.passable() != 1 || occupied.contains(nextKey)) {
+                // 已死亡的固定物建筑所在格：不受该格 passable 影响，可以直接通过。
+                if (next == null
+                        || (next.passable() != 1 && !deadBuildingCells.contains(nextKey))
+                        || occupied.contains(nextKey)) {
                     continue;
                 }
                 // （批次 121）建筑进出规则：非法转移不扩展（回退路径也只能从入口进出）
@@ -269,11 +282,14 @@ public class MovementManager {
             }
         }
         // #6 每格在图内且可通行；同时累计体力消耗（契约 §3 #8 的「总和」）
+        // （D162，契约 §132）：已死亡的固定物建筑所在格不受 passable 限制。
+        Set<Long> deadBuildingCells = fixedBuildingSupport.deadBuildingCells(mapId);
         int staminaCost = 0;
         for (int i = 0; i < path.size(); i++) {
             int[] cell = path.get(i);
             CellRef mapCell = cells.get(coordKey(cell[0], cell[1]));
-            if (mapCell == null || mapCell.passable() != 1) {
+            if (mapCell == null
+                    || (mapCell.passable() != 1 && !deadBuildingCells.contains(coordKey(cell[0], cell[1])))) {
                 throw new BizException(ErrorCode.PARAM_INVALID,
                         "移动路径第 " + (i + 1) + " 格 (" + cell[0] + "," + cell[1] + ") 不可通行");
             }
@@ -291,7 +307,9 @@ public class MovementManager {
             buildingFrom = buildingTo;
         }
         // #7 途经格（含目标）不得被**其他角色**占用
+        // （D162，契约 §132）：已死亡的固定物建筑不再占格。
         Set<Long> occupied = occupiedOf(mapId, movingCharacterId);
+        occupied.removeAll(deadBuildingCells);
         for (int i = 0; i < path.size(); i++) {
             int[] cell = path.get(i);
             if (occupied.contains(coordKey(cell[0], cell[1]))) {

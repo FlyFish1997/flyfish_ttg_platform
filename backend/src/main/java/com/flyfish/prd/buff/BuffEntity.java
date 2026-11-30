@@ -79,6 +79,15 @@ public class BuffEntity {
     @Column(name = "EFFECT_DESC", length = 2000)
     private String effectDesc;
 
+    /**
+     * 能否对**固定物建筑**生效（D162，契约 §132）：0 不能 / 1 能；**空按 0 读**。
+     *
+     * <p>缺省 0 是用户 2026-11-30 拍板的口径：「加布尔列，缺省 0，不可对建筑生效」——
+     * 所以历史定义与不填这一项的新定义，对固定物建筑一律不生效；要对建筑生效必须显式勾选。
+     */
+    @Column(name = "AFFECT_BUILDING")
+    private Integer affectBuilding;
+
     /** 状态，取字典 {@code ENABLE_STATUS}（{@link BuffStatuses}）。 */
     @Column(name = "STATUS", length = 64)
     private String status;
@@ -153,6 +162,19 @@ public class BuffEntity {
 
     public void setEffectDesc(String effectDesc) {
         this.effectDesc = effectDesc;
+    }
+
+    /**
+     * 能否对固定物建筑生效（0 / 1；空按 0 读，见列注释）。
+     *
+     * <p>归一在写入口做（{@code BuffService#validate}）：落库之后这一列只可能是 0 或 1。
+     */
+    public Integer getAffectBuilding() {
+        return affectBuilding;
+    }
+
+    public void setAffectBuilding(Integer affectBuilding) {
+        this.affectBuilding = affectBuilding;
     }
 
     public String getStatus() {

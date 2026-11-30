@@ -353,6 +353,12 @@ public class BattleService {
      */
     private final com.flyfish.prd.damage.DamageManager damageManager;
 
+    /**
+     * （D162，契约 §132）：固定物建筑的类别判定——不参与行动 / 不可被对话 / 不参战。
+     * 依赖方向单向：它只依赖 JdbcTemplate，不依赖本类。
+     */
+    private final com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport;
+
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
                          CampaignActionRepository actionRepository,
@@ -374,7 +380,8 @@ public class BattleService {
                          com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager,
                          com.flyfish.prd.damage.DamageManager damageManager,
                          com.flyfish.prd.character.CharacterCapService capService,
-                         com.flyfish.prd.campaignskillcooldown.CampaignSkillCooldownService campaignSkillCooldownService) {
+                         com.flyfish.prd.campaignskillcooldown.CampaignSkillCooldownService campaignSkillCooldownService,
+                         com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -397,6 +404,7 @@ public class BattleService {
         this.damageManager = damageManager;
         this.capService = capService;
         this.campaignSkillCooldownService = campaignSkillCooldownService;
+        this.fixedBuildingSupport = fixedBuildingSupport;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -480,6 +488,10 @@ public class BattleService {
                 || !CAMPAIGN_CHARACTER_ACTIVE.equals(campaignCharacter.status())) {
             throw new BizException(ErrorCode.NOT_FOUND,
                     "战役角色卡不存在 / 不属于这个战役 / 不是「在用」，不能参战");
+        }
+        // （D162，契约 §132）：固定物建筑不参战——它不参与行动顺序，也不该出现在花名册里。
+        if (fixedBuildingSupport.isFixedBuildingCampaignCharacter(campaignCharacterId)) {
+            throw new BizException(ErrorCode.FIXED_BUILDING_NOT_ACTABLE);   // 40966
         }
         if (participantRepository.existsByBattleIdAndCampaignCharacterId(battleId, campaignCharacterId)) {
             throw new BizException(ErrorCode.BATTLE_PARTICIPANT_EXISTS);
@@ -703,6 +715,9 @@ public class BattleService {
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " where cc.campaign_id = ? and cc.status = ?"
+                        // （D162，契约 §132）：固定物建筑**不参与行动顺序结算**——从候选集就排除，
+                        // 所以它连 turn_order 都不会被写（不只是读侧过滤）。
+                        + " and coalesce(c.character_kind, '') <> ?"
                         // （批次 125 / 契约 §118）**候选集不按位置过滤**：开始战役给全部在用卡排序号，
                         // 「谁在这一轮里」由读侧按当时位置动态过滤（见 campaignActors）。这样 NPC 走进
                         // 已解锁章节时不必重排也能加入轮转——这正是用户口径「动态判定」的实现方式。
@@ -713,7 +728,7 @@ public class BattleService {
                         rs.getString("character_name"), rs.getObject("created_at", LocalDateTime.class),
                         rs.getInt("agility"), rs.getInt("strength"), rs.getInt("constitution"),
                         rs.getInt("charm"), rs.getInt("spirit")),
-                campaignId, CAMPAIGN_CHARACTER_ACTIVE);
+                campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.FIXED_BUILDING);
         List<CampaignInitiativeRow> rows = new ArrayList<>(bases.size());
         for (CampaignInitiativeBaseRow base : bases) {
             // （D106）：战役级先手同样取**生效卡面**的基础五项（NPC 副本 / 玩家卡实际卡）。
@@ -1447,6 +1462,7 @@ public class BattleService {
         if (targetCampaignCharacterId != null && !targetCampaignCharacterId.isBlank()) {
             ParticipantRef target = requireParticipant(battle.getBattleId(), targetCampaignCharacterId);  // 40413
             requireNotLeft(target);                                                                    // 40935
+            requireSayTargetInteractable(target.campaignCharacterId());                                // 40967
             requireAdjacentTarget(battle, actor, target);                                              // 40949
             action.setTargetCampaignCharacterId(target.campaignCharacterId());
         }
@@ -2161,6 +2177,8 @@ public class BattleService {
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " where cc.campaign_id = ? and cc.status = ? and cc.turn_order is not null"
+                        // （D162，契约 §132）：固定物建筑不参与行动顺序——它永远不是当前行动者。
+                        + " and coalesce(c.character_kind, '') <> ?"
                         // ① 玩家角色：全部参与（不看站位）
                         + " and (coalesce(c.character_kind, '') = ?"
                         // ② NPC：看**现在的位置**——还没有任何位置行（还没上岗）时放行；有位置行时，
@@ -2179,7 +2197,8 @@ public class BattleService {
                 (rs, rowNum) -> new CampaignActorRow(
                         rs.getString("campaign_character_id"), rs.getString("character_id"),
                         rs.getString("combat_status"), rs.getObject("turn_order", Integer.class)),
-                campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.PLAYER,
+                campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.FIXED_BUILDING,
+                CharacterKinds.PLAYER,
                 POSITION_ON_MAP, scope.scenarioId(), scope.currentChapterNo());
     }
 
@@ -2245,6 +2264,11 @@ public class BattleService {
         if (actor == null || !campaignId.equals(actor.campaignId())
                 || !CAMPAIGN_CHARACTER_ACTIVE.equals(actor.status())) {
             throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);     // 40414
+        }
+        // （D162，契约 §132）：固定物建筑不参与行动——不发起动作、不写回合动作记录。
+        // 判在 40414 之后、权限之前：先确认「这张卡在本战役里」，再说明「它的类别不适用」。
+        if (fixedBuildingSupport.isFixedBuildingCampaignCharacter(actor.campaignCharacterId())) {
+            throw new BizException(ErrorCode.FIXED_BUILDING_NOT_ACTABLE);       // 40966
         }
         requireCampaignActionPermission(campaign, viewerId, actor, Boolean.TRUE.equals(request.hosting()));
 
@@ -3331,6 +3355,16 @@ public class BattleService {
     }
 
     /** 无战斗对话（§54.6 同口径）：`sayText` trim 后 1~500；给了目标就必须同战役且邻格。 */
+    /**
+     * （D162，契约 §132）：固定物建筑**不可被对话**——SAY 给了它作目标就拒（40967）。
+     * 判在邻格 / 建筑交互之前：类别不适用比距离不合法更根本。
+     */
+    private void requireSayTargetInteractable(String targetCampaignCharacterId) {
+        if (fixedBuildingSupport.isFixedBuildingCampaignCharacter(targetCampaignCharacterId)) {
+            throw new BizException(ErrorCode.FIXED_BUILDING_NOT_INTERACTABLE);   // 40967
+        }
+    }
+
     private BattleDtos.BattleActionView campaignSay(CampaignActionContext context,
                                                    CampaignCharacterRef actor,
                                                    BattleDtos.BattleActionRequest request) {
@@ -3346,6 +3380,7 @@ public class BattleService {
         String targetId = request.targetCampaignCharacterId();
         if (targetId != null && !targetId.isBlank()) {
             CampaignCharacterRef target = requireCampaignActorTarget(context.campaignId(), targetId);  // 40414
+            requireSayTargetInteractable(target.campaignCharacterId());                              // 40967
             requireCampaignAdjacent(context, actor, target);                                        // 40949
             action.setTargetCampaignCharacterId(target.campaignCharacterId());
         }
@@ -3436,6 +3471,8 @@ public class BattleService {
                 "select cc.campaign_character_id from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " where cc.campaign_id = ? and cc.status = ? and cc.turn_order is not null"
+                        // （D162，契约 §132）：固定物建筑不参与行动顺序
+                        + " and coalesce(c.character_kind, '') <> ?"
                         + " and (coalesce(c.character_kind, '') = ?"
                         + "   or not exists (select 1 from public.t_character_position p0"
                         + "                   where p0.character_id = cc.character_id)"
@@ -3447,7 +3484,8 @@ public class BattleService {
                         + "                 and ch.scenario_id = ?"
                         + "                 and ch.chapter_no <= ?))",
                 String.class,
-                campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.PLAYER,
+                campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.FIXED_BUILDING,
+                CharacterKinds.PLAYER,
                 POSITION_ON_MAP, scope.scenarioId(), scope.currentChapterNo()));
     }
 
@@ -3731,6 +3769,7 @@ public class BattleService {
                     playerFightable++;
                 }
             }
+            // （D162，契约 §132）：固定物建筑不算任何一方的战力——它不参战、也不该影响胜负判定。
         }
         if (npcActive == 0 || playerActive == 0) {
             return;   // 双方在战者都 ≥ 1 才判
@@ -3788,6 +3827,11 @@ public class BattleService {
         for (RosterRow row : active) {
             if (row.characterId() == null) {
                 continue;   // 数据被外力改坏：没有可写的角色卡
+            }
+            // （D162，契约 §132）：固定物建筑不参与经验结算（它不参战，正常走不到这里；
+            // 历史数据里若误挂了参战行，这里跳过而不是给它发经验）。
+            if (CharacterKinds.FIXED_BUILDING.equals(row.characterKind())) {
+                continue;
             }
             int base = expBase(result, row.characterKind());
             Integer opponentAverage = CharacterKinds.NPC.equals(row.characterKind()) ? playerAverage

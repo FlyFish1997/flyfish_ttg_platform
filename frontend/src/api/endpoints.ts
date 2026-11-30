@@ -1482,6 +1482,25 @@ export const campaignCharacterApi = {
     ),
 
   /**
+   * **放入固定物建筑**（D162 / 契约 §132；本战役店家 / 管理员）。
+   *
+   * 一次调用 = 建一张 `FIXED_BUILDING` 类别的角色卡（直接「启用」）+ 拉进战役。
+   * 它在战役里不参与行动顺序、不写回合动作记录、不可被对话 / 复活，所在格不受通行属性影响；
+   * 死亡（生命归 0）后其它角色可以通行它所在的格。
+   */
+  placeFixedBuilding: (
+    campaignId: string,
+    body: { characterName: string; portraitUrl?: string; background?: string }
+  ) =>
+    http.post<CampaignCharacterView>(`/api/campaigns/${campaignId}/characters/fixed-building`, body),
+
+  /** **移除固定物建筑**（D162 / 契约 §132）：置停用，行保留（不物理删除）。非固定物建筑 → 40000。 */
+  removeFixedBuilding: (campaignId: string, campaignCharacterId: string) =>
+    http.post<CampaignCharacterView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/fixed-building-remove`
+    ),
+
+  /**
    * **恢复可战斗**（契约 **§38.3** 第 4 个新端点；该战役店家 / 管理员）。
    *
    * 置 `combat_status = FIGHTABLE`，且**当前生命值 ≤ 0 时置 1**（否则派生规则会立刻再判不可战斗）；

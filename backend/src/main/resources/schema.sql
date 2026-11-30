@@ -560,6 +560,7 @@ create table if not exists public.t_buff (
     buff_category varchar(64),
     duration_rounds int,
     effect_desc varchar(2000),
+    affect_building int,
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -576,6 +577,7 @@ comment on column public.t_buff.buff_desc is '增减益描述';
 comment on column public.t_buff.buff_category is '类别：增益 / 减益（取字典 BUFF_CATEGORY；纯展示分类，不参与效果计算）';
 comment on column public.t_buff.duration_rounds is '默认持续回合（1~99；施加到角色或挂靠到地图格时可覆盖，缺省取本值）';
 comment on column public.t_buff.effect_desc is '效果说明（规则相关，先用文本描述）';
+comment on column public.t_buff.affect_building is '能否对固定物建筑生效：0 不能 / 1 能（空按 0 读；固定物建筑是角色卡的一种类别，见契约 §132）';
 comment on column public.t_buff.status is '状态：启用 / 停用（取字典 ENABLE_STATUS；停用后不能新施加、不能新挂靠，已存在的行照原回合数走完）';
 comment on column public.t_buff.created_at is '创建时间';
 comment on column public.t_buff.updated_at is '最后修改时间';
@@ -3298,6 +3300,11 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_CHARACTER_KIND_NPC', 'CHARACTER_KIND', 'NPC', 'NPC', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_KIND' and item_code = 'NPC');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_1350c47340541a9315298253dc9', 'CHARACTER_KIND', 'FIXED_BUILDING', '固定物建筑', null, 3, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CHARACTER_KIND' and item_code = 'FIXED_BUILDING');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

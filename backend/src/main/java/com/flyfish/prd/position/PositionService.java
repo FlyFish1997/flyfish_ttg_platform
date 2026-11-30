@@ -163,6 +163,11 @@ public class PositionService {
      * 只调用，不改镜像包；依赖方向 position → campaignsnapshot 单向，无回边。
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager;
+    /**
+     * （D162，契约 §132）：固定物建筑「不受地图格通行属性影响」，死亡后别人可以通行它所占的格。
+     * 只调用，不改 fixedbuilding 包。
+     */
+    private final com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport;
 
     public PositionService(PositionRepository repository,
                            CharacterService characterService,
@@ -179,7 +184,8 @@ public class PositionService {
                            BuildingRepository buildingRepository,
                            ScenarioRepository scenarioRepository,
                            AiPendingGuard aiPendingGuard,
-                           com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager) {
+                           com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
+                           com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport) {
         this.repository = repository;
         this.characterService = characterService;
         this.mapService = mapService;
@@ -196,6 +202,7 @@ public class PositionService {
         this.scenarioRepository = scenarioRepository;
         this.aiPendingGuard = aiPendingGuard;
         this.campaignSnapshotManager = campaignSnapshotManager;
+        this.fixedBuildingSupport = fixedBuildingSupport;
     }
 
     // ---------- 查位置 ----------
@@ -266,14 +273,19 @@ public class PositionService {
         assertInBounds(map, rowNo, colNo);                      // 40000 / 40003
 
         // ---- （契约 §16）①：目标格这一格能不能走（40009）。只看 passable，不看 cellType ----
+        // （D162，契约 §132）：固定物建筑不受地图格通行属性影响——它允许落在 passable = 0 的格上。
         CellTraits traits = cellTraitsAt(map.getMapId(), rowNo, colNo);
-        assertTargetPassable(traits, rowNo, colNo);
+        if (!fixedBuildingSupport.isFixedBuildingCharacter(characterId)) {
+            assertTargetPassable(traits, rowNo, colNo);
+        }
 
         // ---- （契约 §16）②：同格占位唯一（40913，应用层校验第 35 条）----
         assertCellNotOccupied(map.getMapId(), rowNo, colNo, characterId);
 
         // ---- （契约 §16）③：体力（40915）。"进入目标格"才扣：原地重放同一格不算进入 ----
-        boolean entersCell = isEntering(position, rowNo, colNo);
+        // （D162，契约 §132）：固定物建筑不受地图格属性影响，也就不按格扣体力（它不是"走进去"的）。
+        boolean fixedBuilding = fixedBuildingSupport.isFixedBuildingCharacter(characterId);
+        boolean entersCell = isEntering(position, rowNo, colNo) && !fixedBuilding;
         CharacterStaminaStore.Stamina stamina = entersCell ? staminaStore.of(characterId) : null;
         assertStaminaEnough(stamina, traits, rowNo, colNo);
 
@@ -607,9 +619,15 @@ public class PositionService {
      *   **不要**改成靠数据库拦。例外失效后的**排斥结算**本批不做（`40914` 暂不产出）。
      */
     private void assertCellNotOccupied(String mapId, int rowNo, int colNo, String movingCharacterId) {
+        // （D162，契约 §132）：已死亡的固定物建筑不再占格——「其他角色可以通行它所在的地图格」。
+        java.util.Set<Long> deadBuildingCells = fixedBuildingSupport.deadBuildingCells(mapId);
         boolean takenByOther = repository
                 .findByMapIdAndRowNoAndColNoAndStatus(mapId, rowNo, colNo, PositionStatuses.ON_MAP)
                 .stream()
+                .filter(row -> !deadBuildingCells.contains(
+                        com.flyfish.prd.fixedbuilding.FixedBuildingSupport.coordKey(
+                                row.getRowNo() == null ? 0 : row.getRowNo(),
+                                row.getColNo() == null ? 0 : row.getColNo())))
                 .anyMatch(row -> !movingCharacterId.equals(row.getCharacterId()));
         if (takenByOther) {
             throw new BizException(ErrorCode.CELL_OCCUPIED_BY_CHARACTER,

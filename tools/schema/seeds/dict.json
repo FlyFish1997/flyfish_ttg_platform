@@ -361,6 +361,12 @@
           "itemLabel": "NPC",
           "sortNo": 2,
           "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "FIXED_BUILDING",
+          "itemLabel": "固定物建筑",
+          "sortNo": 3,
+          "colorValue": "#909399"
         }
       ]
     },
