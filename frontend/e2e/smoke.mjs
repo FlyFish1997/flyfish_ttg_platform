@@ -13400,15 +13400,18 @@ await check(
       })}`
     )
 
-    b37.ccAttacker = await b31PlaceCard(page, b37.campaignId, b37.attackerId, '攻方 NPC')
-    b37.ccVictim = await b31PlaceCard(page, b37.campaignId, b37.victimId, '受方 NPC')
-
     // ---------- ③ 攻方：背包 + 武器（右手）+ 消耗品 + 第二把未装备武器（负控） ----------
+    // ⚠️ 顺序是判据（批次 137 / D161 起）：NPC 拉卡时**一次性镜像**物品 / 天赋 / 技能 / 状态，
+    // 之后实际卡再加物品**不会**进战役副本（「镜像后实际变化不进战役」是 D161 的口径）。
+    // 所以必须在**拉卡之前**把物品加到实际卡上，否则战役内读到的是空副本。
     await b32EquipBackpack(b37.attackerId, b37.backpackDefId)
     b37.equippedWeaponRowId = await b37EquipToSlot(b37.attackerId, b37.weaponDefId, 'RIGHT_HAND')
     b37.consumableRowId = (await b32AddItem(b37.attackerId, b37.consumableDefId, 1)).characterItemId
     // 同一件武器定义再发一把、**不装备**：契约 §44.3 第 1 步要求 equip_slot ∈ {LEFT_HAND, RIGHT_HAND} → 40000
     b37.unequippedWeaponRowId = (await b32AddItem(b37.attackerId, b37.weaponDefId, 1)).characterItemId
+
+    b37.ccAttacker = await b31PlaceCard(page, b37.campaignId, b37.attackerId, '攻方 NPC')
+    b37.ccVictim = await b31PlaceCard(page, b37.campaignId, b37.victimId, '受方 NPC')
     const attackerItemsBefore = await b32ItemsOf(b37.attackerId)
     must(
       attackerItemsBefore.some(
@@ -22750,6 +22753,34 @@ await check(
         agility: 2,
         charm: 2
       })
+      // ---------- ②.5 先把物品加到**实际卡**，再拉卡 ----------
+      // ⚠️ 顺序是判据（批次 137 / D161）：拉卡时一次性镜像物品行，镜像后实际卡再加物品**不进**战役副本。
+      // 所以背包 / 复活药必须在这里加（拉卡之前），否则战役内读到空副本 → 400/40000「没有这条物品记录」。
+      const backpackId = await b75CreateItem({
+        itemName: `B75背包_${suffix}`,
+        itemType: 'BACKPACK',
+        volume: 0,
+        capacity: 10
+      })
+      const reviveItemId = await b75CreateItem({
+        itemName: `B75复活药_${suffix}`,
+        itemType: 'CONSUMABLE',
+        volume: 1,
+        capacity: null,
+        healAmount: 5,
+        reviveEffect: 1,
+        useRange: 2
+      })
+      const backpackRowId = await b75AddItemToCharacter(b75.healerId, backpackId, '治疗 NPC')
+      await b31Ok(
+        page,
+        `/api/characters/${b75.healerId}/items/${backpackRowId}/equip`,
+        'POST',
+        { equipSlot: 'BACKPACK' },
+        '治疗 NPC 装备背包'
+      )
+      const reviveRowId = await b75AddItemToCharacter(b75.healerId, reviveItemId, '治疗 NPC')
+
       b75.ccGhost = await b31PlaceCard(page, campaignId, b75.ghostId, '鬼魂 NPC')
       b75.ccHealer = await b31PlaceCard(page, campaignId, b75.healerId, '治疗 NPC')
       await b31Ok(
@@ -22920,31 +22951,7 @@ await check(
       await page.waitForTimeout(500)
 
       // ---------- ⑥ 复活回归（API 级）：reviveEffect = 1 的物品给鬼魂加血 → ghost = false ----------
-      // 治疗 NPC 先得有背包（散放消耗品要占容量），再由它给鬼魂使用复活物品（鬼魂自己不能动作）。
-      const backpackId = await b75CreateItem({
-        itemName: `B75背包_${suffix}`,
-        itemType: 'BACKPACK',
-        volume: 0,
-        capacity: 10
-      })
-      const reviveItemId = await b75CreateItem({
-        itemName: `B75复活药_${suffix}`,
-        itemType: 'CONSUMABLE',
-        volume: 1,
-        capacity: null,
-        healAmount: 5,
-        reviveEffect: 1,
-        useRange: 2
-      })
-      const backpackRowId = await b75AddItemToCharacter(b75.healerId, backpackId, '治疗 NPC')
-      await b31Ok(
-        page,
-        `/api/characters/${b75.healerId}/items/${backpackRowId}/equip`,
-        'POST',
-        { equipSlot: 'BACKPACK' },
-        '治疗 NPC 装备背包'
-      )
-      const reviveRowId = await b75AddItemToCharacter(b75.healerId, reviveItemId, '治疗 NPC')
+      // 背包 / 复活药已在 ②.5 加到实际卡（拉卡之前），这里直接用它们的持有行 id。
       const revived = await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'POST', {
         actionType: 'ITEM_USE',
         actorCampaignCharacterId: b75.ccHealer,
@@ -23292,23 +23299,6 @@ await check(
     const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
     const casterNpcId = await b31CreateNpc(casterName, npcNumbers)
     const allyNpcId = await b31CreateNpc(allyName, npcNumbers)
-    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
-    const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
-    await b31Ok(
-      page,
-      `/api/characters/${casterNpcId}/position`,
-      'PUT',
-      { mapId, rowNo: 0, colNo: 0 },
-      '施放者放到 (0,0)'
-    )
-    await b31Ok(
-      page,
-      `/api/characters/${allyNpcId}/position`,
-      'PUT',
-      { mapId, rowNo: 0, colNo: 1 },
-      '同伴放到 (0,1)'
-    )
-
     // 消耗品：effectRange = 1（3×3）、useRange = 2（释放点 1 格在释放距离内）；数量 3 够两次行动。
     const rangeItemId = await b75CreateItem({
       itemName: `B79范围药_${suffix}`,
@@ -23344,6 +23334,24 @@ await check(
       '施放者装备背包'
     )
     await b79AddItemToCharacter(casterNpcId, rangeItemId, 3, '施放者')
+
+    // ⚠️ 拉卡放在物品之后（批次 137 / D161）：拉卡时一次性镜像物品行，之后实际卡再加物品不进战役副本。
+    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+    const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+    await b31Ok(
+      page,
+      `/api/characters/${casterNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 0 },
+      '施放者放到 (0,0)'
+    )
+    await b31Ok(
+      page,
+      `/api/characters/${allyNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 1 },
+      '同伴放到 (0,1)'
+    )
 
     // 批次 113（契约 §105）：先结算行动顺序 → 当前行动者 = 施放者（NPC 侧同样按回合限制）。
     await b113MakeCurrent(campaignId, casterCc, 'B79 施放者')
@@ -23682,23 +23690,6 @@ await check(
     const allyName = `B79-3D同伴_${suffix}`
     const casterNpcId = await b31CreateNpc(casterName, npcNumbers)
     const allyNpcId = await b31CreateNpc(allyName, npcNumbers)
-    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
-    const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
-    await b31Ok(
-      page,
-      `/api/characters/${casterNpcId}/position`,
-      'PUT',
-      { mapId, rowNo: 0, colNo: 0 },
-      '施放者放到 (0,0)'
-    )
-    await b31Ok(
-      page,
-      `/api/characters/${allyNpcId}/position`,
-      'PUT',
-      { mapId, rowNo: 0, colNo: 1 },
-      '同伴放到 (0,1)'
-    )
-
     const rangeItemId = await b75CreateItem({
       itemName: `B79-3D范围药_${suffix}`,
       itemType: 'CONSUMABLE',
@@ -23732,6 +23723,24 @@ await check(
       '施放者装备背包'
     )
     await b79AddItemToCharacter(casterNpcId, rangeItemId, 3, '施放者')
+
+    // ⚠️ 拉卡放在物品之后（批次 137 / D161）：镜像在拉卡那一刻成形，之后加物品不进副本。
+    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+    const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+    await b31Ok(
+      page,
+      `/api/characters/${casterNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 0 },
+      '施放者放到 (0,0)'
+    )
+    await b31Ok(
+      page,
+      `/api/characters/${allyNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 1 },
+      '同伴放到 (0,1)'
+    )
 
     // 批次 113（契约 §105）：先结算行动顺序 → 当前行动者 = 施放者（NPC 侧同样按回合限制）。
     await b113MakeCurrent(campaignId, casterCc, 'B79-3D 施放者')
@@ -24118,22 +24127,6 @@ await check(
     const casterNpcId = await b31CreateNpc(casterName, npcNumbers)
     const allyNpcId = await b31CreateNpc(allyName, npcNumbers)
     // 先放施放者 → `/board.characters[]` 第一位 → 无战斗时面板行动者回落到它
-    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
-    const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
-    await b31Ok(
-      page,
-      `/api/characters/${casterNpcId}/position`,
-      'PUT',
-      { mapId, rowNo: 0, colNo: 0 },
-      '施放者放到 (0,0)'
-    )
-    await b31Ok(
-      page,
-      `/api/characters/${allyNpcId}/position`,
-      'PUT',
-      { mapId, rowNo: 0, colNo: 1 },
-      '同伴放到 (0,1)'
-    )
     // 夹具物品：useRange = 0（只可以作用于自身）/ effectRange = 0（只作用释放点那一格）
     const zeroItemId = await b75CreateItem({
       itemName: `B80零距离药_${suffix}`,
@@ -24168,6 +24161,24 @@ await check(
       '施放者装备背包'
     )
     await b79AddItemToCharacter(casterNpcId, zeroItemId, 3, '施放者')
+
+    // ⚠️ 拉卡放在物品之后（批次 137 / D161）：镜像在拉卡那一刻成形，之后加物品不进副本。
+    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+    const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+    await b31Ok(
+      page,
+      `/api/characters/${casterNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 0 },
+      '施放者放到 (0,0)'
+    )
+    await b31Ok(
+      page,
+      `/api/characters/${allyNpcId}/position`,
+      'PUT',
+      { mapId, rowNo: 0, colNo: 1 },
+      '同伴放到 (0,1)'
+    )
 
     // 批次 113（契约 §105）：先结算行动顺序 → 当前行动者 = 施放者（NPC 侧同样按回合限制）。
     await b113MakeCurrent(campaignId, casterCc, 'B80 施放者')
@@ -24394,8 +24405,14 @@ await check(
         target: actions[0].targetCampaignCharacterId
       })}`
     )
+    // ⚠️ 战役内物品读写走**镜像副本**（批次 137 / D161）：消耗扣的是副本行，
+    // 实际卡不变。所以这条断言必须带 campaignCharacterId 读副本，否则永远读到 3。
     const casterItemsFinal = charItemsOf(
-      (await apiProbe(page, `/api/characters/${casterNpcId}/items`, 'GET')).body
+      (await apiProbe(
+        page,
+        `/api/characters/${casterNpcId}/items?campaignCharacterId=${casterCc}`,
+        'GET'
+      )).body
     )
     must(
       Number((casterItemsFinal.rows ?? []).find((row) => row.itemId === zeroItemId)?.quantity) === 2,
@@ -32456,12 +32473,8 @@ await check(
     const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
     const casterNpcId = await b31CreateNpc(casterName, npcNumbers)
     const allyNpcId = await b31CreateNpc(allyName, npcNumbers)
-    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
-    await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
-    await b31Ok(page, '/api/characters/' + casterNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 0 }, '施放者放到 (0,0)')
-    await b31Ok(page, '/api/characters/' + allyNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 1 }, '同伴放到 (0,1)')
-
     // 背包 + 消耗品 ×2（散放物品要容量：契约 §26.3）
+    // ⚠️ 先加物品再拉卡（批次 137 / D161）：镜像在拉卡那一刻成形，之后加物品不进战役副本。
     const backpackId = await b75CreateItem({ itemName: 'B119背包_' + suffix, itemType: 'BACKPACK', volume: 0, capacity: 10 })
     const backpackRowId = await b79AddItemToCharacter(casterNpcId, backpackId, 1, '施放者')
     await b31Ok(
@@ -32480,6 +32493,11 @@ await check(
       healAmount: 5
     })
     await b79AddItemToCharacter(casterNpcId, ammoId, 2, '施放者')
+
+    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+    await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+    await b31Ok(page, '/api/characters/' + casterNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 0 }, '施放者放到 (0,0)')
+    await b31Ok(page, '/api/characters/' + allyNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 1 }, '同伴放到 (0,1)')
 
     // 技能：物品 + 精神两条消耗（符合新规则），damageValue 6 → 行动记录要标 伤害
     const skill = await b81CreateSkill({

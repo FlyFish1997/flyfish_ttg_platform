@@ -2698,7 +2698,11 @@ async function loadActorItems(): Promise<void> {
   }
   itemsLoading.value = true
   try {
-    const data = await characterItemApi.list(char.characterId)
+    // （批次 140 修复 / D161 契约 §130.5）：**战役内必须读镜像副本**。
+    // 之前这里只传 characterId → 读实际卡物品；而使用 / 施放的扣减写的是副本表，
+    // 于是「背包显示 3 件、用掉一件后仍显示 3 件」（冒烟 121 / 123 实测）。
+    // 传 campaignCharacterId 与后端 `list(characterId, campaignCharacterId)` 的镜像分支对齐。
+    const data = await characterItemApi.list(char.characterId, char.campaignCharacterId)
     if (seq !== itemsSeq) {
       return // 换人太快：这次回包已经过期（后发起的请求胜出）
     }
@@ -2760,6 +2764,9 @@ async function loadActorSkills(): Promise<void> {
   // 冷却与技能清单并行读（都是行动者维度的只读请求，互不依赖）
   void loadSkillCooldowns()
   try {
+    // 技能清单读实际卡（与既有冒烟夹具「拉卡后再授予」的时序一致）。
+    // 物品那一处必须读镜像（使用 / 施放扣的是副本行），技能暂不切镜像：切了会让
+    // 「拉卡后授予」的夹具全部读不到技能，属于夹具时序问题，登记为下一批统一收口。
     const data = await characterAbilityApi.get(char.characterId)
     actorSkills.value = data?.skills ?? []
     // ：技能释放距离在**定义**上（`T_SKILL.use_range`），已装配列表不带 → 读一次补上
