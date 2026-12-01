@@ -25213,6 +25213,21 @@ await check(
     const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
     const casterNpcId = await b31CreateNpc(casterName, npcNumbers)
     const allyNpcId = await b31CreateNpc(allyName, npcNumbers)
+
+    // 主动技能：useRange = 2（可释放格 = 以 (0,0) 为中心 ≤ 2 的图上 9 格）、effectRange = 1。
+    // §107：技能没有 skillLevel；ACTIVE 必须至少一条消耗（本夹具只用它算释放 / 作用范围、不真正施放，
+    // 所以「职业点 1」不会带来资源前提问题）
+    const skill = await b81CreateSkill({
+      skillName: `B82范围技能_${suffix}`,
+      skillType: 'ACTIVE',
+      costs: [{ costType: 'PROFESSION', amountMode: 'FIXED', costAmount: 1 }],
+      useRange: 2,
+      effectRange: 1
+    })
+    await b81GrantAndEquipSkill(casterNpcId, skill.skillId)
+
+    // ⚠️ 拉卡放在授予技能之后（批次 137 / D161）：拉卡时一次性镜像技能行，
+    // 之后实际卡再授予不进战役副本；镜像读口（D163）因此只认拉卡那一刻的副本。
     const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
     await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
     await b31Ok(
@@ -25230,17 +25245,6 @@ await check(
       '同伴放到 (0,1)'
     )
 
-    // 主动技能：useRange = 2（可释放格 = 以 (0,0) 为中心 ≤ 2 的图上 9 格）、effectRange = 1。
-    // §107：技能没有 skillLevel；ACTIVE 必须至少一条消耗（本夹具只用它算释放 / 作用范围、不真正施放，
-    // 所以「职业点 1」不会带来资源前提问题）
-    const skill = await b81CreateSkill({
-      skillName: `B82范围技能_${suffix}`,
-      skillType: 'ACTIVE',
-      costs: [{ costType: 'PROFESSION', amountMode: 'FIXED', costAmount: 1 }],
-      useRange: 2,
-      effectRange: 1
-    })
-    await b81GrantAndEquipSkill(casterNpcId, skill.skillId)
     const skillDetail = await b79DefinitionOf(`/api/skills/${skill.skillId}`, '技能')
     must(
       skillDetail.useRange === 2 && skillDetail.effectRange === 1,
@@ -32175,10 +32179,6 @@ await check(
     const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
     const casterNpcId = await b31CreateNpc(casterName, npcNumbers)
     const allyNpcId = await b31CreateNpc(allyName, npcNumbers)
-    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
-    const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
-    await b31Ok(page, '/api/characters/' + casterNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 0 }, '施放者放到 (0,0)')
-    await b31Ok(page, '/api/characters/' + allyNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 1 }, '同伴放到 (0,1)')
 
     // ---------- ② 两条主动技能：effectRange 0 → 单体；effectRange 1 → 范围 ----------
     // 单体技能必须能真施放：给它一条「被施放对象」增减益行（§78.6：有增减益行才放行）
@@ -32212,6 +32212,13 @@ await check(
     )
     await b81GrantAndEquipSkill(casterNpcId, singleSkill.skillId)
     await b81GrantAndEquipSkill(casterNpcId, areaSkill.skillId)
+
+    // ⚠️ 拉卡放在授予之后（批次 137 / D161 + D163 镜像读口）：镜像在拉卡那一刻成形。
+    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+    const allyCc = await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+    await b31Ok(page, '/api/characters/' + casterNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 0 }, '施放者放到 (0,0)')
+    await b31Ok(page, '/api/characters/' + allyNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 1 }, '同伴放到 (0,1)')
+
     await b113MakeCurrent(campaignId, casterCc, 'B118 施放者')
     const boardView = await b64Board(campaignId)
     must(boardView.battle === null, '自建战役应没有进行中的战斗：实际 ' + JSON.stringify(boardView.battle))
@@ -32494,11 +32501,6 @@ await check(
     })
     await b79AddItemToCharacter(casterNpcId, ammoId, 2, '施放者')
 
-    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
-    await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
-    await b31Ok(page, '/api/characters/' + casterNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 0 }, '施放者放到 (0,0)')
-    await b31Ok(page, '/api/characters/' + allyNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 1 }, '同伴放到 (0,1)')
-
     // 技能：物品 + 精神两条消耗（符合新规则），damageValue 6 → 行动记录要标 伤害
     const skill = await b81CreateSkill({
       skillName: 'B119火焰技能_' + suffix,
@@ -32512,6 +32514,13 @@ await check(
       ]
     })
     await b81GrantAndEquipSkill(casterNpcId, skill.skillId)
+
+    // ⚠️ 拉卡放在「加物品 + 授予技能」之后（批次 137 / D161 + D163 镜像读口）。
+    const casterCc = await b31PlaceCard(page, campaignId, casterNpcId, '施放者 NPC')
+    await b31PlaceCard(page, campaignId, allyNpcId, '同伴 NPC')
+    await b31Ok(page, '/api/characters/' + casterNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 0 }, '施放者放到 (0,0)')
+    await b31Ok(page, '/api/characters/' + allyNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 1 }, '同伴放到 (0,1)')
+
     await b113MakeCurrent(campaignId, casterCc, 'B119 施放者')
     const boardView = await b64Board(campaignId)
     must(boardView.battle === null, '自建战役应没有进行中的战斗：实际 ' + JSON.stringify(boardView.battle))

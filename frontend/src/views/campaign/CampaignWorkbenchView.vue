@@ -2764,10 +2764,9 @@ async function loadActorSkills(): Promise<void> {
   // 冷却与技能清单并行读（都是行动者维度的只读请求，互不依赖）
   void loadSkillCooldowns()
   try {
-    // 技能清单读实际卡（与既有冒烟夹具「拉卡后再授予」的时序一致）。
-    // 物品那一处必须读镜像（使用 / 施放扣的是副本行），技能暂不切镜像：切了会让
-    // 「拉卡后授予」的夹具全部读不到技能，属于夹具时序问题，登记为下一批统一收口。
-    const data = await characterAbilityApi.get(char.characterId)
+    // （批次 141 / D163，契约 §130.5 / 业务规则 §77 R5）：战役内必须读**技能 / 天赋镜像副本**。
+    // 与物品那条同一口径：使用时扣的是副本行（技能消耗 / 冷却按战役副本），读实际卡会两边不一致。
+    const data = await characterAbilityApi.get(char.characterId, char.campaignCharacterId)
     actorSkills.value = data?.skills ?? []
     // ：技能释放距离在**定义**上（`T_SKILL.use_range`），已装配列表不带 → 读一次补上
     void ensureSkillRanges(skillOptions.value)
