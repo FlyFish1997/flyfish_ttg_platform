@@ -60,6 +60,31 @@ public class FixedBuildingSupport {
         return !kinds.isEmpty() && KIND.equals(kinds.get(0));
     }
 
+    /** 角色卡在给定战役里是不是「已死亡的固定物建筑」；campaignId 为空 = 任一战役不可战斗即算。 */
+    public boolean isDeadFixedBuildingOf(String characterId, String campaignId) {
+        if (characterId == null || characterId.isBlank()) {
+            return false;
+        }
+        String sql = "select count(*) from public.t_campaign_character cc"
+                + " join public.t_character c on c.character_id = cc.character_id"
+                + " where cc.character_id = ? and c.character_kind = ?"
+                + " and cc.combat_status = 'UNFIGHTABLE'"
+                + (campaignId == null || campaignId.isBlank() ? "" : " and cc.campaign_id = ?");
+        List<Object> args = new ArrayList<>();
+        args.add(characterId);
+        args.add(KIND);
+        if (campaignId != null && !campaignId.isBlank()) {
+            args.add(campaignId);
+        }
+        Integer dead = jdbc.queryForObject(sql, Integer.class, args.toArray());
+        return dead != null && dead > 0;
+    }
+
+    /** 这一格是不是「已死亡固定物建筑」所在格（对其它角色视为可通行、且不算被占）。 */
+    public boolean isCellOfDeadFixedBuilding(String mapId, int rowNo, int colNo, String campaignId) {
+        return deadBuildingCells(mapId, campaignId).contains(coordKey(rowNo, colNo));
+    }
+
     /** 战役角色卡是不是「已死亡的固定物建筑」（= 固定物建筑 + 本战役不可战斗）。 */
     public boolean isDeadFixedBuilding(String campaignCharacterId) {
         if (!isFixedBuildingCampaignCharacter(campaignCharacterId)) {

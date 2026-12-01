@@ -817,7 +817,10 @@ public class BattleService {
         if (targetCell == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "目标格不在这张图的网格里");
         }
-        if (targetCell.passable() != 1) {
+        // （D162，契约 §132）：已死亡的固定物建筑所在格视为可通行。
+        boolean deadBuildingCell = fixedBuildingSupport.isCellOfDeadFixedBuilding(
+                battle.getMapId(), toRowNo, toColNo, battle.getCampaignId());
+        if (targetCell.passable() != 1 && !deadBuildingCell) {
             throw new BizException(ErrorCode.TARGET_CELL_NOT_PASSABLE,
                     "目标格 (" + toRowNo + "," + toColNo + ") 不可通行");   // 40009
         }
@@ -827,7 +830,7 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "行动者在这张战斗地图上没有「在图中」的位置记录，无法结算移动");
         }
-        if (occupiedByOther(battle.getMapId(), toRowNo, toColNo, actor.characterId())) {
+        if (occupiedByOther(battle.getMapId(), toRowNo, toColNo, actor.characterId(), battle.getCampaignId())) {
             throw new BizException(ErrorCode.CELL_OCCUPIED_BY_CHARACTER,
                     "(" + toRowNo + "," + toColNo + ") 已经有别的角色了");   // 40913
         }
@@ -2513,7 +2516,10 @@ public class BattleService {
                 .orElse(null);
         TransferOriginRow origin = origins.isEmpty() ? null : origins.get(0);
         TransferCell targetCell = transferCellAt(targetMap.mapId(), rowNo, colNo);
-        if (targetCell == null || targetCell.passable() != 1) {
+        // （D162，契约 §132）：已死亡的固定物建筑所在格视为可通行（不受该格 passable 限制）。
+        boolean deadBuildingCell = fixedBuildingSupport.isCellOfDeadFixedBuilding(
+                targetMap.mapId(), rowNo, colNo, campaign.campaignId());
+        if (targetCell == null || (targetCell.passable() != 1 && !deadBuildingCell)) {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "目标格 (" + rowNo + "," + colNo + ") 不存在或不可通行");          // 40000
         }
@@ -2526,8 +2532,8 @@ public class BattleService {
                     "目标格属于一栋完好的建筑，而角色不在建筑内（要从出入口格进入）");   // 40909
         }
 
-        // ---- 9. 同图同格唯一 → 40913
-        if (occupiedByOther(targetMap.mapId(), rowNo, colNo, actor.characterId())) {
+        // ---- 9. 同图同格唯一 → 40913（已死亡的固定物建筑不再占格，D162 / 契约 §132）
+        if (occupiedByOther(targetMap.mapId(), rowNo, colNo, actor.characterId(), campaign.campaignId())) {
             throw new BizException(ErrorCode.CELL_OCCUPIED_BY_CHARACTER,
                     "(" + rowNo + "," + colNo + ") 已经有别的角色了");               // 40913
         }
@@ -2878,7 +2884,10 @@ public class BattleService {
         if (targetCell == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "目标格不在这张图的网格里");
         }
-        if (targetCell.passable() != 1) {
+        // （D162，契约 §132）：已死亡的固定物建筑所在格视为可通行——不受该格 passable 限制。
+        boolean deadBuildingCell = fixedBuildingSupport.isCellOfDeadFixedBuilding(
+                context.mapId(), toRowNo, toColNo, context.campaignId());
+        if (targetCell.passable() != 1 && !deadBuildingCell) {
             throw new BizException(ErrorCode.TARGET_CELL_NOT_PASSABLE,
                     "目标格 (" + toRowNo + "," + toColNo + ") 不可通行");       // 40009
         }
@@ -2887,7 +2896,7 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "行动者在这张地图上没有「在图中」的位置记录，无法结算移动");
         }
-        if (occupiedByOther(context.mapId(), toRowNo, toColNo, actor.characterId())) {
+        if (occupiedByOther(context.mapId(), toRowNo, toColNo, actor.characterId(), context.campaignId())) {
             throw new BizException(ErrorCode.CELL_OCCUPIED_BY_CHARACTER,
                     "(" + toRowNo + "," + toColNo + ") 已经有别的角色了");      // 40913
         }
@@ -4497,10 +4506,37 @@ public class BattleService {
 
     /** 同一张图上、同一个坐标、在图中、且**不是自己**的位置行 → 同格占位（40913）。 */
     private boolean occupiedByOther(String mapId, int rowNo, int colNo, String characterId) {
+        return occupiedByOther(mapId, rowNo, colNo, characterId, null);
+    }
+
+    /**
+     * 同上，但**排除已死亡的固定物建筑**（D162，契约 §132）：
+     * 这种卡死亡后不再是障碍——它所在的格既能走进去，也不再算「被占」。
+     *
+     * @param campaignId 判定「哪一场战役里不可战斗」用的战役 id；不传 = 任一战役不可战斗即算
+     */
+    private boolean occupiedByOther(String mapId, int rowNo, int colNo, String characterId,
+                                    String campaignId) {
+        List<Object> args = new java.util.ArrayList<>();
+        if (campaignId != null && !campaignId.isBlank()) {
+            args.add(campaignId);
+        }
+        args.add(mapId);
+        args.add(rowNo);
+        args.add(colNo);
+        args.add(POSITION_ON_MAP);
+        args.add(characterId);
         Integer count = jdbc.queryForObject(
-                "select count(*) from public.t_character_position"
-                        + " where map_id = ? and row_no = ? and col_no = ? and status = ? and character_id <> ?",
-                Integer.class, mapId, rowNo, colNo, POSITION_ON_MAP, characterId);
+                "select count(*) from public.t_character_position p"
+                        + " left join public.t_character c on c.character_id = p.character_id"
+                        + " left join public.t_campaign_character cc"
+                        + "   on cc.character_id = p.character_id"
+                        + (campaignId == null || campaignId.isBlank() ? "" : " and cc.campaign_id = ?")
+                        + " where p.map_id = ? and p.row_no = ? and p.col_no = ? and p.status = ?"
+                        + "   and p.character_id <> ?"
+                        + "   and not (coalesce(c.character_kind, '') = 'FIXED_BUILDING'"
+                        + "            and cc.combat_status = 'UNFIGHTABLE')",
+                Integer.class, args.toArray());
         return count != null && count > 0;
     }
 

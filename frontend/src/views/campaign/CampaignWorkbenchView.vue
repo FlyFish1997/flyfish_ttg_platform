@@ -1177,14 +1177,50 @@ const tokens = computed<BoardCanvasToken[]>(() => {
 const canvasCells = computed<BoardCanvasCell[]>(() => board.value?.cells ?? [])
 const canvasBuildings = computed<BoardCanvasBuilding[]>(() => board.value?.buildings ?? [])
 
-/** 其它角色占着哪些格子（移动同格互斥 `40913`，别高亮"点了必然被拒"的格子）。 */
-const occupiedKeys = computed(() => {
+/**
+ * 已死亡的固定物建筑所占的格（D162 / 契约 §132）：
+ * 这类格子对其它角色**可通行**，也不再算「被别的角色占着」。
+ *
+ * 判据与后端同一条：类别 FIXED_BUILDING 且 combatStatus = UNFIGHTABLE。
+ */
+const deadBuildingKeys = computed(() => {
   const set = new Set<string>()
   for (const token of tokens.value) {
-    set.add(cellKey(token.rowNo, token.colNo))
+    if (token.characterKind === 'FIXED_BUILDING' && token.combatStatus === 'UNFIGHTABLE') {
+      set.add(cellKey(token.rowNo, token.colNo))
+    }
   }
   return set
 })
+
+/** 其它角色占着哪些格子（移动同格互斥 40913，别高亮「点了必然被拒」的格子）。 */
+const occupiedKeys = computed(() => {
+  const set = new Set<string>()
+  for (const token of tokens.value) {
+    const key = cellKey(token.rowNo, token.colNo)
+    // （D162，契约 §132）：死掉的固定物建筑不再挡路
+    if (deadBuildingKeys.value.has(key)) {
+      continue
+    }
+    set.add(key)
+  }
+  return set
+})
+
+/**
+ * 传给寻路 / 可达格的格子：**已死亡的固定物建筑所在格按可通行处理**（D162 / 契约 §132）。
+ *
+ * 为什么在这一层改而不改 boardLogic：passable 是地图属性，
+ * 而「这一格还能不能走」取决于站在上面的东西是不是已经死了——那是战役语义，
+ * 只能在桌面的派生层做一次，寻路内核保持纯函数。
+ */
+const travelCells = computed<BoardCanvasCell[]>(() =>
+  canvasCells.value.map((cell) =>
+    deadBuildingKeys.value.has(cellKey(cell.rowNo, cell.colNo))
+      ? { ...cell, passable: 1, moveCost: 0 }
+      : cell
+  )
+)
 
 /**
  * 可达格：只有**正在移动模式**、有行动者、位置与体力都拿到时才算。
@@ -1209,7 +1245,7 @@ const reachable = computed(() => {
   return reachableCells({
     rowCount: rowCount.value,
     colCount: colCount.value,
-    cells: canvasCells.value,
+    cells: travelCells.value,
     startRow: pos.rowNo,
     startCol: pos.colNo,
     stamina,
@@ -3036,7 +3072,7 @@ function prepareMove(rowNo: number, colNo: number): void {
   const found = findPath({
     rowCount: rowCount.value,
     colCount: colCount.value,
-    cells: canvasCells.value,
+    cells: travelCells.value,
     startRow: pos.rowNo,
     startCol: pos.colNo,
     targetRow: rowNo,
@@ -3053,7 +3089,7 @@ function prepareMove(rowNo: number, colNo: number): void {
     const free = findPath({
       rowCount: rowCount.value,
       colCount: colCount.value,
-      cells: canvasCells.value,
+      cells: travelCells.value,
       startRow: pos.rowNo,
       startCol: pos.colNo,
       targetRow: rowNo,

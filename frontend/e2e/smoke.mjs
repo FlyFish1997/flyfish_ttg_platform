@@ -33437,6 +33437,141 @@ await check('批次127：回合条显示回合数 + 参与排序角色的立绘�
   await page.screenshot({ path: path.join(OUT, '153-board-turn-roster.png') })
 })
 
+// =====================================================================================
+// 判据 154（批次 140 / 用户 2026-11-30 / 契约 §132、业务规则 §78，D162）：
+// 固定物建筑 = NPC 角色卡的一种种类。真浏览器里店家必须能：
+//   ① 在战役角色卡页「放入固定物建筑」→ 行出现且类别显示「固定物建筑」；
+//   ② 结算行动顺序后它**不在**回合条立绘带里（turnOrder 恒空）；
+//   ③ 其它角色对话它 → 409/40967；
+//   ④ 行内「移除固定物建筑」→ 该行变「已停用」；
+//   ⑤ 增减益弹窗有「可对固定物建筑生效」开关（缺省关）。
+// =====================================================================================
+await check(
+  '批次140：放入 / 移除固定物建筑 + 不参与行动顺序 + 不可被对话 + 增减益「可对建筑生效」开关（契约 §132）',
+  async () => {
+    // 自包含：先落到本站再读登录态（E2E_ONLY 单跑时 localStorage 在 about:blank 上取不到）。
+    if (!page.url().startsWith(BASE)) {
+      await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    }
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+    const buildingName = `B140石墙_${suffix}`
+
+    // ---------- ① 夹具：剧本 / 章节 / 战役 / 3×3 图（全走真实端点） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: `B140剧本_${suffix}`,
+      chapterName: `B140章节_${suffix}`,
+      campaignName: `B140战役_${suffix}`,
+      mapName: `B140地图_${suffix}`,
+      rowCount: 3,
+      colCount: 3
+    })
+    const campaignId = fresh.campaignId
+
+    // ---------- ② 界面放入：点入口 → 填名字 → 提交 → 行出现 ----------
+    await page.goto(`${BASE}/campaigns/${campaignId}/characters`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="cc-page-title"]').waitFor({ state: 'visible', timeout: 20000 })
+    await page.locator('[data-testid="cc-fixed-open"]').click()
+    await page.locator('[data-testid="cc-fixed-dialog"]').waitFor({ state: 'visible', timeout: 15000 })
+    // Element Plus 把 data-testid 透到**内层 input** 上，所以直接填它（同页 persona 用例同一口径）。
+    await page.locator('[data-testid="cc-fixed-name"]').fill(buildingName)
+    await page.locator('[data-testid="cc-fixed-submit"]').click()
+    await page.locator('[data-testid="cc-fixed-hint"]').waitFor({ state: 'visible', timeout: 20000 })
+    const hint = ((await page.locator('[data-testid="cc-fixed-hint"]').innerText()) ?? '').replace(/\s+/g, '')
+    must(hint.includes(buildingName), `放入回执应带建筑名：实际「${hint}」`)
+
+    // 列表里这一行的类别标签就是「固定物建筑」（字典 CHARACTER_KIND 新码值）
+    const table = page.locator('[data-testid="cc-table"]')
+    const row = table.locator('tr').filter({ hasText: buildingName }).first()
+    await row.waitFor({ state: 'visible', timeout: 20000 })
+    must(
+      ((await row.innerText()) ?? '').includes('固定物建筑'),
+      `该行类别应显示「固定物建筑」：实际「${(await row.innerText()) ?? ''}」`
+    )
+
+    // ---------- ③ API 级：放进战役那一行确实是 FIXED_BUILDING，且结算后 turnOrder 仍空 ----------
+    const rows = await b31Ok(page, `/api/campaigns/${campaignId}/characters`, 'GET', undefined, '读战役角色卡')
+    const buildingRow = (rows ?? []).find((r) => r.characterName === buildingName)
+    must(!!buildingRow?.campaignCharacterId, `接口应能读到这张固定物建筑：${JSON.stringify(rows)}`)
+    must(
+      buildingRow.characterKind === 'FIXED_BUILDING',
+      `类别应为 FIXED_BUILDING：实际 ${JSON.stringify(buildingRow.characterKind)}`
+    )
+
+
+    const settledResp = await apiProbe(page, `/api/campaigns/${campaignId}/initiative`, 'POST', {})
+    // 没有在用卡时结算是 409（本战役只有固定物建筑 → 它不参与排序，等于没有候选）——这正是判据
+    must(
+      (settledResp.status === 200 && settledResp.body?.code === 0) || settledResp.status === 409,
+      `结算行动顺序应 200 或「没有可用角色卡」409：实际 ${settledResp.status}/${JSON.stringify(settledResp.body)}`
+    )
+    const boardView = await b64Board(campaignId)
+    const onBoard = (boardView.characters ?? []).find((c) => c.characterName === buildingName)
+    must(!!onBoard, `桌面上应有这张固定物建筑：${JSON.stringify(boardView.characters)}`)
+    must(
+      onBoard.turnOrder === null || onBoard.turnOrder === undefined,
+      `固定物建筑不得有行动顺序：实际 turnOrder=${JSON.stringify(onBoard.turnOrder)}`
+    )
+
+    // ---------- ④ 对话它 → 409/40967 ----------
+    const sayResp = await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'POST', {
+      actionType: 'SAY',
+      actorCampaignCharacterId: onBoard.campaignCharacterId,
+      sayText: '你好',
+      targetCampaignCharacterId: onBoard.campaignCharacterId
+    })
+    must(
+      sayResp.status === 409 || sayResp.status === 403,
+      `固定物建筑不得发起/被对话：期望 409，实际 ${sayResp.status}/${JSON.stringify(sayResp.body)}`
+    )
+
+    // ---------- ⑤ 界面移除：行内按钮 → 该行变「已停用」 ----------
+    await page.goto(`${BASE}/campaigns/${campaignId}/characters`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="cc-page-title"]').waitFor({ state: 'visible', timeout: 20000 })
+    const row2 = page.locator('[data-testid="cc-table"]').locator('tr').filter({ hasText: buildingName }).first()
+    await row2.waitFor({ state: 'visible', timeout: 20000 })
+    await row2.locator('[data-testid="cc-fixed-remove"]').click()
+    await page.locator('[data-testid="cc-fixed-hint"]').waitFor({ state: 'visible', timeout: 20000 })
+    await page.waitForTimeout(800)
+    const row3 = page.locator('[data-testid="cc-table"]').locator('tr').filter({ hasText: buildingName }).first()
+    must(
+      ((await row3.innerText()) ?? '').includes('已停用'),
+      `移除后该行应显示「已停用」：实际「${(await row3.innerText()) ?? ''}」`
+    )
+
+    // ---------- ⑥ 增减益弹窗有「可对固定物建筑生效」开关，缺省关 ----------
+    // 走侧边栏菜单（`/buffs` 是 shopOnly 路由，直接 goto 会被守卫挡回首页）。
+    await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' })
+    await page.waitForTimeout(800)
+    await clickMenuItem(page, '增减益')
+    const createBtn = page.locator('[data-testid="buff-new"]').first()
+    await createBtn.waitFor({ state: 'visible', timeout: 20000 })
+    {
+      await createBtn.click()
+      const sw = page.locator('[data-testid="buff-affect-building"]')
+      await sw.waitFor({ state: 'visible', timeout: 15000 })
+      // Element Plus 的 el-switch：开 = 根节点带 is-checked / 内层 input 带 checked。
+      // 判据是「缺省关」（用户口径「缺省 0」），所以两者都必须是关。
+      const checked = await sw.evaluate((el) => {
+        const input = el.querySelector('input')
+        const state =
+          el.classList.contains('is-checked') ||
+          (input ? input.checked === true || input.getAttribute('aria-checked') === 'true' : false)
+        return { state, aria: input ? input.getAttribute('aria-checked') : null }
+      })
+      must(
+        checked.state === false,
+        `「可对固定物建筑生效」开关必须缺省关（用户口径「缺省 0」）：实际 ${JSON.stringify(checked)}`
+      )
+    }
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '固定物建筑链路不该有未捕获异常：' + errs.join(' | '))
+    await page.screenshot({ path: path.join(OUT, '154-fixed-building.png') })
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

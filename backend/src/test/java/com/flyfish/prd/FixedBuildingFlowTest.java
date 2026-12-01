@@ -186,11 +186,56 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         jdbc.update("update public.t_campaign_character set combat_status = 'UNFIGHTABLE'"
                 + " where campaign_character_id = ?", placedCcid);
 
-        // 死亡后：A 格可通行
+        // 死亡后：A 格可通行（站位端点）
         ResponseEntity<Map> passed = put("/api/characters/" + playerCard + "/position",
                 body("mapId", world.mapId, "rowNo", 0, "colNo", 0), world.player);
         assertThat(passed.getStatusCode()).as("死亡的固定物建筑所在格必须可通行：%s", passed.getBody())
                 .isEqualTo(HttpStatus.OK);
+
+        // ---------------- 战役层 MOVE（桌面真正走的入口）也要允许 ----------------
+        // 站位端点只覆盖「放位」；玩家实际点格子走的是 POST /campaigns/{id}/actions 的 MOVE，
+        // 两条路径各有自己的 passable / 占位判定，必须分别验（本条 2026-12-01 补齐）。
+        World moveWorld = newWorld("dead-move");
+        String mover = newPlayerCard(moveWorld.player, "走位者");
+        String moveBuildingView = data(post(
+                "/api/campaigns/" + moveWorld.campaignId + "/characters/fixed-building",
+                body("characterName", "拦路石_" + suffix), moveWorld.token)).get("campaignCharacterId").toString();
+        String moveBuildingCard = jdbc.queryForObject(
+                "select character_id from public.t_campaign_character where campaign_character_id = ?",
+                String.class, moveBuildingView);
+        String moverCcid = ccidOf(post("/api/campaigns/" + moveWorld.campaignId + "/characters",
+                Map.of("characterId", mover), moveWorld.player));
+        put("/api/characters/" + moveBuildingCard + "/position",
+                body("mapId", moveWorld.mapId, "rowNo", 1, "colNo", 1), moveWorld.token);
+        put("/api/characters/" + mover + "/position",
+                body("mapId", moveWorld.mapId, "rowNo", 1, "colNo", 0), moveWorld.player);
+        startCampaign(moveWorld);
+        jdbc.update("update public.t_campaign_character set turn_order = 1 where campaign_character_id = ?",
+                moverCcid);
+
+        // 活着：走进去 → 40913（挡住）
+        ResponseEntity<Map> moveBlocked = post("/api/campaigns/" + moveWorld.campaignId + "/actions",
+                body("actionType", "MOVE", "actorCampaignCharacterId", moverCcid,
+                        "toRowNo", 1, "toColNo", 1), moveWorld.player);
+        assertThat(moveBlocked.getStatusCode()).as("活着的固定物建筑挡住战役层移动")
+                .isEqualTo(HttpStatus.CONFLICT);
+
+        // 死亡：副本生命归 0 + 本战役不可战斗
+        jdbc.update("update public.t_campaign_character_snapshot set health = 0 where campaign_character_id = ?",
+                moveBuildingView);
+        jdbc.update("update public.t_campaign_character set combat_status = 'UNFIGHTABLE'"
+                + " where campaign_character_id = ?", moveBuildingView);
+
+        // 死亡后：MOVE 进去 200，且位置落到那一格
+        ResponseEntity<Map> moved = post("/api/campaigns/" + moveWorld.campaignId + "/actions",
+                body("actionType", "MOVE", "actorCampaignCharacterId", moverCcid,
+                        "toRowNo", 1, "toColNo", 1), moveWorld.player);
+        assertThat(moved.getStatusCode()).as("死亡的固定物建筑不再挡住战役层移动：%s", moved.getBody())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_position"
+                        + " where character_id = ? and map_id = ? and row_no = 1 and col_no = 1 and status = 'ON_MAP'",
+                Integer.class, mover, moveWorld.mapId)).as("移动后落在该格").isEqualTo(1);
     }
 
     // ==================== 5. 不可被对话 / 不可被复活 ====================
