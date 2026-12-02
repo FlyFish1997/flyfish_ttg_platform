@@ -160,6 +160,14 @@ public class CharacterEntity {
     @Column(name = "PORTRAIT_URL", length = 500)
     private String portraitUrl;
 
+    /** 残血状态立绘（D165 / 契约 §135）：生命值低于上限 20% 时展示；空 = 用默认残血立绘。 */
+    @Column(name = "PORTRAIT_LOW_URL", length = 500)
+    private String portraitLowUrl;
+
+    /** 死亡状态立绘（D165 / 契约 §135）：生命值归零时展示；空 = 用默认死亡立绘。 */
+    @Column(name = "PORTRAIT_DEAD_URL", length = 500)
+    private String portraitDeadUrl;
+
     /**
      * AI 中心侧的人格 ID（D28，契约 §46.5）。只有 NPC 会绑定；
      * 为空 = 这张卡不托管；玩家卡一律为空。人格内容存在 AI 中心，不进本项目。
@@ -250,6 +258,22 @@ public class CharacterEntity {
 
     public void setPortraitUrl(String portraitUrl) {
         this.portraitUrl = portraitUrl;
+    }
+
+    public String getPortraitLowUrl() {
+        return portraitLowUrl;
+    }
+
+    public void setPortraitLowUrl(String portraitLowUrl) {
+        this.portraitLowUrl = portraitLowUrl;
+    }
+
+    public String getPortraitDeadUrl() {
+        return portraitDeadUrl;
+    }
+
+    public void setPortraitDeadUrl(String portraitDeadUrl) {
+        this.portraitDeadUrl = portraitDeadUrl;
     }
 
     public String getPersonaId() {

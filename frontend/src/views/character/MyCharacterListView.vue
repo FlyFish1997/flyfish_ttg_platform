@@ -69,6 +69,9 @@ const form = reactive<{
   gender: string
   raceId: string
   portraitUrl: string
+  /** （D165 / 契约 §135）残血 / 死亡立绘；空 = 用该状态的默认图。 */
+  portraitLowUrl: string
+  portraitDeadUrl: string
   background: string
   /**
    * 五项属性是建卡唯一可提交的数值（§28.2 / D35）。
@@ -81,6 +84,8 @@ const form = reactive<{
   gender: '',
   raceId: '',
   portraitUrl: '',
+  portraitLowUrl: '',
+  portraitDeadUrl: '',
   background: '',
   attrs: emptyAttrs()
 })
@@ -122,6 +127,8 @@ const formRef = ref<FormInstance | null>(null)
  * （§1.3「唯一实现」）；保存后列表 / 详情显示的是后端给的那张。
  */
 const DEFAULT_PORTRAIT_URL = assetDefaults.portraitGeneric
+const DEFAULT_LOW_PORTRAIT_URL = assetDefaults.portraitLow
+const DEFAULT_DEAD_PORTRAIT_URL = assetDefaults.portraitDead
 
 /**
  * 种族 / 职业**定义**（· 契约 §27）：建卡下拉的数据源，列表也用它把 ID 显示成名称。
@@ -335,6 +342,8 @@ function resetForm(): void {
   form.gender = ''
   form.raceId = ''
   form.portraitUrl = ''
+  form.portraitLowUrl = ''
+  form.portraitDeadUrl = ''
   form.background = ''
   form.attrs = emptyAttrs()
 }
@@ -351,6 +360,20 @@ const customPortrait = computed({
   get: () => form.portraitUrl,
   set: (value: string) => {
     form.portraitUrl = value
+  }
+})
+
+const customLowPortrait = computed({
+  get: () => form.portraitLowUrl,
+  set: (value: string) => {
+    form.portraitLowUrl = value
+  }
+})
+
+const customDeadPortrait = computed({
+  get: () => form.portraitDeadUrl,
+  set: (value: string) => {
+    form.portraitDeadUrl = value
   }
 })
 
@@ -393,6 +416,9 @@ async function submit(): Promise<void> {
       gender: form.gender.trim(),
       raceId: form.raceId.trim(),
       portraitUrl: form.portraitUrl.trim() || undefined,
+      // （D165 / 契约 §135）两张状态立绘：空 = 不传（后端用该状态的默认图）。
+      portraitLowUrl: form.portraitLowUrl.trim() || undefined,
+      portraitDeadUrl: form.portraitDeadUrl.trim() || undefined,
       background: form.background.trim() || undefined
     }
     if (attrsComplete.value) {
@@ -643,16 +669,38 @@ onMounted(() => {
             </el-text>
           </div>
         </el-form-item>
-        <!-- 批次 63（契约 §6.1 / §6.2）：立绘控件 -->
-        <el-form-item label="立绘">
+        <!-- 批次 63（契约 §6.1 / §6.2）：立绘控件；（D165 / §135）三态立绘 -->
+        <el-form-item label="正常立绘">
           <ImageUploadField
             v-model:custom-value="customPortrait"
             :default-url="DEFAULT_PORTRAIT_URL"
-            label="角色立绘"
+            label="角色立绘（正常状态）"
             aspect="portrait"
             :disabled="saving"
             scope="my-card-portrait"
           />
+        </el-form-item>
+        <el-form-item label="残血立绘">
+          <ImageUploadField
+            v-model:custom-value="customLowPortrait"
+            :default-url="DEFAULT_LOW_PORTRAIT_URL"
+            label="角色立绘（残血状态）"
+            aspect="portrait"
+            :disabled="saving"
+            scope="my-card-portrait-low"
+          />
+          <el-text size="small" type="info">生命值低于上限 20% 时展示；不传用默认残血立绘。</el-text>
+        </el-form-item>
+        <el-form-item label="死亡立绘">
+          <ImageUploadField
+            v-model:custom-value="customDeadPortrait"
+            :default-url="DEFAULT_DEAD_PORTRAIT_URL"
+            label="角色立绘（死亡状态）"
+            aspect="portrait"
+            :disabled="saving"
+            scope="my-card-portrait-dead"
+          />
+          <el-text size="small" type="info">生命值归零时展示；不传用默认死亡立绘。</el-text>
         </el-form-item>
         <el-form-item label="角色介绍">
           <el-input

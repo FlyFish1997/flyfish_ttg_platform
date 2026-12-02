@@ -332,6 +332,14 @@ export interface NpcCharacterView {
   portraitUrl: string
   /** （契约 §4.2）：`true` = 用的是**默认立绘**（用户没填 `portrait_url`）。 */
   portraitIsDefault: boolean
+  /** （D165 / 契约 §135）残血立绘**生效值**：自定义或默认残血图，永不为 `null`。 */
+  portraitLowUrl: string
+  /** `true` = 没上传残血立绘，上面是默认图。 */
+  portraitLowIsDefault: boolean
+  /** （D165 / 契约 §135）死亡立绘**生效值**：自定义或默认死亡图（鬼魂图），永不为 `null`。 */
+  portraitDeadUrl: string
+  /** `true` = 没上传死亡立绘，上面是默认图。 */
+  portraitDeadIsDefault: boolean
   background: string | null
   status: string
   createdAt: string | null
@@ -494,6 +502,10 @@ export interface NpcCharacterCreateRequest {
   raceId?: string
   professionId?: string
   portraitUrl?: string
+  /** （D165 / 契约 §135）残血立绘；不传 = 用默认残血立绘。 */
+  portraitLowUrl?: string
+  /** （D165 / 契约 §135）死亡立绘；不传 = 用默认死亡立绘。 */
+  portraitDeadUrl?: string
   background?: string
   /** 等级；不填 → 后端存 `null`（读出按 0 读，§88.2）。**不得为负**（`400/40000`，业务规则 §42 R4）。 */
   level?: number
@@ -538,6 +550,10 @@ export interface UpdateNpcCharacterRequest {
   raceId?: string
   professionId?: string
   portraitUrl?: string
+  /** （D165 / 契约 §135）残血立绘：空串 = 清空回默认；未传 = 不改。 */
+  portraitLowUrl?: string
+  /** （D165 / 契约 §135）死亡立绘：空串 = 清空回默认；未传 = 不改。 */
+  portraitDeadUrl?: string
   background?: string
   // ---- 数值类 7 项（批次 95 / §88.1；只改非空项）----
   /** 等级：整数、**不得为负**；空按 0 读（§88.2）。 */
@@ -594,6 +610,10 @@ export interface PlayerCharacterCreateRequest {
   raceId: string
   professionId?: string
   portraitUrl?: string
+  /** （D165 / 契约 §135）残血立绘；不传 = 用默认残血立绘。 */
+  portraitLowUrl?: string
+  /** （D165 / 契约 §135）死亡立绘；不传 = 用默认死亡立绘。 */
+  portraitDeadUrl?: string
   background?: string
   /** 等级；不填 → 后端存 `null`（读出按 0 读，§88.2 第 3 条）。**不得为负**。 */
   level?: number

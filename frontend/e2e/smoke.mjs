@@ -33666,6 +33666,71 @@ await check(
   }
 )
 
+// =====================================================================================
+// 判据 143（批次 143 / 用户 2026-12-02 / 契约 §135、业务规则 §79，D165）：
+// 角色卡三态立绘——新建弹窗与详情页都提供「正常 / 残血 / 死亡」三个控件；
+// 不传时后端回该状态的默认图（残血 portrait-low.png、死亡沿用鬼魂图）。
+// =====================================================================================
+await check(
+  '批次143：角色卡三态立绘（正常 / 残血 / 死亡）——新建弹窗与详情页三个上传控件、未上传时回默认图（契约 §135）',
+  async () => {
+    if (!page.url().startsWith(BASE)) {
+      await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    }
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+    const cardName = `B143三态_${suffix}`
+
+    // ---------- ① 新建弹窗：三个立绘控件都在 ----------
+    await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: '新建 NPC' }).click()
+    const dlg = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
+    await dlg.waitFor({ state: 'visible', timeout: 15000 })
+    for (const scope of ['npc-portrait', 'npc-portrait-low', 'npc-portrait-dead']) {
+      must(
+        (await dlg.locator(`[data-scope="${scope}"]`).count()) === 1,
+        `新建弹窗应有立绘控件 ${scope}`
+      )
+    }
+
+    // ---------- ② 建一张什么都不传的卡 → 详情页也有三个控件 ----------
+    await dlg.getByPlaceholder('角色名（必填）').fill(cardName)
+    await fillNpcRequiredPickers(page, dlg, cardName)
+    await dlg.getByRole('button', { name: '创建' }).click()
+    await dlg.waitFor({ state: 'hidden', timeout: 20000 })
+    const row = page.locator('.el-table__row').filter({ hasText: cardName }).first()
+    await row.waitFor({ state: 'visible', timeout: 20000 })
+    await row.locator('button', { hasText: cardName }).first().click()
+    await page.waitForURL(/\/npc-characters\/[^/]+$/, { timeout: 15000 })
+    const characterId = new URL(page.url()).pathname.split('/')[2]
+    for (const scope of [
+      'npc-detail-portrait-upload',
+      'npc-detail-portrait-low-upload',
+      'npc-detail-portrait-dead-upload'
+    ]) {
+      await page.locator(`[data-scope="${scope}"]`).first().waitFor({ state: 'visible', timeout: 15000 })
+    }
+
+    // ---------- ③ API：未上传 → 三张都是该状态的默认图 ----------
+    const detail = await b31Ok(page, `/api/npc-characters/${characterId}`, 'GET', undefined, '读角色卡')
+    must(
+      detail.portraitLowUrl === '/api/assets/defaults/portrait-low.png',
+      `残血立绘缺省应为默认残血图：实际 ${JSON.stringify(detail.portraitLowUrl)}`
+    )
+    must(detail.portraitLowIsDefault === true, '残血立绘缺省应标默认')
+    must(
+      detail.portraitDeadUrl === '/api/assets/defaults/portrait-ghost.png',
+      `死亡立绘缺省应沿用鬼魂图：实际 ${JSON.stringify(detail.portraitDeadUrl)}`
+    )
+    must(detail.portraitDeadIsDefault === true, '死亡立绘缺省应标默认')
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '三态立绘链路不该有未捕获异常：' + errs.join(' | '))
+    await page.screenshot({ path: path.join(OUT, '143-portrait-states.png') })
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

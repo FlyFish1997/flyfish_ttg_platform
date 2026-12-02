@@ -182,6 +182,10 @@ interface NpcCreateForm {
   raceId: string
   professionId: string
   portraitUrl: string
+  /** （D165 / 契约 §135）残血立绘（生命值低于上限 20%）；空 = 默认残血图。 */
+  portraitLowUrl: string
+  /** （D165 / 契约 §135）死亡立绘（生命值归零）；空 = 默认死亡图（鬼魂图）。 */
+  portraitDeadUrl: string
   background: string
   /** 不填 = `null` / `undefined`（清空 `el-input-number` 给的是 `null`，初始值是 `undefined`）。 */
   level: number | null | undefined
@@ -204,6 +208,8 @@ const form = reactive<NpcCreateForm>({
   raceId: '',
   professionId: '',
   portraitUrl: '',
+  portraitLowUrl: '',
+  portraitDeadUrl: '',
   background: '',
   level: undefined,
   professionLevel: 0,
@@ -255,6 +261,9 @@ const createFormRef = ref<FormInstance | null>(null)
  * 映射前端**不复刻**（§1.3「唯一实现」）。
  */
 const DEFAULT_PORTRAIT_URL = assetDefaults.portraitGeneric
+/** （D165 / 契约 §135）两张状态立绘的默认图（表单预览用；生效值由服务端解析）。 */
+const DEFAULT_LOW_PORTRAIT_URL = assetDefaults.portraitLow
+const DEFAULT_DEAD_PORTRAIT_URL = assetDefaults.portraitDead
 const raceById = computed(() => {
   const m = new Map<string, RaceAttrView>()
   for (const r of raceAttrs.value) {
@@ -470,6 +479,8 @@ function openCreate(): void {
   form.raceId = ''
   form.professionId = ''
   form.portraitUrl = ''
+  form.portraitLowUrl = ''
+  form.portraitDeadUrl = ''
   form.background = ''
   form.level = undefined
   form.professionLevel = 0
@@ -552,6 +563,9 @@ function buildPayload(): NpcCharacterCreateRequest {
     raceId: isFixedBuildingForm.value ? undefined : form.raceId.trim(),
     professionId: form.professionId.trim() || undefined,
     portraitUrl: form.portraitUrl.trim() || undefined,
+    // （D165 / 契约 §135）两张状态立绘：空 = 不传（后端用该状态的默认图）。
+    portraitLowUrl: form.portraitLowUrl.trim() || undefined,
+    portraitDeadUrl: form.portraitDeadUrl.trim() || undefined,
     background: form.background.trim() || undefined
   }
   // 只有真拿到数字才传：`null` / `undefined` 都当"没填"（§25.2 第 6 条：一个字都不传）
@@ -936,15 +950,41 @@ onMounted(() => {
           表单里没有那个映射表的第二份拷贝——建卡前还不知道最终会选中哪张）。
           不填 = 用默认立绘，所以 `customValue` 保持空串即可，不需要额外的开关。
         -->
-        <el-form-item label="立绘">
+        <el-form-item label="正常立绘">
           <ImageUploadField
             v-model:custom-value="form.portraitUrl"
             :default-url="DEFAULT_PORTRAIT_URL"
-            label="角色立绘"
+            label="角色立绘（正常状态）"
             aspect="portrait"
             :disabled="saving"
             scope="npc-portrait"
           />
+        </el-form-item>
+        <!--
+          （D165 / 契约 §135）三态立绘：残血 / 死亡两张可选；不传 = 用该状态的默认图。
+          战役内按**生效生命值**切换（唯一判定在 CharacterPortraits）。
+        -->
+        <el-form-item label="残血立绘">
+          <ImageUploadField
+            v-model:custom-value="form.portraitLowUrl"
+            :default-url="DEFAULT_LOW_PORTRAIT_URL"
+            label="角色立绘（残血状态）"
+            aspect="portrait"
+            :disabled="saving"
+            scope="npc-portrait-low"
+          />
+          <el-text size="small" type="info">生命值低于上限 20% 时展示；不传用默认残血立绘。</el-text>
+        </el-form-item>
+        <el-form-item label="死亡立绘">
+          <ImageUploadField
+            v-model:custom-value="form.portraitDeadUrl"
+            :default-url="DEFAULT_DEAD_PORTRAIT_URL"
+            label="角色立绘（死亡状态）"
+            aspect="portrait"
+            :disabled="saving"
+            scope="npc-portrait-dead"
+          />
+          <el-text size="small" type="info">生命值归零时展示；不传用默认死亡立绘。</el-text>
         </el-form-item>
         <el-form-item label="角色介绍">
           <el-input

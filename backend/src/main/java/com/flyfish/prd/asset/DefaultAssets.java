@@ -68,6 +68,9 @@ public final class DefaultAssets {
     public static final String WORLDVIEW_COVER_FILE = "worldview-cover.png";
     public static final String PORTRAIT_GENERIC_FILE = "portrait-generic.png";
 
+    /** 默认残血立绘（D165 / 契约 §135）：生命值低于上限 20% 时用。 */
+    public static final String PORTRAIT_LOW_FILE = "portrait-low.png";
+
     /**
      * 默认**鬼魂**立绘（契约 §75.1 / 业务规则 §32 R1）：战役内**生效生命值 ≤ 0** 时桌面展示的那一张。
      *
@@ -175,6 +178,8 @@ public final class DefaultAssets {
             // 鬼魂立绘（契约 §75.1）：白名单从 18 张变 19 张。漏加这一步的表现与其它默认图一样——
             // 桌面上那张鬼魂图是碎图（读端点对它回 404），而 `/board` 响应里的 URL 完全正确。
             PORTRAIT_GHOST_FILE,
+            // 残血立绘（D165 / 契约 §135）：漏加＝桌面上那张图是碎图，同 ghost 的失败形态。
+            PORTRAIT_LOW_FILE,
             // 技能默认图标。加进白名单这一步**不能忘**——忘了的表现是「技能列表全是碎图」，
             // 因为读端点会对它回 404，而技能行本身、库里的数据、接口响应全都是对的。
             SKILL_ICON_FILE,
@@ -258,6 +263,26 @@ public final class DefaultAssets {
      */
     public static String ghostPortraitUrl() {
         return DEFAULTS_PREFIX + PORTRAIT_GHOST_FILE;
+    }
+
+    /**
+     * 默认**残血**立绘（D165 / 契约 §135）：生命值低于上限 20% 时展示的那一张。
+     *
+     * <p>与鬼魂立绘同一类规则：只有一张通用图，不按种族 / 性别挑；
+     * 「什么时候用它」在 {@code CharacterPortraits} 一处判定，本方法只做文件名换算。
+     */
+    public static String lowPortraitUrl() {
+        return DEFAULTS_PREFIX + PORTRAIT_LOW_FILE;
+    }
+
+    /**
+     * 默认**死亡**立绘（D165 / 契约 §135）：生命值归零时展示。
+     *
+     * <p>沿用既有的鬼魂图（契约 §75.1）：0 血 = 鬼魂态，语义一致；
+     * 这样「死亡」不新增第二张默认图，也避免两张图表达同一件事。
+     */
+    public static String deadPortraitUrl() {
+        return ghostPortraitUrl();
     }
 
     /** 默认技能图标的生效 URL（默认素材通用规则 §25 R2 / R3）。 */

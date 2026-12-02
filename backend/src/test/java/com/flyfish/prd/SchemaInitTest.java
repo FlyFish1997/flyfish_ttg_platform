@@ -1345,6 +1345,8 @@ class SchemaInitTest {
         assertThat(number(characterColumn("PROFESSION_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
         assertThat(number(characterColumn("BACKGROUND"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(2000);
         assertThat(number(characterColumn("PORTRAIT_URL"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(500);
+        assertThat(number(characterColumn("PORTRAIT_LOW_URL"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(500);
+        assertThat(number(characterColumn("PORTRAIT_DEAD_URL"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(500);
         assertThat(number(characterColumn("STATUS"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(64);
         assertThat(number(characterColumn("RESERVE_1"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
         assertThat(number(characterColumn("RESERVE_2"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
@@ -1397,6 +1399,8 @@ class SchemaInitTest {
                 "未分配属性点（角色等级每升 1 级 +5；加点时扣减。空按 0 读）",
                 "角色介绍",
                 "立绘图片地址",
+                "残血立绘图片地址（生命值低于上限 20% 时使用；空 = 用默认残血立绘）",
+                "死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）",
                 "AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，见待办 D28）",
                 "状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）",
                 "创建时间",
@@ -1855,6 +1859,8 @@ class SchemaInitTest {
                         "镜像 / 战役内升级获得的未分配属性点（空按 0 读）",
                         "镜像时的角色介绍",
                         "镜像时的立绘图片地址",
+                        "镜像时的残血立绘图片地址（生命值低于上限 20% 时使用；空 = 用默认残血立绘）",
+                        "镜像时的死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）",
                         "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这份镜像，行保留不物理删除）",
                         "镜像时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -3291,7 +3297,8 @@ class SchemaInitTest {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
                 // （D162，契约 §132）：T_BUFF.affect_building 1 列 → 1055 + 1 = 1056（表仍 81）。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1056);
+                // （D165，契约 §135）：T_CHARACTER 与 T_CAMPAIGN_CHARACTER_SNAPSHOT 各 2 列 → 1056 + 4 = 1060。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1060);
     }
 
     /**

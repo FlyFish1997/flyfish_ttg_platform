@@ -155,6 +155,10 @@ export const assetDefaults = {
    * 真正的默认立绘（`portraitUrl` + `portraitIsDefault = true`）。
    */
   portraitGeneric: '/api/assets/defaults/portrait-generic.png',
+  /** （D165 / 契约 §135）默认残血立绘：生命值低于上限 20% 且未上传时展示。 */
+  portraitLow: '/api/assets/defaults/portrait-low.png',
+  /** （D165 / 契约 §135）默认死亡立绘：沿用鬼魂图（0 血 = 鬼魂态）。 */
+  portraitDead: '/api/assets/defaults/portrait-ghost.png',
   /**
    * 默认技能图标（512×512 透明底；接口契约 §66.4）。
    *

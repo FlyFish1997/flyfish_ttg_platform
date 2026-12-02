@@ -79,7 +79,9 @@ public class PlayerCharacterController {
         return ApiResponse.ok(characterService.viewOf(characterService.createPlayer(
                 CurrentUser.id(),
                 request.characterName(), request.gender(), request.raceId(),
-                null, request.portraitUrl(), request.background(),
+                null,
+                request.portraitUrl(), request.portraitLowUrl(), request.portraitDeadUrl(),
+                request.background(),
                 request.numbers().withLevel(PLAYER_CARD_LEVEL))));
     }
 
@@ -107,10 +109,13 @@ public class PlayerCharacterController {
     public ApiResponse<CharacterDtos.NpcCharacterView> update(
             @PathVariable String characterId,
             @Valid @RequestBody CharacterDtos.UpdatePlayerCharacterRequest request) {
+        // （D165 / 契约 §135）：玩家卡的立绘三态与 NPC 同一条写入规则。
         return ApiResponse.ok(characterService.viewOf(characterService.updateOfKind(
                 CharacterKinds.PLAYER, characterId, CurrentUser.id(),
                 request.characterName(), request.gender(), request.raceId(),
-                request.professionId(), request.portraitUrl(), request.background())));
+                request.professionId(),
+                request.portraitUrl(), request.portraitLowUrl(), request.portraitDeadUrl(),
+                request.background(), null)));
     }
 
     @PostMapping("/{characterId}/enable")

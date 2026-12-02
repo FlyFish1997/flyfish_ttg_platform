@@ -900,6 +900,8 @@ create table if not exists public.t_campaign_character_snapshot (
     attr_point int,
     background varchar(2000),
     portrait_url varchar(500),
+    portrait_low_url varchar(500),
+    portrait_dead_url varchar(500),
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -938,6 +940,8 @@ comment on column public.t_campaign_character_snapshot.charm is '镜像时的魅
 comment on column public.t_campaign_character_snapshot.attr_point is '镜像 / 战役内升级获得的未分配属性点（空按 0 读）';
 comment on column public.t_campaign_character_snapshot.background is '镜像时的角色介绍';
 comment on column public.t_campaign_character_snapshot.portrait_url is '镜像时的立绘图片地址';
+comment on column public.t_campaign_character_snapshot.portrait_low_url is '镜像时的残血立绘图片地址（生命值低于上限 20% 时使用；空 = 用默认残血立绘）';
+comment on column public.t_campaign_character_snapshot.portrait_dead_url is '镜像时的死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）';
 comment on column public.t_campaign_character_snapshot.status is '镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这份镜像，行保留不物理删除）';
 comment on column public.t_campaign_character_snapshot.created_at is '镜像时间';
 comment on column public.t_campaign_character_snapshot.updated_at is '最后修改时间';
@@ -1593,6 +1597,8 @@ create table if not exists public.t_character (
     attr_point int,
     background varchar(2000),
     portrait_url varchar(500),
+    portrait_low_url varchar(500),
+    portrait_dead_url varchar(500),
     persona_id varchar(128),
     status varchar(64),
     created_at timestamp,
@@ -1631,6 +1637,8 @@ comment on column public.t_character.charm is '魅力属性';
 comment on column public.t_character.attr_point is '未分配属性点（角色等级每升 1 级 +5；加点时扣减。空按 0 读）';
 comment on column public.t_character.background is '角色介绍';
 comment on column public.t_character.portrait_url is '立绘图片地址';
+comment on column public.t_character.portrait_low_url is '残血立绘图片地址（生命值低于上限 20% 时使用；空 = 用默认残血立绘）';
+comment on column public.t_character.portrait_dead_url is '死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）';
 comment on column public.t_character.persona_id is 'AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，见待办 D28）';
 comment on column public.t_character.status is '状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）';
 comment on column public.t_character.created_at is '创建时间';

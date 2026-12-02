@@ -63,7 +63,9 @@ public class NpcCharacterController {
                 // （D164 / 契约 §134）：种类可选，缺省 NPC；固定物建筑也在这条建卡口上
                 request.characterKind(),
                 request.characterName(), request.gender(), request.raceId(),
-                request.professionId(), request.portraitUrl(), request.background(),
+                request.professionId(),
+                request.portraitUrl(), request.portraitLowUrl(), request.portraitDeadUrl(),
+                request.background(),
                 request.numbers());
         return ApiResponse.ok(characterService.viewOf(character));
     }
@@ -119,7 +121,9 @@ public class NpcCharacterController {
         return ApiResponse.ok(characterService.viewOf(characterService.update(
                 characterId, CurrentUser.id(),
                 request.characterName(), request.gender(), request.raceId(),
-                request.professionId(), request.portraitUrl(), request.background(),
+                request.professionId(),
+                request.portraitUrl(), request.portraitLowUrl(), request.portraitDeadUrl(),
+                request.background(),
                 request.numericPatch())));
     }
 

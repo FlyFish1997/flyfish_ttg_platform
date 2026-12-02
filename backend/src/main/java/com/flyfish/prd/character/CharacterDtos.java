@@ -94,6 +94,12 @@ public final class CharacterDtos {
 
             Integer charm,
 
+            /** 残血立绘（D165 / 契约 §135）：生命值低于上限 20% 时用；空 = 默认残血立绘。 */
+            @jakarta.validation.constraints.Size(max = 500) String portraitLowUrl,
+
+            /** 死亡立绘（D165 / 契约 §135）：生命值归零时用；空 = 默认死亡立绘。 */
+            @jakarta.validation.constraints.Size(max = 500) String portraitDeadUrl,
+
             /**
              * 角色种类（D164 / 契约 §134）：可选，缺省 `NPC`。
              *
@@ -256,7 +262,13 @@ public final class CharacterDtos {
 
             Integer agility,
 
-            Integer charm) {
+            Integer charm,
+
+            /** 残血立绘（D165 / 契约 §135）：空串 = 清空回默认；未传 = 不改。 */
+            @jakarta.validation.constraints.Size(max = 500) String portraitLowUrl,
+
+            /** 死亡立绘（D165 / 契约 §135）：空串 = 清空回默认；未传 = 不改。 */
+            @jakarta.validation.constraints.Size(max = 500) String portraitDeadUrl) {
 
         /** 把请求里的数值 7 项打包给服务层（服务层只认值对象，不认 DTO）。 */
         public CharacterNumericPatch numericPatch() {
@@ -317,7 +329,13 @@ public final class CharacterDtos {
 
             Integer agility,
 
-            Integer charm) {
+            Integer charm,
+
+            /** 残血立绘（D165 / 契约 §135）：空 = 用默认残血立绘。 */
+            @jakarta.validation.constraints.Size(max = 500) String portraitLowUrl,
+
+            /** 死亡立绘（D165 / 契约 §135）：空 = 用默认死亡立绘。 */
+            @jakarta.validation.constraints.Size(max = 500) String portraitDeadUrl) {
 
         /**
          * 把请求里的数值 6 项打包给服务层（服务层只认这个值对象，不认 DTO）。
@@ -343,6 +361,12 @@ public final class CharacterDtos {
             @jakarta.validation.constraints.Size(max = 32) String professionId,
 
             @jakarta.validation.constraints.Size(max = 500) String portraitUrl,
+
+            /** 残血立绘（D165 / 契约 §135）：空串 = 清空回默认；未传 = 不改。 */
+            @jakarta.validation.constraints.Size(max = 500) String portraitLowUrl,
+
+            /** 死亡立绘（D165 / 契约 §135）：空串 = 清空回默认；未传 = 不改。 */
+            @jakarta.validation.constraints.Size(max = 500) String portraitDeadUrl,
 
             @jakarta.validation.constraints.Size(max = 2000) String background) {
     }
@@ -404,6 +428,17 @@ public final class CharacterDtos {
             String portraitUrl,
             /** `true` = 这张卡**没有**自定义立绘，`portraitUrl` 是默认图（契约 §4.2）。 */
             boolean portraitIsDefault,
+            /**
+             * 残血立绘**生效值**（D165 / 契约 §135）：有自定义用自定义，否则用默认残血立绘。
+             * **永不为 null**（与 {@link #portraitUrl} 同一读侧解析纪律）。
+             */
+            String portraitLowUrl,
+            /** `true` = 这张卡没有自定义残血立绘，上面是默认图。 */
+            boolean portraitLowIsDefault,
+            /** 死亡立绘**生效值**（D165 / 契约 §135）；规则同残血。 */
+            String portraitDeadUrl,
+            /** `true` = 这张卡没有自定义死亡立绘，上面是默认图。 */
+            boolean portraitDeadIsDefault,
             String background,
             String status,
             LocalDateTime createdAt,
@@ -515,6 +550,9 @@ public final class CharacterDtos {
             int levelValue = entity.getLevel() == null ? 0 : Math.max(0, entity.getLevel());
             // 立绘：列里存的是用户填的值，生效值在这里换算（契约 §4.3「只在读侧解析」）
             String customPortraitUrl = entity.getPortraitUrl();
+            // （D165 / 契约 §135）：残血 / 死亡两张同一条纪律——空 = 用该状态的默认图。
+            String customLowUrl = entity.getPortraitLowUrl();
+            String customDeadUrl = entity.getPortraitDeadUrl();
             // （批次 86，契约 §83.3）：NULL 列按上限读——「还没发过点 / 历史卡」一律当满值，不是 0。
             Integer actionPoint = entity.getActionPoint() != null
                     ? entity.getActionPoint() : actionPointCap;
@@ -524,6 +562,12 @@ public final class CharacterDtos {
                     entity.getProfessionId(),
                     DefaultAssets.portraitUrl(raceName, entity.getGender(), customPortraitUrl),
                     DefaultAssets.isDefaultPortrait(customPortraitUrl),
+                    DefaultAssets.isDefaultPortrait(customLowUrl)
+                            ? DefaultAssets.lowPortraitUrl() : customLowUrl,
+                    DefaultAssets.isDefaultPortrait(customLowUrl),
+                    DefaultAssets.isDefaultPortrait(customDeadUrl)
+                            ? DefaultAssets.deadPortraitUrl() : customDeadUrl,
+                    DefaultAssets.isDefaultPortrait(customDeadUrl),
                     entity.getBackground(),
                     entity.getStatus(), entity.getCreatedAt(), entity.getUpdatedAt(),
                     // 数值 17 项（§88.2 第 1 条）：读出 NULL 一律按 0

@@ -476,7 +476,7 @@ public class CampaignBoardService {
                         + " c.level, c.profession_id, p.profession_name, c.profession_level,"
                         + " c.exp, c.profession_exp, c.health_point, c.max_health_point,"
                         + " c.spirit_point, c.max_spirit_point, c.profession_point, c.mind_point,"
-                        + " c.portrait_url, c.gender, r.race_name,"
+                        + " c.portrait_url, c.portrait_low_url, c.portrait_dead_url, c.gender, r.race_name,"
                         // （批次 118）：角色介绍随同一次查询带出（NPC 读镜像、玩家卡读实际卡，见装配处）。
                         + " c.background,"
                         + " u.nickname as owner_nickname,"
@@ -510,7 +510,9 @@ public class CampaignBoardService {
                         rs.getObject("max_spirit_point", Integer.class),
                         rs.getObject("profession_point", Integer.class),
                         rs.getObject("mind_point", Integer.class),
-                        rs.getString("portrait_url"), rs.getString("gender"), rs.getString("race_name"),
+                        rs.getString("portrait_url"), rs.getString("portrait_low_url"),
+                        rs.getString("portrait_dead_url"),
+                        rs.getString("gender"), rs.getString("race_name"),
                         rs.getString("background"), rs.getString("on_map_id")),
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         if (rows.isEmpty()) {
@@ -537,16 +539,22 @@ public class CampaignBoardService {
             // （D95）镜像行的 portrait_url / race_id / gender 以镜像时刻为准。
             // 鬼魂态例外（契约 §75.3）：换成那张通用鬼魂图，且 `portraitIsDefault = false`
             // （展示的不是「默认立绘」，是状态派生的一张图）。
-            String portraitUrl = ghost
-                    ? DefaultAssets.ghostPortraitUrl()
-                    : (mirrored
-                            ? com.flyfish.prd.asset.DefaultAssets.portraitUrl(
-                                    raceNameOfMirror(stats.mirror().getRaceId()), stats.mirror().getGender(),
-                                    stats.mirror().getPortraitUrl())
-                            : DefaultAssets.portraitUrl(row.raceName(), row.gender(), row.portraitUrl()));
-            boolean portraitIsDefault = !ghost && (mirrored
-                    ? DefaultAssets.isDefaultPortrait(stats.mirror().getPortraitUrl())
-                    : DefaultAssets.isDefaultPortrait(row.portraitUrl()));
+            // （D165 / 契约 §135）：三态立绘——状态按**生效卡面**的生命值 / 上限判，
+            // 图片有自定义用自定义、否则用该状态的默认图（唯一判定在 CharacterPortraits）。
+            Integer effectiveMaxHealth = mirrored ? stats.maxHealthPoint() : row.maxHealthPoint();
+            com.flyfish.prd.character.CharacterPortraits.State portraitState =
+                    com.flyfish.prd.character.CharacterPortraits.stateOf(effectiveHealth, effectiveMaxHealth);
+            String portraitUrl = com.flyfish.prd.character.CharacterPortraits.resolve(
+                    portraitState,
+                    mirrored ? stats.mirror().getPortraitUrl() : row.portraitUrl(),
+                    mirrored ? stats.mirror().getPortraitLowUrl() : row.portraitLowUrl(),
+                    mirrored ? stats.mirror().getPortraitDeadUrl() : row.portraitDeadUrl(),
+                    mirrored ? raceNameOfMirror(stats.mirror().getRaceId()) : row.raceName(),
+                    mirrored ? stats.mirror().getGender() : row.gender());
+            boolean portraitIsDefault = portraitState == com.flyfish.prd.character.CharacterPortraits.State.NORMAL
+                    && (mirrored
+                            ? DefaultAssets.isDefaultPortrait(stats.mirror().getPortraitUrl())
+                            : DefaultAssets.isDefaultPortrait(row.portraitUrl()));
             // （批次 84，契约 §81.4）成长字段统一用「战役生效值」：NPC 从副本行取、玩家卡从实际卡取，
             // 与上面的数值段同一份 stats，不另写第三条读法。
             // （批次 95 / 契约 §88.2 第 2 条）：数值段与成长字段**空值一律按 0**。
@@ -755,7 +763,8 @@ public class CampaignBoardService {
                                 // ---- （契约 §5）：立绘解析要用的三列 ----
                                 // portrait_url 是**用户填的值**（不是生效值），gender / race_name 供
                                 // DefaultAssets 挑默认图；三者一起算出视图里的 portraitUrl。
-                                String portraitUrl, String gender, String raceName,
+                                String portraitUrl, String portraitLowUrl, String portraitDeadUrl,
+                                String gender, String raceName,
                                 // ---- （批次 118）：角色介绍（玩家卡侧取 T_CHARACTER.background）----
                                 String background,
                                 // （批次 132）：角色当前所在地图（最近一条 ON_MAP 行）

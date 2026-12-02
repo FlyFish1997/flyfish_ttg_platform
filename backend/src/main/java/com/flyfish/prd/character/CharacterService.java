@@ -257,7 +257,7 @@ public class CharacterService {
                                   String background,
                                   CharacterDtos.CharacterNumbers numbers) {
         return create(ownerId, CharacterKinds.NPC,
-                characterName, gender, raceId, professionId, portraitUrl, background, numbers);
+                characterName, gender, raceId, professionId, portraitUrl, null, null, background, numbers);
     }
 
     /**
@@ -278,9 +278,32 @@ public class CharacterService {
                                   String portraitUrl,
                                   String background,
                                   CharacterDtos.CharacterNumbers numbers) {
+        return create(ownerId, kind, characterName, gender, raceId, professionId,
+                portraitUrl, null, null, background, numbers);
+    }
+
+    /**
+     * 建 NPC 线的卡（D164 / 契约 §134；D165 / 契约 §135 加三态立绘）。
+     *
+     * <p>`portraitLowUrl` / `portraitDeadUrl` 是**用户填的值**（空 = 用该状态的默认图），
+     * 生效值在读侧解析（{@link CharacterPortraits} / {@link CharacterDtos.NpcCharacterView#of}）。
+     */
+    @Transactional
+    public CharacterEntity create(String ownerId,
+                                  String kind,
+                                  String characterName,
+                                  String gender,
+                                  String raceId,
+                                  String professionId,
+                                  String portraitUrl,
+                                  String portraitLowUrl,
+                                  String portraitDeadUrl,
+                                  String background,
+                                  CharacterDtos.CharacterNumbers numbers) {
         String resolvedKind = requireBuildableKind(kind);
         CharacterEntity card = createOfKind(resolvedKind, ownerId,
-                characterName, gender, raceId, professionId, portraitUrl, background, numbers);
+                characterName, gender, raceId, professionId,
+                portraitUrl, portraitLowUrl, portraitDeadUrl, background, numbers);
         if (CharacterKinds.FIXED_BUILDING.equals(resolvedKind)) {
             // 固定物建筑建完整即用：卡池只列「已启用」，草稿态选不进战役。
             card.setStatus(CharacterStatuses.CHARACTER_ACTIVE);
@@ -309,31 +332,6 @@ public class CharacterService {
      * 建玩家卡（§14.2；契约 §28D35 起支持可选数值，§28.2）：类别强制 {@code PLAYER}，
      * **数值规则与 NPC 卡完全一致**——同一个 {@link #applyNumbers}，不给数值照样不写（§25.2 第 6 条）。
      */
-    /**
-     * 建固定物建筑卡（D162，契约 §132）：类别强制 {@code FIXED_BUILDING}。
-     *
-     * 与 NPC 建卡共用 {@link #createOfKind}——身份字段、引用校验、初始「草稿」状态都同一条规则；
-     * 差别只有类别字面量。战役内的「放入 / 移除」入口在
-     * {@link com.flyfish.prd.campaign.FixedBuildingService}，那里会把卡直接置「启用」再拉进战役。
-     */
-    @Transactional
-    public CharacterEntity createFixedBuilding(String ownerId,
-                                               String characterName,
-                                               String gender,
-                                               String raceId,
-                                               String professionId,
-                                               String portraitUrl,
-                                               String background,
-                                               CharacterDtos.CharacterNumbers numbers) {
-        CharacterEntity card = createOfKind(CharacterKinds.FIXED_BUILDING, ownerId,
-                characterName, gender, raceId, professionId, portraitUrl, background, numbers);
-        // 固定物建筑由店家在战役里创建、建完立刻要用：直接落「启用」，不走「草稿 → 手动启用」两步。
-        // （不用 setStatus：那个入口写死 NPC 类别，走它会把这张卡判成「角色卡不存在」40406。）
-        card.setStatus(CharacterStatuses.CHARACTER_ACTIVE);
-        card.setUpdatedAt(LocalDateTime.now());
-        return repository.save(card);
-    }
-
     @Transactional
     public CharacterEntity createPlayer(String ownerId,
                                         String characterName,
@@ -343,8 +341,25 @@ public class CharacterService {
                                         String portraitUrl,
                                         String background,
                                         CharacterDtos.CharacterNumbers numbers) {
+        return createPlayer(ownerId, characterName, gender, raceId, professionId,
+                portraitUrl, null, null, background, numbers);
+    }
+
+    /** 建玩家卡（D165 / 契约 §135 加三态立绘；其余规则与 {@link #create} 完全一致）。 */
+    @Transactional
+    public CharacterEntity createPlayer(String ownerId,
+                                        String characterName,
+                                        String gender,
+                                        String raceId,
+                                        String professionId,
+                                        String portraitUrl,
+                                        String portraitLowUrl,
+                                        String portraitDeadUrl,
+                                        String background,
+                                        CharacterDtos.CharacterNumbers numbers) {
         return createOfKind(CharacterKinds.PLAYER, ownerId,
-                characterName, gender, raceId, professionId, portraitUrl, background, numbers);
+                characterName, gender, raceId, professionId,
+                portraitUrl, portraitLowUrl, portraitDeadUrl, background, numbers);
     }
 
     /**
@@ -361,6 +376,8 @@ public class CharacterService {
                                          String raceId,
                                          String professionId,
                                          String portraitUrl,
+                                         String portraitLowUrl,
+                                         String portraitDeadUrl,
                                          String background,
                                          CharacterDtos.CharacterNumbers numbers) {
         // 校验第 8 条：卡主必须真实存在（由服务端按当前登录者填，请求体里没有这一项）
@@ -394,6 +411,9 @@ public class CharacterService {
         character.setRaceId(raceId);
         character.setProfessionId(professionId);
         character.setPortraitUrl(portraitUrl);
+        // （D165 / 契约 §135）：三态立绘只存用户填的值；空 = 读侧用该状态的默认图。
+        character.setPortraitLowUrl(portraitLowUrl);
+        character.setPortraitDeadUrl(portraitDeadUrl);
         character.setBackground(background);
         // 数值对两类卡同一条规则（§25.2 / §28.2）：全空时 applyNumbers 是空操作，旧请求行为不变。
         // 批次 97 / §90.1 第 3 条：把本次请求的 professionId 一并传进去——「无职业不能给职业等级」
@@ -777,9 +797,27 @@ public class CharacterService {
                                  String background,
                                  CharacterDtos.CharacterNumericPatch numeric) {
         // （D164 / 契约 §134）：NPC 线的两类卡（NPC / 固定物建筑）都走这一个改卡入口。
+        return update(characterId, userId, characterName, gender, raceId, professionId,
+                portraitUrl, null, null, background, numeric);
+    }
+
+    /** 改卡（D165 / 契约 §135）：三态立绘一起收；`null` = 不改，空串 = 清空回默认。 */
+    @Transactional
+    public CharacterEntity update(String characterId,
+                                  String userId,
+                                  String characterName,
+                                  String gender,
+                                  String raceId,
+                                  String professionId,
+                                  String portraitUrl,
+                                  String portraitLowUrl,
+                                  String portraitDeadUrl,
+                                  String background,
+                                  CharacterDtos.CharacterNumericPatch numeric) {
         CharacterEntity character = requireOwnedBy(characterId, userId);
         return updateOfKind(character.getCharacterKind(), characterId, userId,
-                characterName, gender, raceId, professionId, portraitUrl, background, numeric);
+                characterName, gender, raceId, professionId,
+                portraitUrl, portraitLowUrl, portraitDeadUrl, background, numeric);
     }
 
     /** 改身份类字段的**唯一实现**：**只改非空项**（契约 §5.1），两类卡共用；数值走带 patch 的重载。 */
@@ -794,7 +832,7 @@ public class CharacterService {
                                         String portraitUrl,
                                         String background) {
         return updateOfKind(kind, characterId, userId, characterName, gender, raceId,
-                professionId, portraitUrl, background, null);
+                professionId, portraitUrl, null, null, background, null);
     }
 
     /**
@@ -814,6 +852,8 @@ public class CharacterService {
                                         String raceId,
                                         String professionId,
                                         String portraitUrl,
+                                        String portraitLowUrl,
+                                        String portraitDeadUrl,
                                         String background,
                                         CharacterDtos.CharacterNumericPatch numeric) {
         CharacterEntity character = requireOwnedBy(characterId, userId, kind);
@@ -854,6 +894,14 @@ public class CharacterService {
                 && !normalizePortrait(portraitUrl).equals(normalizePortrait(character.getPortraitUrl()))) {
             campaignLockService.assertAdjustable(characterId, null);
         }
+        if (CharacterKinds.PLAYER.equals(kind) && portraitLowUrl != null
+                && !normalizePortrait(portraitLowUrl).equals(normalizePortrait(character.getPortraitLowUrl()))) {
+            campaignLockService.assertAdjustable(characterId, null);
+        }
+        if (CharacterKinds.PLAYER.equals(kind) && portraitDeadUrl != null
+                && !normalizePortrait(portraitDeadUrl).equals(normalizePortrait(character.getPortraitDeadUrl()))) {
+            campaignLockService.assertAdjustable(characterId, null);
+        }
         if (CharacterKinds.PLAYER.equals(kind) && background != null
                 && !background.equals(normalizeBackground(character.getBackground()))) {
             campaignLockService.assertAdjustable(characterId, null);
@@ -885,6 +933,13 @@ public class CharacterService {
         }
         if (portraitUrl != null) {
             character.setPortraitUrl(portraitUrl);
+        }
+        // （D165 / 契约 §135）：残血 / 死亡立绘同一条「只改非空项」；空串 = 清空回默认图。
+        if (portraitLowUrl != null) {
+            character.setPortraitLowUrl(portraitLowUrl);
+        }
+        if (portraitDeadUrl != null) {
+            character.setPortraitDeadUrl(portraitDeadUrl);
         }
         if (background != null) {
             character.setBackground(background);

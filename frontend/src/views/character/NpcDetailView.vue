@@ -325,6 +325,9 @@ const form = reactive({
    * 所以回填用 {@link customPortraitOf}。
    */
   portraitUrl: '',
+  /** （D165 / 契约 §135）残血 / 死亡立绘的自定义值（空串 = 用该状态的默认图）。 */
+  portraitLowUrl: '',
+  portraitDeadUrl: '',
   background: ''
 })
 
@@ -347,14 +350,39 @@ function customPortraitOf(c: NpcCharacterView): string {
   return c.portraitIsDefault ? '' : (c.portraitUrl ?? '')
 }
 
+/** （D165 / 契约 §135）残血 / 死亡立绘的「自定义值」读法，与正常立绘同一口径。 */
+function customLowPortraitOf(c: NpcCharacterView): string {
+  return c.portraitLowIsDefault ? '' : (c.portraitLowUrl ?? '')
+}
+
+function customDeadPortraitOf(c: NpcCharacterView): string {
+  return c.portraitDeadIsDefault ? '' : (c.portraitDeadUrl ?? '')
+}
+
 /** 立绘控件的默认图：这张卡**当前生效**的那张（后端已按种族 × 性别选好）。 */
 const defaultPortraitUrl = computed(() => detail.value?.portraitUrl ?? assetDefaults.portraitGeneric)
+const defaultLowPortraitUrl = computed(() => detail.value?.portraitLowUrl ?? assetDefaults.portraitLow)
+const defaultDeadPortraitUrl = computed(() => detail.value?.portraitDeadUrl ?? assetDefaults.portraitDead)
 
 /** 立绘控件的当前值（`v-model:custom-value` 双向绑定到表单字段）。 */
 const customPortrait = computed({
   get: () => form.portraitUrl,
   set: (value: string) => {
     form.portraitUrl = value
+  }
+})
+
+const customLowPortrait = computed({
+  get: () => form.portraitLowUrl,
+  set: (value: string) => {
+    form.portraitLowUrl = value
+  }
+})
+
+const customDeadPortrait = computed({
+  get: () => form.portraitDeadUrl,
+  set: (value: string) => {
+    form.portraitDeadUrl = value
   }
 })
 
@@ -431,6 +459,8 @@ interface NpcPatch {
   gender?: string
   raceId?: string
   portraitUrl?: string
+  portraitLowUrl?: string
+  portraitDeadUrl?: string
   background?: string
 }
 
@@ -450,6 +480,8 @@ function fill(c: NpcCharacterView): void {
   form.professionId = c.professionId ?? ''
   // （§4.3）：回填的是**自定义**值（默认立绘 → 空串），见 customPortraitOf 的注释
   form.portraitUrl = customPortraitOf(c)
+  form.portraitLowUrl = customLowPortraitOf(c)
+  form.portraitDeadUrl = customDeadPortraitOf(c)
   form.background = c.background ?? ''
 }
 
@@ -1063,6 +1095,15 @@ async function save(): Promise<void> {
   if (portraitUrl !== customPortraitOf(c)) {
     patch.portraitUrl = portraitUrl
   }
+  // （D165 / 契约 §135）残血 / 死亡立绘同一条「空串 = 清空回默认」。
+  const portraitLowUrl = form.portraitLowUrl.trim()
+  if (portraitLowUrl !== customLowPortraitOf(c)) {
+    patch.portraitLowUrl = portraitLowUrl
+  }
+  const portraitDeadUrl = form.portraitDeadUrl.trim()
+  if (portraitDeadUrl !== customDeadPortraitOf(c)) {
+    patch.portraitDeadUrl = portraitDeadUrl
+  }
   const background = form.background.trim()
   if (background !== (c.background ?? '')) {
     if (background === '') {
@@ -1631,15 +1672,38 @@ onMounted(() => {
             改卡这里「使用默认图」发的是**空串**（后端语义：清空自定义 = 回到默认），
             与其它字段「清空不发」的规则不同，见 save() 里的注释。
           -->
-          <el-form-item label="立绘">
+          <el-form-item label="正常立绘">
             <ImageUploadField
               v-model:custom-value="customPortrait"
               :default-url="defaultPortraitUrl"
-              label="角色立绘"
+              label="角色立绘（正常状态）"
               aspect="portrait"
               :disabled="saving"
               scope="npc-detail-portrait-upload"
             />
+          </el-form-item>
+          <!-- （D165 / 契约 §135）残血 / 死亡两张：空串 = 清空回该状态的默认图。 -->
+          <el-form-item label="残血立绘">
+            <ImageUploadField
+              v-model:custom-value="customLowPortrait"
+              :default-url="defaultLowPortraitUrl"
+              label="角色立绘（残血状态）"
+              aspect="portrait"
+              :disabled="saving"
+              scope="npc-detail-portrait-low-upload"
+            />
+            <el-text size="small" type="info">生命值低于上限 20% 时展示。</el-text>
+          </el-form-item>
+          <el-form-item label="死亡立绘">
+            <ImageUploadField
+              v-model:custom-value="customDeadPortrait"
+              :default-url="defaultDeadPortraitUrl"
+              label="角色立绘（死亡状态）"
+              aspect="portrait"
+              :disabled="saving"
+              scope="npc-detail-portrait-dead-upload"
+            />
+            <el-text size="small" type="info">生命值归零时展示。</el-text>
           </el-form-item>
           <el-form-item label="角色介绍">
             <el-input v-model="form.background" type="textarea" :rows="4" maxlength="2000" show-word-limit />

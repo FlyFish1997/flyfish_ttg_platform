@@ -433,6 +433,9 @@ const form = reactive({
    * 回填用 customPortraitOf——不能把生效值塞回表单，否则保存一次就把默认图固化成自定义值。
    */
   portraitUrl: '',
+  /** （D165 / 契约 §135）残血 / 死亡立绘的自定义值（空串 = 用该状态的默认图）。 */
+  portraitLowUrl: '',
+  portraitDeadUrl: '',
   background: ''
 })
 
@@ -441,8 +444,19 @@ function customPortraitOf(c: PlayerCharacterView): string {
   return c.portraitIsDefault ? '' : (c.portraitUrl ?? '')
 }
 
+/** （D165 / 契约 §135）残血 / 死亡立绘的「自定义值」读法，与正常立绘同一口径。 */
+function customLowPortraitOf(c: PlayerCharacterView): string {
+  return c.portraitLowIsDefault ? '' : (c.portraitLowUrl ?? '')
+}
+
+function customDeadPortraitOf(c: PlayerCharacterView): string {
+  return c.portraitDeadIsDefault ? '' : (c.portraitDeadUrl ?? '')
+}
+
 /** 立绘控件的默认图：这张卡当前生效的那张（后端已按种族 × 性别选好）。 */
 const defaultPortraitUrl = computed(() => detail.value?.portraitUrl ?? assetDefaults.portraitGeneric)
+const defaultLowPortraitUrl = computed(() => detail.value?.portraitLowUrl ?? assetDefaults.portraitLow)
+const defaultDeadPortraitUrl = computed(() => detail.value?.portraitDeadUrl ?? assetDefaults.portraitDead)
 
 /** 立绘控件的当前值（v-model:custom-value 双向绑定到表单字段）。 */
 const customPortrait = computed({
@@ -452,9 +466,25 @@ const customPortrait = computed({
   }
 })
 
+const customLowPortrait = computed({
+  get: () => form.portraitLowUrl,
+  set: (value: string) => {
+    form.portraitLowUrl = value
+  }
+})
+
+const customDeadPortrait = computed({
+  get: () => form.portraitDeadUrl,
+  set: (value: string) => {
+    form.portraitDeadUrl = value
+  }
+})
+
 /** 用详情回填表单（批次 105：只有立绘 / 角色介绍两个可编辑项）。 */
 function fill(c: PlayerCharacterView): void {
   form.portraitUrl = customPortraitOf(c)
+  form.portraitLowUrl = customLowPortraitOf(c)
+  form.portraitDeadUrl = customDeadPortraitOf(c)
   form.background = c.background ?? ''
 }
 
@@ -522,6 +552,8 @@ async function save(): Promise<void> {
   }
   const patch: {
     portraitUrl?: string
+    portraitLowUrl?: string
+    portraitDeadUrl?: string
     background?: string
   } = {}
   const cleared: string[] = []
@@ -529,6 +561,15 @@ async function save(): Promise<void> {
   const portraitUrl = form.portraitUrl.trim()
   if (portraitUrl !== customPortraitOf(original)) {
     patch.portraitUrl = portraitUrl
+  }
+  // （D165 / 契约 §135）残血 / 死亡立绘同一条「空串 = 清空回默认」。
+  const portraitLowUrl = form.portraitLowUrl.trim()
+  if (portraitLowUrl !== customLowPortraitOf(original)) {
+    patch.portraitLowUrl = portraitLowUrl
+  }
+  const portraitDeadUrl = form.portraitDeadUrl.trim()
+  if (portraitDeadUrl !== customDeadPortraitOf(original)) {
+    patch.portraitDeadUrl = portraitDeadUrl
   }
   const background = form.background.trim()
   if (background !== (original.background ?? '')) {
@@ -901,11 +942,11 @@ onMounted(() => {
           下方只可编辑<b>立绘</b>与<b>角色介绍</b>（战役中两者都禁用）。
         </el-text>
         <el-form label-width="96px" class="form">
-          <el-form-item label="立绘">
+          <el-form-item label="正常立绘">
             <ImageUploadField
               v-model:custom-value="customPortrait"
               :default-url="defaultPortraitUrl"
-              label="角色立绘"
+              label="角色立绘（正常状态）"
               aspect="portrait"
               :disabled="saving || campaignLocked"
               scope="my-card-detail-portrait-upload"
@@ -913,6 +954,29 @@ onMounted(() => {
             <el-text v-if="campaignLocked" size="small" type="warning" class="tip">
               战役中：立绘不能在战役外更换（{{ CAMPAIGN_LOCK_HINT }}）
             </el-text>
+          </el-form-item>
+          <!-- （D165 / 契约 §135）残血 / 死亡立绘：空串 = 清空回该状态的默认图。 -->
+          <el-form-item label="残血立绘">
+            <ImageUploadField
+              v-model:custom-value="customLowPortrait"
+              :default-url="defaultLowPortraitUrl"
+              label="角色立绘（残血状态）"
+              aspect="portrait"
+              :disabled="saving || campaignLocked"
+              scope="my-card-detail-portrait-low-upload"
+            />
+            <el-text size="small" type="info" class="tip">生命值低于上限 20% 时展示。</el-text>
+          </el-form-item>
+          <el-form-item label="死亡立绘">
+            <ImageUploadField
+              v-model:custom-value="customDeadPortrait"
+              :default-url="defaultDeadPortraitUrl"
+              label="角色立绘（死亡状态）"
+              aspect="portrait"
+              :disabled="saving || campaignLocked"
+              scope="my-card-detail-portrait-dead-upload"
+            />
+            <el-text size="small" type="info" class="tip">生命值归零时展示。</el-text>
           </el-form-item>
           <el-form-item label="角色介绍">
             <el-input

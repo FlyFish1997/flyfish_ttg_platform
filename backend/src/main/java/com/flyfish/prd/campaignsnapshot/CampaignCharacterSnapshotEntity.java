@@ -135,6 +135,14 @@ public class CampaignCharacterSnapshotEntity {
     @Column(name = "PORTRAIT_URL", length = 500)
     private String portraitUrl;
 
+    /** 镜像时的残血立绘（D165 / 契约 §135）；空 = 用默认残血立绘。 */
+    @Column(name = "PORTRAIT_LOW_URL", length = 500)
+    private String portraitLowUrl;
+
+    /** 镜像时的死亡立绘（D165 / 契约 §135）；空 = 用默认死亡立绘。 */
+    @Column(name = "PORTRAIT_DEAD_URL", length = 500)
+    private String portraitDeadUrl;
+
     /** 镜像行状态：{@code ENABLED} / {@code DISABLED}（停用 = 本战役不再使用这份镜像，行保留）。 */
     @Column(name = "STATUS", length = 64)
     private String status;
@@ -283,6 +291,14 @@ public class CampaignCharacterSnapshotEntity {
         return portraitUrl;
     }
 
+    public String getPortraitLowUrl() {
+        return portraitLowUrl;
+    }
+
+    public String getPortraitDeadUrl() {
+        return portraitDeadUrl;
+    }
+
     public String getStatus() {
         return status;
     }
@@ -324,6 +340,9 @@ public class CampaignCharacterSnapshotEntity {
         this.attrPoint = source.getAttrPoint();
         this.background = source.getBackground();
         this.portraitUrl = source.getPortraitUrl();
+        // （D165 / 契约 §135）：三态立绘按同一时刻镜像——战役内换血只换"用哪张"，不改镜像来源。
+        this.portraitLowUrl = source.getPortraitLowUrl();
+        this.portraitDeadUrl = source.getPortraitDeadUrl();
         this.status = "ENABLED";
     }
 

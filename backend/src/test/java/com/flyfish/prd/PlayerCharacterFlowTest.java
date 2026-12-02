@@ -46,7 +46,10 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
      */
     private static final Set<String> CARD_FIELDS = Set.of(
             "characterId", "userId", "characterKind", "characterName", "gender", "raceId",
-            "professionId", "portraitUrl", "portraitIsDefault", "background", "status",
+            "professionId", "portraitUrl", "portraitIsDefault",
+            // （D165 / 契约 §135）：三态立绘的残血 / 死亡两张（生效值 + 默认标记）
+            "portraitLowUrl", "portraitLowIsDefault", "portraitDeadUrl", "portraitDeadIsDefault",
+            "background", "status",
             "createdAt", "updatedAt",
             "level", "professionLevel", "exp", "professionExp",
             "strength", "constitution", "spirit", "agility", "charm",
