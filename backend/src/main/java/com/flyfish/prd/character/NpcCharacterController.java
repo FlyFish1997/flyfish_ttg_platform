@@ -60,6 +60,8 @@ public class NpcCharacterController {
         // 数值 6 项（等级 + 五属性）打包给服务层，校验与派生值都在那里（契约 §25.2 / §25.3）
         CharacterEntity character = characterService.create(
                 CurrentUser.id(),
+                // （D164 / 契约 §134）：种类可选，缺省 NPC；固定物建筑也在这条建卡口上
+                request.characterKind(),
                 request.characterName(), request.gender(), request.raceId(),
                 request.professionId(), request.portraitUrl(), request.background(),
                 request.numbers());
@@ -75,6 +77,21 @@ public class NpcCharacterController {
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<CharacterDtos.NpcCharacterView>> mine() {
         return ApiResponse.ok(characterService.listMine(CurrentUser.id()).stream()
+                .map(characterService::viewOf)
+                .toList());
+    }
+
+    /**
+     * 我名下**已启用**的固定物建筑卡池（D164 / 契约 §134）。
+     *
+     * <p>店家在战役里「任意引入」这类卡，来源就是这个卡池：下拉只列已启用的，
+     * 草稿态根本选不进战役（拉卡 R4 要求「已启用」）。
+     */
+    @GetMapping("/npc-characters/fixed-buildings")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<List<CharacterDtos.NpcCharacterView>> fixedBuildingPool() {
+        return ApiResponse.ok(characterService.listMine(CurrentUser.id(), CharacterKinds.FIXED_BUILDING).stream()
+                .filter(card -> CharacterStatuses.CHARACTER_ACTIVE.equals(card.getStatus()))
                 .map(characterService::viewOf)
                 .toList());
     }

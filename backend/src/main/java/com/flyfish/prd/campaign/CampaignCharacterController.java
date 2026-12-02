@@ -99,18 +99,21 @@ public class CampaignCharacterController {
      * 已可战斗 → 幂等 `200`；写 `BATTLE_COMBAT_RESTORE` 操作日志。
      */
     /**
-     * **放入固定物建筑**（D162，契约 §132）：店家 / 管理员专属，只能操作自己的战役。
+     * **放置固定物建筑**（D164，契约 §134）：店家 / 管理员专属，只能操作自己的战役。
      *
-     * <p>一次调用做完「建卡 + 启卡 + 拉进战役」：建出来的是 {@code FIXED_BUILDING} 类别的角色卡，
-     * 战役内不参与行动顺序、不写回合动作记录、不可被对话 / 复活，所在格不受通行属性影响。
-     * 终态战役 → {@code 40902}；不是本战役店家 → {@code 40302}。
+     * <p>把**已经引入本战役**的那张固定物建筑放到某张图的某一格。目标图必须属于本战役所挂剧本
+     * （否则 {@code 40407}）；通行属性 / 体力 / 占格仍由位置模块判（固定物建筑跳过前两条）。
+     * 不是固定物建筑 → {@code 40000}；不是本战役店家 → {@code 40302}；终态战役 → {@code 40902}。
      */
-    @PostMapping("/fixed-building")
+    @PostMapping("/{campaignCharacterId}/fixed-building-place")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
-    public ApiResponse<CampaignCharacterDtos.CampaignCharacterView> placeFixedBuilding(
+    public ApiResponse<com.flyfish.prd.position.PositionDtos.PositionView> placeFixedBuilding(
             @PathVariable String campaignId,
+            @PathVariable String campaignCharacterId,
             @Valid @RequestBody FixedBuildingDtos.PlaceFixedBuildingRequest request) {
-        return ApiResponse.ok(fixedBuildingService.place(campaignId, CurrentUser.id(), request));
+        return ApiResponse.ok(fixedBuildingService.placeOnMap(
+                campaignId, campaignCharacterId, CurrentUser.id(),
+                request.mapId(), request.rowNo(), request.colNo()));
     }
 
     /**

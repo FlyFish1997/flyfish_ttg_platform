@@ -256,8 +256,53 @@ public class CharacterService {
                                   String portraitUrl,
                                   String background,
                                   CharacterDtos.CharacterNumbers numbers) {
-        return createOfKind(CharacterKinds.NPC, ownerId,
+        return create(ownerId, CharacterKinds.NPC,
                 characterName, gender, raceId, professionId, portraitUrl, background, numbers);
+    }
+
+    /**
+     * 建 NPC 线的卡（D164 / 契约 §134）：种类可选 {@link CharacterKinds#NPC}（缺省）
+     * 或 {@link CharacterKinds#FIXED_BUILDING}。
+     *
+     * <p>差别只有两条，都落在 {@link #createOfKind} 一处：
+     * 固定物建筑**不要求性别 / 种族**（缺省性别 `U`、种族空，走兜底立绘），且建卡即「启用」
+     * （它要被店家在战役里引入，草稿态选不进卡池）。
+     */
+    @Transactional
+    public CharacterEntity create(String ownerId,
+                                  String kind,
+                                  String characterName,
+                                  String gender,
+                                  String raceId,
+                                  String professionId,
+                                  String portraitUrl,
+                                  String background,
+                                  CharacterDtos.CharacterNumbers numbers) {
+        String resolvedKind = requireBuildableKind(kind);
+        CharacterEntity card = createOfKind(resolvedKind, ownerId,
+                characterName, gender, raceId, professionId, portraitUrl, background, numbers);
+        if (CharacterKinds.FIXED_BUILDING.equals(resolvedKind)) {
+            // 固定物建筑建完整即用：卡池只列「已启用」，草稿态选不进战役。
+            card.setStatus(CharacterStatuses.CHARACTER_ACTIVE);
+            card.setUpdatedAt(LocalDateTime.now());
+            card = repository.save(card);
+        }
+        return card;
+    }
+
+    /**
+     * 建卡时允许的**种类**（D164 / 契约 §134）：只收 `NPC` / `FIXED_BUILDING`，
+     * 缺省 `NPC`。其它值（含 `PLAYER`，玩家卡走自己的端点）→ `40000`。
+     */
+    private static String requireBuildableKind(String kind) {
+        if (kind == null || kind.isBlank()) {
+            return CharacterKinds.NPC;
+        }
+        if (CharacterKinds.NPC.equals(kind) || CharacterKinds.FIXED_BUILDING.equals(kind)) {
+            return kind;
+        }
+        throw new BizException(ErrorCode.PARAM_INVALID,
+                "characterKind 只能是 NPC 或 FIXED_BUILDING（玩家卡走 /api/characters）");
     }
 
     /**
@@ -320,6 +365,21 @@ public class CharacterService {
                                          CharacterDtos.CharacterNumbers numbers) {
         // 校验第 8 条：卡主必须真实存在（由服务端按当前登录者填，请求体里没有这一项）
         userService.requireById(ownerId);
+        // （D164 / 契约 §134）：性别 / 种族对固定物建筑**不要求**——它是场景物件，
+        // 没有人物身份；缺省性别 `U`、种族空（走兜底立绘）。NPC 与玩家卡仍必填（40000）。
+        boolean fixedBuilding = CharacterKinds.FIXED_BUILDING.equals(kind);
+        if (fixedBuilding) {
+            if (gender == null || gender.isBlank()) {
+                gender = "U";
+            }
+        } else {
+            if (gender == null || gender.isBlank()) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "性别必填");
+            }
+            if (raceId == null || raceId.isBlank()) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "种族必填");
+            }
+        }
         // 校验第 8 条：引用的种族 / 职业必须真实存在（传空 = 不引用，直接放行）
         referenceValidator.requireRace(raceId);
         referenceValidator.requireProfession(professionId);
@@ -500,10 +560,17 @@ public class CharacterService {
 
     // ---------- 取卡：读与写两个入口，错误码不同 ----------
 
-    /** NPC 读入口（§5）。 */
+    /**
+     * NPC 读入口（§5）。**（D164 / 契约 §134）起同时服务固定物建筑**——
+     * 这类卡也建在 NPC 这条线上，详情 / 编辑 / 启停要走同一个入口，否则店家建完就看不见它。
+     */
     @Transactional(readOnly = true)
     public CharacterEntity requireVisibleTo(String characterId, String viewerId) {
-        return requireVisibleTo(characterId, viewerId, CharacterKinds.NPC);
+        CharacterEntity character = requireOfNpcLine(characterId);
+        if (!character.getUserId().equals(viewerId)) {
+            throw new BizException(ErrorCode.CHARACTER_NOT_FOUND);
+        }
+        return character;
     }
 
     /**
@@ -521,10 +588,14 @@ public class CharacterService {
         return character;
     }
 
-    /** NPC 写入口（§5）。 */
+    /** NPC 写入口（§5）；同读入口，**（D164）起也服务固定物建筑**。 */
     @Transactional(readOnly = true)
     public CharacterEntity requireOwnedBy(String characterId, String userId) {
-        return requireOwnedBy(characterId, userId, CharacterKinds.NPC);
+        CharacterEntity character = requireOfNpcLine(characterId);
+        if (!character.getUserId().equals(userId)) {
+            throw new BizException(ErrorCode.NOT_OWNER);
+        }
+        return character;
     }
 
     /**
@@ -624,6 +695,19 @@ public class CharacterService {
     }
 
     /**
+     * 取出来并断言它在 **NPC 这条线**上（{@code NPC} 或 {@code FIXED_BUILDING}），
+     * 否则与"不存在"同样处理（{@code 40406}）——理由同 {@link #requireOfKind}。
+     */
+    private CharacterEntity requireOfNpcLine(String characterId) {
+        CharacterEntity character = repository.findById(characterId)
+                .orElseThrow(() -> new BizException(ErrorCode.CHARACTER_NOT_FOUND));
+        if (!CharacterKinds.isNpcLine(character.getCharacterKind())) {
+            throw new BizException(ErrorCode.CHARACTER_NOT_FOUND);
+        }
+        return character;
+    }
+
+    /**
      * 取出来并断言它的**类别**。
      *
      * 两个前缀各自只服务一种类别，所以"类别不符"与"不存在"同样处理（都是 40406）：
@@ -639,16 +723,25 @@ public class CharacterService {
         return character;
     }
 
-    /** 「我的 NPC」（§5.1）。 */
+    /**
+     * 「我的 NPC」（§5.1）。（D164 / 契约 §134）起**含固定物建筑**——它建在同一条线上，
+     * NPC 角色卡页就是它唯一的建卡与管理入口。
+     */
     @Transactional(readOnly = true)
     public List<CharacterEntity> listMine(String userId) {
-        return listMine(userId, CharacterKinds.NPC);
+        return listMineOfKinds(userId, CharacterKinds.NPC_LINE);
     }
 
     /** 「我名下的某类卡」：**卡主=我 且 类别匹配**，两条一起过滤（过滤在查询里，不靠调用方记得）。 */
     @Transactional(readOnly = true)
     public List<CharacterEntity> listMine(String userId, String kind) {
         return repository.findByUserIdAndCharacterKindOrderByCreatedAtDesc(userId, kind);
+    }
+
+    /** 「我名下**这类**卡」：类别是**一组**码值（NPC 线 = NPC + 固定物建筑）。 */
+    @Transactional(readOnly = true)
+    public List<CharacterEntity> listMineOfKinds(String userId, List<String> kinds) {
+        return repository.findByUserIdAndCharacterKindInOrderByCreatedAtDesc(userId, kinds);
     }
 
     // ---------- 改卡 ----------
@@ -683,7 +776,9 @@ public class CharacterService {
                                  String portraitUrl,
                                  String background,
                                  CharacterDtos.CharacterNumericPatch numeric) {
-        return updateOfKind(CharacterKinds.NPC, characterId, userId,
+        // （D164 / 契约 §134）：NPC 线的两类卡（NPC / 固定物建筑）都走这一个改卡入口。
+        CharacterEntity character = requireOwnedBy(characterId, userId);
+        return updateOfKind(character.getCharacterKind(), characterId, userId,
                 characterName, gender, raceId, professionId, portraitUrl, background, numeric);
     }
 
@@ -1025,7 +1120,11 @@ public class CharacterService {
     /** 启停 NPC 卡（§5.1）。签名冻结，理由同 {@link #create}。 */
     @Transactional
     public CharacterEntity setStatus(String characterId, String userId, String status) {
-        return setStatusOfKind(CharacterKinds.NPC, characterId, userId, status);
+        // （D164 / 契约 §134）：NPC 线包含固定物建筑，启停走同一个入口。
+        CharacterEntity character = requireOwnedBy(characterId, userId);
+        character.setStatus(status);
+        character.setUpdatedAt(LocalDateTime.now());
+        return character;
     }
 
     /**

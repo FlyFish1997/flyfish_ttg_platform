@@ -49,8 +49,11 @@ public final class CharacterDtos {
              * 为什么改必填：默认立绘要按「种族 × 性别」挑图（契约 §1.3），性别为空就永远只能给兜底图，
              * 而那是"没填"还是"不想填"分不出来。字典仍是 `M` / `F` / `U`；**取值合法性不在这里判**
              * （Bean Validation 只管形状：非空即过），`U` 与历史脏值走兜底立绘。
+             *
+             * <p>（D164 / 契约 §134）必填**按种类**判：`NPC` 仍必填（服务层 `40000`），
+             * `FIXED_BUILDING` 可不填（缺省 `U`）。所以注解从字段上撤下，判定移进服务层——
+             * 否则一个"种类"开关会让同一条必填规则在两种卡上互相打架。
              */
-            @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 64) String gender,
 
             /**
@@ -58,8 +61,10 @@ public final class CharacterDtos {
              *
              * 为什么改必填：同上——默认立绘按种族名挑图。存在性仍是另一件事：
              * 非空但查不到 → `40400`（引用校验第 8 条，`ReferenceValidator`），两条判据不合并。
+             *
+             * <p>（D164 / 契约 §134）与性别同一条：必填只对 `NPC` 成立，`FIXED_BUILDING` 可空
+             * （场景物件没有种族，落 `null` 走兜底立绘）。
              */
-            @jakarta.validation.constraints.NotBlank
             @jakarta.validation.constraints.Size(max = 32) String raceId,
 
             @jakarta.validation.constraints.Size(max = 32) String professionId,
@@ -87,7 +92,15 @@ public final class CharacterDtos {
 
             Integer agility,
 
-            Integer charm) {
+            Integer charm,
+
+            /**
+             * 角色种类（D164 / 契约 §134）：可选，缺省 `NPC`。
+             *
+             * <p>只收 `NPC` / `FIXED_BUILDING` 两个码值，其它值 → `40000`（服务层判，
+             * 不挂 Bean Validation：码值校验要给出契约里那句人话）。
+             */
+            String characterKind) {
 
         /** 把请求里的数值 7 项打包给服务层（服务层只认这个值对象，不认 DTO）。 */
         public CharacterNumbers numbers() {

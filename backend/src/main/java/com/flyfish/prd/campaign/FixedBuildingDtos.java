@@ -1,9 +1,10 @@
 package com.flyfish.prd.campaign;
 
 /**
- * 固定物建筑的请求 / 响应对象（D162，契约 §132）。
+ * 固定物建筑的请求对象（D164，契约 §134）。
  *
- * <p>两个端点都在战役下：放入 = 建卡 + 拉卡（一步完成），移除 = 把该卡在**本战役**里置停用。
+ * <p>建卡不再走战役端点：固定物建筑与 NPC 一样在「NPC 角色卡」页新建（`POST /api/npc-characters`
+ * 带 `characterKind = FIXED_BUILDING`），战役里只从**卡池**引入、再**放置**到地图上。
  * 卡本身保留在店家名下（项目约定 2：不物理删除）。
  */
 public final class FixedBuildingDtos {
@@ -12,15 +13,15 @@ public final class FixedBuildingDtos {
     }
 
     /**
-     * 放入一个固定物建筑：只要一个名字就能建（性别 / 种族 / 立绘全部可选，缺省走兜底）。
+     * 把一张固定物建筑放到地图上：地图 + 行列号。
      *
-     * <p>为什么不复用 NPC 建卡请求：NPC 建卡的性别与种族是**必填**（默认立绘按「种族 × 性别」挑），
-     * 而固定物建筑是场景物件，逼店家先建种族没有意义。这里缺省 = 性别 U、种族空（走兜底立绘）。
+     * <p>行列号用 {@link Integer} 而不挂 `@Min`：越界与缺参的判据在服务层（与位置端点同一套
+     * `40000` / `40003` 文案），交给框架会把顺序与文案拆成两处。
      */
     public record PlaceFixedBuildingRequest(
             @jakarta.validation.constraints.NotBlank
-            @jakarta.validation.constraints.Size(max = 200) String characterName,
-            @jakarta.validation.constraints.Size(max = 500) String portraitUrl,
-            @jakarta.validation.constraints.Size(max = 2000) String background) {
+            @jakarta.validation.constraints.Size(max = 32) String mapId,
+            Integer rowNo,
+            Integer colNo) {
     }
 }

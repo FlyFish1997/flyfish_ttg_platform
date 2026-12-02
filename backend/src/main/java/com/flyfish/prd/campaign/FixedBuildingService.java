@@ -1,25 +1,32 @@
 package com.flyfish.prd.campaign;
 
-import com.flyfish.prd.character.CharacterDtos;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.character.CharacterService;
-import com.flyfish.prd.character.CharacterStatuses;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.position.PositionService;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 战役内「放入 / 移除固定物建筑」的两个写口子（D162，契约 §132）。
+ * 战役内「引入 / 移除 / 放置固定物建筑」（D164，契约 §134）。
  *
- * <p>用户口径（2026-11-30）：「店家可以在战役中任意增加或移除这种类型的角色卡」。
- * 所以这两个端点是**战役级**的、只对**本战役店家 / 管理员**开放，判序与其它战役写口同形：
- * 战役不存在 / 不可见 → 40411；不是本战役店家 → 40302；终态战役 → 40902。
+ * <p>用户口径（2026-12-02 拍板）：「任意引入」= 从**已建的固定物建筑卡池**里任选一张拉进战役；
+ * 战役中店家要有**放置**它的功能；原本「随手新建并放入」的功能**删掉**。
  *
- * <p>「放入」= 建一张 {@code FIXED_BUILDING} 卡（状态直接置「启用」）+ 复用
- * {@link CampaignCharacterService#add} 拉进战役（镜像、行动点初始化、禁用清单都走同一份实现，
- * 本类**不重复实现**任何拉卡规则）。「移除」= 把该行置停用（不删行，项目约定 2）。
+ * <p>所以这里只剩两个战役级写口：
+ * <ul>
+ *   <li><b>引入</b>：直接复用既有的 {@link CampaignCharacterService#add}（传卡池里的
+ *       {@code characterId}）——拉卡、镜像、行动点初始化、禁用清单全走同一份实现；</li>
+ *   <li><b>移除</b>：把该行置停用（不删行）。</li>
+ *   <li><b>放置</b>：把已引入的那张卡放到本战役某张图的某一格（复用
+ *       {@link PositionService#place}，通行属性 / 体力对固定物建筑本来就是跳过的）。</li>
+ * </ul>
+ *
+ * <p>判序与其它战役写口同形：战役不存在 / 不可见 → 40411；不是本战役店家 → 40302；
+ * 终态战役 → 40902。
  */
 @Service
 public class FixedBuildingService {
@@ -27,44 +34,19 @@ public class FixedBuildingService {
     private final CampaignService campaignService;
     private final CampaignCharacterService campaignCharacterService;
     private final CharacterService characterService;
+    private final PositionService positionService;
+    private final JdbcTemplate jdbc;
 
     public FixedBuildingService(CampaignService campaignService,
                                 CampaignCharacterService campaignCharacterService,
-                                CharacterService characterService) {
+                                CharacterService characterService,
+                                PositionService positionService,
+                                JdbcTemplate jdbc) {
         this.campaignService = campaignService;
         this.campaignCharacterService = campaignCharacterService;
         this.characterService = characterService;
-    }
-
-    /**
-     * 放入一个固定物建筑（店家 / 管理员，只能操作自己的战役）。
-     *
-     * <p>先建卡再拉卡：拉卡失败（例如剧本禁用清单命中）整笔回滚，不会留下半张卡。
-     * 性别固定 {@code U}、种族留空——固定物建筑是场景物件，默认立绘走兜底图。
-     */
-    @Transactional
-    public CampaignCharacterDtos.CampaignCharacterView place(
-            String campaignId, String operatorId, FixedBuildingDtos.PlaceFixedBuildingRequest request) {
-        CampaignEntity campaign = campaignService.requireVisibleCampaign(campaignId, operatorId);  // 40411
-        if (!campaign.getShopId().equals(operatorId)) {
-            throw new BizException(ErrorCode.NOT_OWNER, "只能往自己开的战役里放固定物建筑");      // 40302
-        }
-        if (CampaignStatuses.isTerminal(campaign.getStatus())) {
-            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
-                    "战役已经是 " + campaign.getStatus() + "，不能放入固定物建筑");            // 40902
-        }
-        CharacterEntity card = characterService.createFixedBuilding(
-                operatorId,
-                request.characterName(),
-                "U",
-                null,
-                null,
-                request.portraitUrl(),
-                request.background(),
-                new CharacterDtos.CharacterNumbers(null, null, null, null, null, null, null));
-        // 固定物建筑由店家在战役里创建，建完立刻可用（createFixedBuilding 直接落「启用」）。
-        return campaignCharacterService.add(campaignId, operatorId,
-                new CampaignCharacterDtos.CreateCampaignCharacterRequest(card.getCharacterId()));
+        this.positionService = positionService;
+        this.jdbc = jdbc;
     }
 
     /**
@@ -92,6 +74,67 @@ public class FixedBuildingService {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
                     "战役已经是 " + campaign.getStatus() + "，不能移除固定物建筑");            // 40902
         }
-        return campaignCharacterService.deactivate(campaignId, campaignCharacterId, operatorId);
+        CampaignCharacterDtos.CampaignCharacterView view =
+                campaignCharacterService.deactivate(campaignId, campaignCharacterId, operatorId);
+        // 移除 = 从这张图上撤走：位置行一并置「已离场」。
+        // 不这么做的话，行虽然停用（桌面不再画它），但位置行仍是 ON_MAP，
+        // 会继续占格挡人——一个看不见的墙。位置行保留（约定 2），只改状态。
+        positionService.leave(card.getCharacterId(), operatorId, null);
+        return view;
+    }
+
+    /**
+     * 把本战役里的一张固定物建筑放到某张图的某一格（店家 / 管理员）。
+     *
+     * <p>为什么要有这个战役级口子而不是让前端直接调位置端点：地图必须**属于本战役所挂剧本**，
+     * 这条判据只有战役上下文能判（位置端点的地图权限是「店家自己的图」，不管战役）。
+     *
+     * <p>通行属性 / 体力 / 占格仍由位置模块的**同一份实现**判（{@code PositionService#placeForCampaign}）
+     * ——固定物建筑跳过 `passable` 与 `move_cost` 的那两条判据在那一处，不在这里重复。
+     */
+    @Transactional
+    public com.flyfish.prd.position.PositionDtos.PositionView placeOnMap(
+            String campaignId, String campaignCharacterId, String operatorId,
+            String mapId, Integer rowNo, Integer colNo) {
+        CampaignEntity campaign = campaignService.requireVisibleCampaign(campaignId, operatorId);  // 40411
+        if (!campaign.getShopId().equals(operatorId)) {
+            throw new BizException(ErrorCode.NOT_OWNER, "只能往自己开的战役里放置固定物建筑");      // 40302
+        }
+        CampaignCharacterEntity row = campaignCharacterService.requireRowOfCampaign(
+                campaignId, campaignCharacterId);                                                  // 40414
+        CharacterEntity card = characterService.requireOwnedByAnyKind(
+                row.getCharacterId(), operatorId);                                                 // 40302 / 40406
+        if (!CharacterKinds.FIXED_BUILDING.equals(card.getCharacterKind())) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "这张卡不是固定物建筑：普通 NPC 的放位在地图编辑「放 NPC」做");               // 40000
+        }
+        if (CampaignStatuses.isTerminal(campaign.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已经是 " + campaign.getStatus() + "，不能放置固定物建筑");            // 40902
+        }
+        requireMapOfCampaign(campaign.getScenarioId(), mapId);                                  // 40000 / 40407
+        // 走「战役级放置」而不是 `place`：地图归属已按本战役剧本判过，
+        // 位置端点那层「店家自己的图」会把别人分享的剧本错拒。
+        return positionService.placeForCampaign(card.getCharacterId(), mapId, rowNo, colNo);
+    }
+
+    /**
+     * 目标图必须属于**本战役所挂剧本**的某一章（越界 / 不存在 / 别家剧本的图同一个答案 40407）。
+     *
+     * <p>用 {@code mapId} 为空时报 40000：这是缺参数，不是「看不见这张图」。
+     */
+    private void requireMapOfCampaign(String scenarioId, String mapId) {
+        if (mapId == null || mapId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "mapId 必填");
+        }
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_map m"
+                        + " join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                        + " where m.map_id = ? and ch.scenario_id = ?",
+                Integer.class, mapId, scenarioId);
+        if (count == null || count == 0) {
+            throw new BizException(ErrorCode.MAP_NOT_FOUND,
+                    "这张图不在本战役所挂剧本里，不能放固定物建筑");
+        }
     }
 }

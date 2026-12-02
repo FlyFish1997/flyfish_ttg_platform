@@ -5,16 +5,15 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 固定物建筑（D162，契约 §132 / 业务规则 §78）的端到端测试。
+ * 固定物建筑（D162 / D164，契约 §132 / §134，业务规则 §78）的端到端测试。
  *
- * <p>用户口径（2026-11-30 逐字）：
+ * <p>用户口径（2026-11-30 逐字，D162）：
  * ①「为NPC角色卡新增一种种类，称之为固定物建筑」；
  * ②「在战役中它不参与行动顺序结算」；
  * ③「所处位置不受地图格通行属性的影响」；
@@ -24,37 +23,109 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ⑦「这类角色不可被复活，当死亡时，其他角色可以通行它所在的地图格」；
  * ⑧「增减益新增一个属性，用于确定增减益能否对这类角色产生效果」。
  *
- * <p>七组判据，一组一条口径，逐条对应上面的原话。
+ * <p>用户口径（2026-12-02 拍板，D164）：
+ * ① NPC 角色卡新建里**可以选**这个种类；
+ * ② 战役里「任意引入」= **从已建的固定物建筑卡池里任选一张拉进战役**，并在战役中**放置**；
+ *    原来那个「随手新建并放入」的入口**删除**。
  */
 class FixedBuildingFlowTest extends AbstractApiTest {
 
-    // ==================== 1. 放入 / 移除 ====================
+    // ==================== 1. 建卡（NPC 新建可选种类）====================
 
     /**
-     * 放入：建出来的卡类别是 FIXED_BUILDING、状态「启用」、在战役里「在用」。
-     * 移除：该行置停用、**行不删**（项目约定 2）；对普通 NPC 卡调移除 → 40000。
+     * 建卡：`POST /api/npc-characters` 带 `characterKind = FIXED_BUILDING` 建出来的是固定物建筑，
+     * **不要求性别 / 种族**，且状态直接是「启用」（草稿态选不进卡池）。
      */
     @Test
-    void placeAndRemoveFixedBuilding() {
-        World world = newWorld("place");
+    void createFixedBuildingCardOnNpcLine() {
+        String token = createShopAndLogin("it_fb_create_" + suffix);
 
-        ResponseEntity<Map> placed = post("/api/campaigns/" + world.campaignId + "/characters/fixed-building",
-                body("characterName", "石墙_" + suffix), world.token);
-        assertThat(placed.getStatusCode()).as("放入固定物建筑应当成功：%s", placed.getBody())
+        // 只给名字：性别 / 种族都不传（这一类卡本来就没有人物身份）
+        ResponseEntity<Map> created = post("/api/npc-characters",
+                body("characterName", "石墙_" + suffix, "characterKind", "FIXED_BUILDING"), token);
+        assertThat(created.getStatusCode()).as("固定物建筑建卡应当成功：%s", created.getBody())
                 .isEqualTo(HttpStatus.OK);
-        Map<String, Object> view = data(placed);
-        String ccid = view.get("campaignCharacterId").toString();
+        Map<String, Object> view = data(created);
         String characterId = view.get("characterId").toString();
         assertThat(view.get("characterKind")).as("类别必须是固定物建筑").isEqualTo("FIXED_BUILDING");
-        assertThat(view.get("status")).as("放入即在用").isEqualTo("ACTIVE");
+        assertThat(view.get("status")).as("固定物建筑建完直接启用").isEqualTo("ACTIVE");
+        assertThat(jdbc.queryForObject(
+                "select gender from public.t_character where character_id = ?", String.class, characterId))
+                .as("性别缺省 U").isEqualTo("U");
+        assertThat(jdbc.queryForObject(
+                "select race_id from public.t_character where character_id = ?", String.class, characterId))
+                .as("种族可空").isNull();
 
-        // 卡本身是「启用」状态（不是草稿），卡主是店家
+        // 负控：普通 NPC 仍要求性别 / 种族（同一条建卡口，规则按种类分流）
+        assertThat(post("/api/npc-characters",
+                body("characterName", "缺性别_" + suffix), token).getStatusCode())
+                .as("NPC 缺性别仍 400").isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(post("/api/npc-characters",
+                body("characterName", "缺种族_" + suffix, "gender", "M"), token).getStatusCode())
+                .as("NPC 缺种族仍 400").isEqualTo(HttpStatus.BAD_REQUEST);
+
+        // 负控：不认识的种类 → 40000
+        ResponseEntity<Map> badKind = post("/api/npc-characters",
+                body("characterName", "怪种类_" + suffix, "characterKind", "SOMETHING_ELSE"), token);
+        assertThat(badKind.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(badKind.getBody().get("code")).isEqualTo(40000);
+    }
+
+    /** 卡池：`GET /api/npc-characters/fixed-buildings` 只列**我名下已启用**的固定物建筑。 */
+    @Test
+    void fixedBuildingPoolListsOnlyMyActiveBuildings() {
+        World world = newWorld("pool");
+        String mine = newFixedBuildingCard(world.token, "石墙");
+        // 一张普通 NPC 卡不该出现在卡池里
+        newNpcCard(world.token, "普通NPC");
+
+        List<Map<String, Object>> pool = dataList(get("/api/npc-characters/fixed-buildings", world.token));
+        assertThat(pool).as("卡池里只有固定物建筑").hasSize(1);
+        assertThat(pool.get(0).get("characterId")).isEqualTo(mine);
+        assertThat(pool.get(0).get("characterKind")).isEqualTo("FIXED_BUILDING");
+
+        // 停用之后不在卡池里（草稿 / 停用选不进战役）
+        post("/api/npc-characters/" + mine + "/disable", null, world.token);
+        assertThat(dataList(get("/api/npc-characters/fixed-buildings", world.token))).isEmpty();
+    }
+
+    // ==================== 2. 引入 / 放置 / 移除 ====================
+
+    /**
+     * 引入：把卡池里的一张卡拉进战役（`POST /api/campaigns/{id}/characters`），行类别是 FIXED_BUILDING、在用。
+     * 放置：`POST .../{ccid}/fixed-building-place` 落到图上；非本战役剧本的图 → 40407。
+     * 移除：该行置停用、**行不删**；对普通 NPC 卡调移除 → 40000。
+     */
+    @Test
+    void introducePlaceAndRemoveFixedBuilding() {
+        World world = newWorld("place");
+        String characterId = newFixedBuildingCard(world.token, "石墙");
+
+        ResponseEntity<Map> added = post("/api/campaigns/" + world.campaignId + "/characters",
+                Map.of("characterId", characterId), world.token);
+        assertThat(added.getStatusCode()).as("引入应当成功：%s", added.getBody()).isEqualTo(HttpStatus.OK);
+        Map<String, Object> view = data(added);
+        String ccid = view.get("campaignCharacterId").toString();
+        assertThat(view.get("characterKind")).isEqualTo("FIXED_BUILDING");
+        assertThat(view.get("status")).as("引入即在用").isEqualTo("ACTIVE");
+
+        // 放置：(1,1)
+        ResponseEntity<Map> placed = post(
+                "/api/campaigns/" + world.campaignId + "/characters/" + ccid + "/fixed-building-place",
+                body("mapId", world.mapId, "rowNo", 1, "colNo", 1), world.token);
+        assertThat(placed.getStatusCode()).as("放置应当成功：%s", placed.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat(data(placed).get("rowNo")).isEqualTo(1);
         assertThat(jdbc.queryForObject(
-                "select character_kind from public.t_character where character_id = ?",
-                String.class, characterId)).isEqualTo("FIXED_BUILDING");
-        assertThat(jdbc.queryForObject(
-                "select status from public.t_character where character_id = ?",
-                String.class, characterId)).isEqualTo("ACTIVE");
+                "select count(*) from public.t_character_position"
+                        + " where character_id = ? and map_id = ? and row_no = 1 and col_no = 1 and status = 'ON_MAP'",
+                Integer.class, characterId, world.mapId)).as("位置行应当落在该格").isEqualTo(1);
+
+        // 别家剧本的图 → 40407
+        World other = newWorld("place-other");
+        ResponseEntity<Map> crossMap = post(
+                "/api/campaigns/" + world.campaignId + "/characters/" + ccid + "/fixed-building-place",
+                body("mapId", other.mapId, "rowNo", 0, "colNo", 0), world.token);
+        assertThat(crossMap.getStatusCode()).as("别家剧本的图不能放").isEqualTo(HttpStatus.NOT_FOUND);
 
         // 移除：行保留、状态停用
         ResponseEntity<Map> removed = post(
@@ -65,6 +136,10 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject(
                 "select status from public.t_campaign_character where campaign_character_id = ?",
                 String.class, ccid)).as("移除 = 置停用，行不物理删除").isEqualTo("INACTIVE");
+        // 移除同时把它从图上撤走：位置行置「已离场」，否则会继续占格挡人（看不见的墙）
+        assertThat(jdbc.queryForObject(
+                "select status from public.t_character_position where character_id = ? and map_id = ?",
+                String.class, characterId, world.mapId)).as("移除后位置行不再占格").isEqualTo("OFF_MAP");
 
         // 普通 NPC 卡走这个端点 → 40000（这个口子只服务固定物建筑）
         String npc = newNpcCard(world.token, "普通NPC");
@@ -77,7 +152,7 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         assertThat(bad.getBody().get("message").toString()).contains("不是固定物建筑");
     }
 
-    // ==================== 2. 不参与行动顺序 / 不写回合记录 ====================
+    // ==================== 3. 不参与行动顺序 / 不写回合记录 ====================
 
     /**
      * 结算行动顺序时不排它（`turn_order` 恒空）；它发起行动 → 40966；
@@ -87,8 +162,7 @@ class FixedBuildingFlowTest extends AbstractApiTest {
     void fixedBuildingNeverEntersTurnOrderNorActs() {
         World world = newWorld("turn");
         String playerCard = newPlayerCard(world.player, "行动玩家");
-        String placed = data(post("/api/campaigns/" + world.campaignId + "/characters/fixed-building",
-                body("characterName", "雕像_" + suffix), world.token)).get("campaignCharacterId").toString();
+        String placed = introduceCard(world, newFixedBuildingCard(world.token, "雕像"));
 
         // 玩家卡进战役 + 结算行动顺序
         String playerCcid = ccidOf(post("/api/campaigns/" + world.campaignId + "/characters",
@@ -123,9 +197,9 @@ class FixedBuildingFlowTest extends AbstractApiTest {
                 .as("被拒的参战不得落花名册").isEqualTo(0);
     }
 
-    // ==================== 3. 位置不受通行属性影响 ====================
+    // ==================== 4. 位置不受通行属性影响 ====================
 
-    /** 把它放到 `passable = 0` 的格子上成功（普通角色在同一格 → 40009）。 */
+    /** 放置到 `passable = 0` 的格子上成功（普通角色在同一格 → 40009）。 */
     @Test
     void fixedBuildingIgnoresCellPassable() {
         World world = newWorld("passable");
@@ -133,12 +207,11 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         jdbc.update("update public.t_map_cell set passable = 0 where map_id = ? and row_no = 0 and col_no = 0",
                 world.mapId);
 
-        String placed = data(post("/api/campaigns/" + world.campaignId + "/characters/fixed-building",
-                body("characterName", "石像_" + suffix), world.token)).get("characterId").toString();
+        String ccid = introduceCard(world, newFixedBuildingCard(world.token, "石像"));
 
-        // 注意：PUT /characters/{id}/position 是「站位」端点（战役外语义），这里用它验证通行性判定；
-        // 固定物建筑不受 passable 影响 → 允许落在不可通行格。
-        ResponseEntity<Map> onWall = put("/api/characters/" + placed + "/position",
+        // 战役级放置端点（桌面 / 卡片页都走它）
+        ResponseEntity<Map> onWall = post(
+                "/api/campaigns/" + world.campaignId + "/characters/" + ccid + "/fixed-building-place",
                 body("mapId", world.mapId, "rowNo", 0, "colNo", 0), world.token);
         assertThat(onWall.getStatusCode()).as("固定物建筑可以落在不可通行格：%s", onWall.getBody())
                 .isEqualTo(HttpStatus.OK);
@@ -151,7 +224,7 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         assertThat(npcOnWall.getBody().get("message").toString()).contains("不可通行");
     }
 
-    // ==================== 4. 死亡后可通行 ====================
+    // ==================== 5. 死亡后可通行 ====================
 
     /**
      * 固定物建筑生命归 0（死亡）后，其它角色可以走到它占的格；
@@ -161,18 +234,15 @@ class FixedBuildingFlowTest extends AbstractApiTest {
     void deadFixedBuildingCellBecomesPassable() {
         World world = newWorld("dead");
         String playerCard = newPlayerCard(world.player, "过路人");
-        String placed = data(post("/api/campaigns/" + world.campaignId + "/characters/fixed-building",
-                body("characterName", "石碑_" + suffix), world.token)).get("characterId").toString();
-        String placedCcid = jdbc.queryForObject(
-                "select campaign_character_id from public.t_campaign_character where character_id = ?",
-                String.class, placed);
+        String characterId = newFixedBuildingCard(world.token, "石碑");
+        String placedCcid = introduceCard(world, characterId);
 
         // 两者都放到图上：(0,0) 是固定物建筑，(0,1) 是玩家
-        put("/api/characters/" + placed + "/position",
+        post("/api/campaigns/" + world.campaignId + "/characters/" + placedCcid + "/fixed-building-place",
                 body("mapId", world.mapId, "rowNo", 0, "colNo", 0), world.token);
         put("/api/characters/" + playerCard + "/position",
                 body("mapId", world.mapId, "rowNo", 0, "colNo", 1), world.player);
-        String playerCcid = ccidOf(post("/api/campaigns/" + world.campaignId + "/characters",
+        ccidOf(post("/api/campaigns/" + world.campaignId + "/characters",
                 Map.of("characterId", playerCard), world.player));
 
         // 活着：A 格被占 → 40913
@@ -193,19 +263,13 @@ class FixedBuildingFlowTest extends AbstractApiTest {
                 .isEqualTo(HttpStatus.OK);
 
         // ---------------- 战役层 MOVE（桌面真正走的入口）也要允许 ----------------
-        // 站位端点只覆盖「放位」；玩家实际点格子走的是 POST /campaigns/{id}/actions 的 MOVE，
-        // 两条路径各有自己的 passable / 占位判定，必须分别验（本条 2026-12-01 补齐）。
         World moveWorld = newWorld("dead-move");
         String mover = newPlayerCard(moveWorld.player, "走位者");
-        String moveBuildingView = data(post(
-                "/api/campaigns/" + moveWorld.campaignId + "/characters/fixed-building",
-                body("characterName", "拦路石_" + suffix), moveWorld.token)).get("campaignCharacterId").toString();
-        String moveBuildingCard = jdbc.queryForObject(
-                "select character_id from public.t_campaign_character where campaign_character_id = ?",
-                String.class, moveBuildingView);
+        String moveBuildingView = introduceCard(moveWorld, newFixedBuildingCard(moveWorld.token, "拦路石"));
         String moverCcid = ccidOf(post("/api/campaigns/" + moveWorld.campaignId + "/characters",
                 Map.of("characterId", mover), moveWorld.player));
-        put("/api/characters/" + moveBuildingCard + "/position",
+        post("/api/campaigns/" + moveWorld.campaignId + "/characters/" + moveBuildingView
+                        + "/fixed-building-place",
                 body("mapId", moveWorld.mapId, "rowNo", 1, "colNo", 1), moveWorld.token);
         put("/api/characters/" + mover + "/position",
                 body("mapId", moveWorld.mapId, "rowNo", 1, "colNo", 0), moveWorld.player);
@@ -238,25 +302,21 @@ class FixedBuildingFlowTest extends AbstractApiTest {
                 Integer.class, mover, moveWorld.mapId)).as("移动后落在该格").isEqualTo(1);
     }
 
-    // ==================== 5. 不可被对话 / 不可被复活 ====================
+    // ==================== 6. 不可被对话 / 不可被复活 ====================
 
-    /** 对话目标指向它 → 40967；它处于鬼魂态时，复活物品也不给它加血。 */
+    /** 对话目标指向它 → 409；它处于鬼魂态时，复活物品也不给它加血。 */
     @Test
     void fixedBuildingCannotBeTalkedToNorRevived() {
         World world = newWorld("talk");
         String playerCard = newPlayerCard(world.player, "说话人");
-        String placedView = data(post("/api/campaigns/" + world.campaignId + "/characters/fixed-building",
-                body("characterName", "告示牌_" + suffix), world.token)).get("campaignCharacterId").toString();
+        String placedView = introduceCard(world, newFixedBuildingCard(world.token, "告示牌"));
         String playerCcid = ccidOf(post("/api/campaigns/" + world.campaignId + "/characters",
                 Map.of("characterId", playerCard), world.player));
 
         put("/api/characters/" + playerCard + "/position",
                 body("mapId", world.mapId, "rowNo", 0, "colNo", 0), world.player);
         // 固定物建筑放在邻格（否则会先被距离判据挡掉，测不到类别闸门）
-        String placedCharacterId = jdbc.queryForObject(
-                "select character_id from public.t_campaign_character where campaign_character_id = ?",
-                String.class, placedView);
-        put("/api/characters/" + placedCharacterId + "/position",
+        post("/api/campaigns/" + world.campaignId + "/characters/" + placedView + "/fixed-building-place",
                 body("mapId", world.mapId, "rowNo", 0, "colNo", 1), world.token);
         startCampaign(world);
 
@@ -271,7 +331,7 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         assertThat(said.getBody().get("message").toString()).contains("固定物建筑");
     }
 
-    // ==================== 6. 增减益适用性 ====================
+    // ==================== 7. 增减益适用性 ====================
 
     /**
      * `T_BUFF.affect_building` 缺省 0 = 不能对固定物建筑生效：
@@ -281,8 +341,7 @@ class FixedBuildingFlowTest extends AbstractApiTest {
     void buffApplicabilityToFixedBuildingFollowsAffectBuilding() {
         World world = newWorld("buff");
         startCampaign(world);
-        String placed = data(post("/api/campaigns/" + world.campaignId + "/characters/fixed-building",
-                body("characterName", "火盆_" + suffix), world.token)).get("campaignCharacterId").toString();
+        String placed = introduceCard(world, newFixedBuildingCard(world.token, "火盆"));
 
         String buffId = data(post("/api/buffs", body(
                 "buffName", "建筑测试增减益_" + suffix,
@@ -358,6 +417,19 @@ class FixedBuildingFlowTest extends AbstractApiTest {
                 Map.of(), world.token())).get("sessionId").toString();
         assertThat(post("/api/sessions/" + sessionId + "/start", null, world.token()).getStatusCode())
                 .as("开始场次应当成功").isEqualTo(HttpStatus.OK);
+    }
+
+    /** 建一张固定物建筑卡（NPC 新建口 + 种类），返回 characterId。 */
+    private String newFixedBuildingCard(String token, String name) {
+        return data(post("/api/npc-characters", body(
+                "characterName", name + "_" + suffix, "characterKind", "FIXED_BUILDING"), token))
+                .get("characterId").toString();
+    }
+
+    /** 把一张卡引到战役里，返回 campaignCharacterId。 */
+    private String introduceCard(World world, String characterId) {
+        return ccidOf(post("/api/campaigns/" + world.campaignId + "/characters",
+                Map.of("characterId", characterId), world.token));
     }
 
     private String newNpcCard(String token, String name) {

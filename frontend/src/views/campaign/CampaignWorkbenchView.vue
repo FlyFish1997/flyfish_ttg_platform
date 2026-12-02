@@ -296,6 +296,62 @@ const panelTab = ref<'action' | 'bag' | 'state' | 'equip' | 'abilities' | 'battl
  */
 const manageItemsVisible = ref(false)
 
+// ---------- （D164，契约 §134）：放置固定物建筑 ----------
+/**
+ * 放置模式：店家点「放置固定物建筑」进入，选一张**已引入本战役**的固定物建筑，再点地图格落位。
+ *
+ * 为什么不复用「移动」模式：固定物建筑不是行动者（没有自己的回合），
+ * 它的落位是店家对一个**场景物件**的摆位，与「行动者消耗回合移动」是两件事。
+ */
+const fixedPlaceMode = ref(false)
+/** 本战役里「在用」的固定物建筑行（选中项 → campaignCharacterId）。 */
+const fixedPlaceTargets = computed(() =>
+  characters.value.filter((c) => c.characterKind === 'FIXED_BUILDING' && c.status === 'ACTIVE')
+)
+const fixedPlaceId = ref('')
+const fixedPlaceBusy = ref(false)
+const fixedPlaceHint = ref('')
+
+function toggleFixedPlaceMode(): void {
+  fixedPlaceMode.value = !fixedPlaceMode.value
+  fixedPlaceHint.value = ''
+  if (fixedPlaceMode.value) {
+    fixedPlaceId.value = fixedPlaceTargets.value[0]?.campaignCharacterId ?? ''
+  }
+}
+
+/** 把选中的固定物建筑放到 (rowNo, colNo)：走战役级放置端点（地图必须属于本战役剧本）。 */
+async function placeFixedBuildingAt(rowNo: number, colNo: number): Promise<void> {
+  const campaignCharacterId = fixedPlaceId.value
+  if (!campaignCharacterId) {
+    ElMessage.warning('先在「放置固定物建筑」下拉里选一张已引入本战役的固定物建筑卡')
+    return
+  }
+  if (!board.value?.mapId) {
+    ElMessage.warning('当前没有地图，没法放置固定物建筑')
+    return
+  }
+  fixedPlaceBusy.value = true
+  fixedPlaceHint.value = ''
+  try {
+    const placed = await campaignCharacterApi.placeFixedBuildingOnMap(
+      campaignId.value,
+      campaignCharacterId,
+      { mapId: board.value.mapId, rowNo, colNo }
+    )
+    const name =
+      fixedPlaceTargets.value.find((c) => c.campaignCharacterId === campaignCharacterId)?.characterName ??
+      campaignCharacterId
+    fixedPlaceHint.value = `「${name}」已放在 (${placed.rowNo}, ${placed.colNo})。`
+    ElMessage.success(fixedPlaceHint.value)
+    await loadBoard()
+  } catch (e) {
+    ElMessage.error(errText(e))
+  } finally {
+    fixedPlaceBusy.value = false
+  }
+}
+
 /**
  * 背包 / 装备两块只读面板的**重挂载键**：管理弹窗里改完物品（装备 / 卸下 / 移除 / 从仓库取出）后
  * `+1`，让两块面板重新挂载并重读——它们没有暴露 reload，这是最小改动（§91.9）。
@@ -3294,6 +3350,11 @@ function clearReleasePoint(): void {
 
 /** 画布点格子：移动模式 = 选目标格；物品 / 技能模式 = 选释放点；其它模式给一句指路提示。 */
 function onBoardCellClick(rowNo: number, colNo: number): void {
+  // （D164，契约 §134）：放置模式优先——它不经过行动者 / 回合判定（固定物建筑不是行动者）。
+  if (fixedPlaceMode.value) {
+    void placeFixedBuildingAt(rowNo, colNo)
+    return
+  }
   // 契约 §75.4 第 2 条：鬼魂态连移动都不许（点格子不出预览、不发必然 40916 的请求）
   if (ghostActor.value) {
     ElMessage.warning(GHOST_ONLY_END_TURN_HINT)
@@ -4260,6 +4321,40 @@ const actionLogEmptyText = computed(() => {
               >
                 战役角色卡
               </el-button>
+              <!-- （D164，契约 §134）：放置固定物建筑 —— 选一张已引入的卡，再点地图格落位。 -->
+              <el-button
+                :type="fixedPlaceMode ? 'warning' : 'default'"
+                :loading="fixedPlaceBusy"
+                data-testid="board-fixed-place-toggle"
+                @click="toggleFixedPlaceMode"
+              >
+                {{ fixedPlaceMode ? '退出放置固定物建筑' : '放置固定物建筑' }}
+              </el-button>
+              <el-select
+                v-if="fixedPlaceMode"
+                v-model="fixedPlaceId"
+                data-testid="board-fixed-place-select"
+                class="fixed-place-select"
+                placeholder="选一张已引入本战役的固定物建筑"
+              >
+                <el-option
+                  v-for="c in fixedPlaceTargets"
+                  :key="c.campaignCharacterId"
+                  :label="c.characterName ?? c.campaignCharacterId"
+                  :value="c.campaignCharacterId"
+                />
+              </el-select>
+              <el-text
+                v-if="fixedPlaceMode && fixedPlaceTargets.length === 0"
+                size="small"
+                type="warning"
+                data-testid="board-fixed-place-empty"
+              >
+                本战役还没有在用的固定物建筑：先去「战役角色卡」页从卡池引入一张。
+              </el-text>
+              <el-text v-if="fixedPlaceMode && fixedPlaceHint" size="small" type="success" data-testid="board-fixed-place-hint">
+                {{ fixedPlaceHint }}
+              </el-text>
             </template>
             <el-button v-else @click="router.push('/my-campaigns')">返回我的战役</el-button>
           </div>

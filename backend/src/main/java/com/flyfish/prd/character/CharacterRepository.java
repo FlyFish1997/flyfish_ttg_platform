@@ -14,4 +14,13 @@ public interface CharacterRepository extends JpaRepository<CharacterEntity, Stri
      * 调用方就没有"忘了过滤"的机会；两类卡共用这一个方法，只是传入不同的 `kind`。
      */
     List<CharacterEntity> findByUserIdAndCharacterKindOrderByCreatedAtDesc(String userId, String characterKind);
+
+    /**
+     * 「我名下的**这类**卡」：类别是**一组**码值（D164 / 契约 §134）。
+     *
+     * <p>NPC 这条线现在有两种卡（`NPC` 与 `FIXED_BUILDING`），而它们在界面上是同一页的同一张表，
+     * 所以列表要一次取全；过滤仍放在查询里，调用方没有"忘了过滤"的机会。
+     */
+    List<CharacterEntity> findByUserIdAndCharacterKindInOrderByCreatedAtDesc(String userId,
+                                                                            List<String> characterKinds);
 }

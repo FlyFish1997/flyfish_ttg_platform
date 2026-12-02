@@ -582,6 +582,14 @@ export const npcApi = {
   create: (body: NpcCharacterCreateRequest) => http.post<NpcCharacterView>('/api/npc-characters', body),
 
   listMine: () => http.get<NpcCharacterView[]>('/api/npc-characters'),
+
+  /**
+   * **固定物建筑卡池**（D164 / 契约 §134）：我名下**已启用**的固定物建筑卡。
+   *
+   * 战役里「任意引入」这类卡，下拉的来源就是它——草稿态不出现在这里（拉卡要求「已启用」）。
+   */
+  listFixedBuildingPool: () => http.get<NpcCharacterView[]>('/api/npc-characters/fixed-buildings'),
+
   get: (characterId: string) => http.get<NpcCharacterView>(`/api/npc-characters/${characterId}`),
 
   /**
@@ -1482,19 +1490,22 @@ export const campaignCharacterApi = {
     ),
 
   /**
-   * **放入固定物建筑**（D162 / 契约 §132；本战役店家 / 管理员）。
+   * **放置固定物建筑**（D164 / 契约 §134；本战役店家 / 管理员）。
    *
-   * 一次调用 = 建一张 `FIXED_BUILDING` 类别的角色卡（直接「启用」）+ 拉进战役。
-   * 它在战役里不参与行动顺序、不写回合动作记录、不可被对话 / 复活，所在格不受通行属性影响；
-   * 死亡（生命归 0）后其它角色可以通行它所在的格。
+   * 把**已经引入本战役**的那张固定物建筑放到某张图的某一格。目标图必须属于本战役所挂剧本
+   * （否则 `40407`）；通行属性 / 体力 / 占格由位置模块判（固定物建筑跳过前两条）。
    */
-  placeFixedBuilding: (
+  placeFixedBuildingOnMap: (
     campaignId: string,
-    body: { characterName: string; portraitUrl?: string; background?: string }
+    campaignCharacterId: string,
+    body: { mapId: string; rowNo: number; colNo: number }
   ) =>
-    http.post<CampaignCharacterView>(`/api/campaigns/${campaignId}/characters/fixed-building`, body),
+    http.post<PositionView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/fixed-building-place`,
+      body
+    ),
 
-  /** **移除固定物建筑**（D162 / 契约 §132）：置停用，行保留（不物理删除）。非固定物建筑 → 40000。 */
+  /** **移除固定物建筑**（D164 / 契约 §134）：置停用，行保留（不物理删除）。非固定物建筑 → 40000。 */
   removeFixedBuilding: (campaignId: string, campaignCharacterId: string) =>
     http.post<CampaignCharacterView>(
       `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/fixed-building-remove`

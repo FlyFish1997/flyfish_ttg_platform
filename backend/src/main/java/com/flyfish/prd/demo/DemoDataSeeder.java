@@ -1076,10 +1076,12 @@ public class DemoDataSeeder implements ApplicationRunner {
             ensureCharacterActive(existing, ownerId);
             return existing;
         }
+        // （D164，契约 §134）：建卡的性别 / 种族必填改到服务层按种类判，演示数据也要给值；
+        // `U` 与以前的 `null` 走同一张兜底立绘（`DefaultAssets#portraitGenderSuffix` 对 `U` 返回 null）。
         CharacterEntity created = CharacterKinds.NPC.equals(kind)
-                ? characterService.create(ownerId, characterName, null, raceId, professionId,
+                ? characterService.create(ownerId, characterName, "U", raceId, professionId,
                         null, background, numbers)
-                : characterService.createPlayer(ownerId, characterName, null, raceId, professionId,
+                : characterService.createPlayer(ownerId, characterName, "U", raceId, professionId,
                         null, background, numbers);
         ensureCharacterActive(created, ownerId);
         return created;

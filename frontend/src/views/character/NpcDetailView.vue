@@ -360,6 +360,11 @@ const customPortrait = computed({
 
 const genderItems = computed(() => dict.items('GENDER'))
 const isActive = computed(() => detail.value?.status === 'ACTIVE')
+/**
+ * （D164 / 契约 §134）固定物建筑是场景物件：没有 AI 人格、不能复制授权、也不转让。
+ * 详情页对这类卡把那几块**整个不渲染**——不摆一个点了必然被拒的按钮。
+ */
+const isFixedBuilding = computed(() => detail.value?.characterKind === 'FIXED_BUILDING')
 
 /**
  * 种族 / 职业**定义**（· 契约 §27）：本页用来看名称、改卡时换 ID。
@@ -1651,7 +1656,7 @@ onMounted(() => {
           <el-button v-if="isActive" :loading="acting" @click="setStatus('disable')">停用</el-button>
           <el-button v-else type="success" :loading="acting" @click="setStatus('enable')">启用</el-button>
 
-          <div class="transfer">
+          <div v-if="!isFixedBuilding" class="transfer">
             <el-input v-model="toUserId" placeholder="接收方 userId（必须是店家账号）" class="w300" />
             <el-button type="warning" :loading="acting" @click="transfer">转让</el-button>
           </div>
@@ -1663,7 +1668,7 @@ onMounted(() => {
       AI 人格绑定（批次 39 · 契约 §46.4 第 13 行 / D28）：
       AI 托管只对**已绑定人格**的 NPC 发起决策（personaId 为空 → 40000）；空串 = 解绑。
     -->
-    <el-card v-if="detail" data-testid="npc-persona-card">
+    <el-card v-if="detail && !isFixedBuilding" data-testid="npc-persona-card">
       <template #header>
         <div class="head">
           <span>AI 人格绑定</span>
@@ -1704,7 +1709,7 @@ onMounted(() => {
       卡主自复制不占授权；授权是**一次性同组授权**（复制成功 → USED + usedAt，可再次授权复用同一行）。
       列表只对卡主开放；被授权者从 NPC 列表页的「可复制的 NPC」入口复制。
     -->
-    <el-card v-if="detail" data-testid="npc-share-card">
+    <el-card v-if="detail && !isFixedBuilding" data-testid="npc-share-card">
       <template #header>
         <div class="head">
           <span>复制授权（一次性）</span>

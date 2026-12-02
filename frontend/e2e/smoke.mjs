@@ -33465,16 +33465,18 @@ await check('批次127：回合条显示回合数 + 参与排序角色的立绘�
 })
 
 // =====================================================================================
-// 判据 154（批次 140 / 用户 2026-11-30 / 契约 §132、业务规则 §78，D162）：
+// 判据 154（批次 142 / 用户 2026-12-02 / 契约 §134、业务规则 §78，D164）：
 // 固定物建筑 = NPC 角色卡的一种种类。真浏览器里店家必须能：
-//   ① 在战役角色卡页「放入固定物建筑」→ 行出现且类别显示「固定物建筑」；
-//   ② 结算行动顺序后它**不在**回合条立绘带里（turnOrder 恒空）；
-//   ③ 其它角色对话它 → 409/40967；
-//   ④ 行内「移除固定物建筑」→ 该行变「已停用」；
-//   ⑤ 增减益弹窗有「可对固定物建筑生效」开关（缺省关）。
+//   ① 在「NPC 角色卡」页新建时**选种类「固定物建筑」** → 建出来的卡类别就是它、且直接「启用」；
+//   ② 在战役角色卡页**从卡池引入**（下拉选已建的卡 → 引入）→ 行出现且类别显示「固定物建筑」；
+//   ③ 战役桌面「放置固定物建筑」→ 点地图格 → 棋子出现在该格；
+//   ④ 结算行动顺序后它**不在**回合条立绘带里（turnOrder 恒空）；
+//   ⑤ 其它角色对话它 → 409/40967；
+//   ⑥ 行内「移除固定物建筑」→ 该行变「已停用」；
+//   ⑦ 增减益弹窗有「可对固定物建筑生效」开关（缺省关）。
 // =====================================================================================
 await check(
-  '批次140：放入 / 移除固定物建筑 + 不参与行动顺序 + 不可被对话 + 增减益「可对建筑生效」开关（契约 §132）',
+  '批次142：固定物建筑新建可选种类 + 战役内从卡池引入 / 放置 / 移除 + 不参与行动顺序 + 不可被对话 + 增减益开关（契约 §134）',
   async () => {
     // 自包含：先落到本站再读登录态（E2E_ONLY 单跑时 localStorage 在 about:blank 上取不到）。
     if (!page.url().startsWith(BASE)) {
@@ -33483,30 +33485,52 @@ await check(
     await ensureShopSession()
     const before = pageErrors.length
     const suffix = Date.now().toString().slice(-6)
-    const buildingName = `B140石墙_${suffix}`
+    const buildingName = `B142石墙_${suffix}`
 
     // ---------- ① 夹具：剧本 / 章节 / 战役 / 3×3 图（全走真实端点） ----------
     const fresh = await b26CreateScenarioCampaignMap({
-      scenarioName: `B140剧本_${suffix}`,
-      chapterName: `B140章节_${suffix}`,
-      campaignName: `B140战役_${suffix}`,
-      mapName: `B140地图_${suffix}`,
+      scenarioName: `B142剧本_${suffix}`,
+      chapterName: `B142章节_${suffix}`,
+      campaignName: `B142战役_${suffix}`,
+      mapName: `B142地图_${suffix}`,
       rowCount: 3,
       colCount: 3
     })
     const campaignId = fresh.campaignId
 
-    // ---------- ② 界面放入：点入口 → 填名字 → 提交 → 行出现 ----------
+    // ---------- ② 界面新建：NPC 角色卡页选「固定物建筑」种类，只填名字 ----------
+    await page.goto(`${BASE}/npc-characters`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: '新建 NPC' }).click()
+    const fixedDialog = page.locator('.el-dialog').filter({ hasText: '新建 NPC 角色卡' }).first()
+    await fixedDialog.waitFor({ state: 'visible', timeout: 15000 })
+    // 种类单选：点「固定物建筑」（文案走字典 CHARACTER_KIND）
+    await fixedDialog.locator('[data-testid="npc-kind-radio"]').getByText('固定物建筑').click()
+    await fixedDialog.getByPlaceholder('角色名（必填）').fill(buildingName)
+    // 选了这个种类之后，种族 / 性别两个必填项**整块收起**（不再挡「创建」）
+    must(
+      (await fixedDialog.locator('[data-testid="npc-gender-select"]').count()) === 0,
+      '固定物建筑建卡不该要求性别'
+    )
+    await fixedDialog.getByRole('button', { name: '创建' }).click()
+    await fixedDialog.waitFor({ state: 'hidden', timeout: 20000 })
+    const poolRow = page.locator('.el-table__row').filter({ hasText: buildingName }).first()
+    await poolRow.waitFor({ state: 'visible', timeout: 20000 })
+    must(
+      ((await poolRow.innerText()) ?? '').includes('固定物建筑'),
+      `NPC 列表该行类别应显示「固定物建筑」：实际「${(await poolRow.innerText()) ?? ''}」`
+    )
+
+    // ---------- ③ 战役角色卡页：从卡池引入 ----------
     await page.goto(`${BASE}/campaigns/${campaignId}/characters`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="cc-page-title"]').waitFor({ state: 'visible', timeout: 20000 })
-    await page.locator('[data-testid="cc-fixed-open"]').click()
-    await page.locator('[data-testid="cc-fixed-dialog"]').waitFor({ state: 'visible', timeout: 15000 })
-    // Element Plus 把 data-testid 透到**内层 input** 上，所以直接填它（同页 persona 用例同一口径）。
-    await page.locator('[data-testid="cc-fixed-name"]').fill(buildingName)
-    await page.locator('[data-testid="cc-fixed-submit"]').click()
+    const fixedSelect = page.locator('[data-testid="cc-fixed-select"]')
+    await fixedSelect.waitFor({ state: 'visible', timeout: 20000 })
+    await fixedSelect.click()
+    await page.locator('.el-select-dropdown__item').filter({ hasText: buildingName }).first().click()
+    await page.locator('[data-testid="cc-fixed-add"]').click()
     await page.locator('[data-testid="cc-fixed-hint"]').waitFor({ state: 'visible', timeout: 20000 })
     const hint = ((await page.locator('[data-testid="cc-fixed-hint"]').innerText()) ?? '').replace(/\s+/g, '')
-    must(hint.includes(buildingName), `放入回执应带建筑名：实际「${hint}」`)
+    must(hint.includes(buildingName), `引入回执应带建筑名：实际「${hint}」`)
 
     // 列表里这一行的类别标签就是「固定物建筑」（字典 CHARACTER_KIND 新码值）
     const table = page.locator('[data-testid="cc-table"]')
@@ -33517,7 +33541,7 @@ await check(
       `该行类别应显示「固定物建筑」：实际「${(await row.innerText()) ?? ''}」`
     )
 
-    // ---------- ③ API 级：放进战役那一行确实是 FIXED_BUILDING，且结算后 turnOrder 仍空 ----------
+    // ---------- ④ API 级：这一行确实是 FIXED_BUILDING，且结算后 turnOrder 仍空 ----------
     const rows = await b31Ok(page, `/api/campaigns/${campaignId}/characters`, 'GET', undefined, '读战役角色卡')
     const buildingRow = (rows ?? []).find((r) => r.characterName === buildingName)
     must(!!buildingRow?.campaignCharacterId, `接口应能读到这张固定物建筑：${JSON.stringify(rows)}`)
@@ -33526,6 +33550,26 @@ await check(
       `类别应为 FIXED_BUILDING：实际 ${JSON.stringify(buildingRow.characterKind)}`
     )
 
+    // ---------- ⑤ 战役桌面「放置固定物建筑」→ 点地图格 → 棋子出现 ----------
+    // 走 2D 渲染器点格（本仓库既有判据都用 `?renderer=2d` + 等距投影算坐标，3D 要 WebGL）。
+    await page.goto(`${BASE}/campaigns/${campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="board-fixed-place-toggle"]').waitFor({ state: 'visible', timeout: 25000 })
+    await page.locator('[data-testid="board-fixed-place-toggle"]').click()
+    await page.locator('[data-testid="board-fixed-place-select"]').waitFor({ state: 'visible', timeout: 15000 })
+    // 默认已经选中第一张（本战役只有这一张）；点 (0,0) 落位
+    const geo154 = await b76Canvas2d(3, 3, 0)
+    await geo154.canvas.click({ position: b76CellPoint(geo154, 0, 0) })
+    await page.locator('[data-testid="board-fixed-place-hint"]').waitFor({ state: 'visible', timeout: 25000 })
+    const placeHint = ((await page.locator('[data-testid="board-fixed-place-hint"]').innerText()) ?? '')
+    must(placeHint.includes('已放在'), `放置回执应说明已放在哪一格：实际「${placeHint}」`)
+
+    // 放置之后桌面聚合里那一行应当有坐标（此前 null）
+    const boardAfterPlace = await b64Board(campaignId)
+    const placedOnBoard = (boardAfterPlace.characters ?? []).find((c) => c.characterName === buildingName)
+    must(
+      typeof placedOnBoard?.rowNo === 'number' && typeof placedOnBoard?.colNo === 'number',
+      `放置后桌面上该卡应有坐标：实际 ${JSON.stringify(placedOnBoard)}`
+    )
 
     const settledResp = await apiProbe(page, `/api/campaigns/${campaignId}/initiative`, 'POST', {})
     // 没有在用卡时结算是 409（本战役只有固定物建筑 → 它不参与排序，等于没有候选）——这正是判据
@@ -33541,7 +33585,7 @@ await check(
       `固定物建筑不得有行动顺序：实际 turnOrder=${JSON.stringify(onBoard.turnOrder)}`
     )
 
-    // ---------- ④ 对话它 → 409/40967 ----------
+    // ---------- ⑥ 对话它 → 409/40967 ----------
     const sayResp = await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'POST', {
       actionType: 'SAY',
       actorCampaignCharacterId: onBoard.campaignCharacterId,
@@ -33553,7 +33597,7 @@ await check(
       `固定物建筑不得发起/被对话：期望 409，实际 ${sayResp.status}/${JSON.stringify(sayResp.body)}`
     )
 
-    // ---------- ⑤ 界面移除：行内按钮 → 该行变「已停用」 ----------
+    // ---------- ⑦ 界面移除：行内按钮 → 该行变「已停用」 ----------
     await page.goto(`${BASE}/campaigns/${campaignId}/characters`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="cc-page-title"]').waitFor({ state: 'visible', timeout: 20000 })
     const row2 = page.locator('[data-testid="cc-table"]').locator('tr').filter({ hasText: buildingName }).first()
@@ -33567,7 +33611,7 @@ await check(
       `移除后该行应显示「已停用」：实际「${(await row3.innerText()) ?? ''}」`
     )
 
-    // ---------- ⑥ 增减益弹窗有「可对固定物建筑生效」开关，缺省关 ----------
+    // ---------- ⑧ 增减益弹窗有「可对固定物建筑生效」开关，缺省关 ----------
     // 走侧边栏菜单（`/buffs` 是 shopOnly 路由，直接 goto 会被守卫挡回首页）。
     await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' })
     await page.waitForTimeout(800)

@@ -242,6 +242,28 @@ public class PositionService {
                                            String mapId, Integer rowNo, Integer colNo) {
         requireCardOwned(characterId, userId);   // 40406 / 40302（§15.1：归属方即可，不限类别）
         MapEntity map = requireMap(mapId, userId);              // 40407
+        return placeInto(characterId, map, rowNo, colNo);
+    }
+
+    /**
+     * **战役级放置**（D164 / 契约 §134）：地图归属由调用方（战役服务）按「本战役所挂剧本」判定，
+     * 这里只复用位置规则的其余部分（待审闸门 / 越界 / 通行 / 同格 / 体力 / 建筑内外）。
+     *
+     * <p>为什么不让战役服务直接调 {@link #place}：那个入口的地图权限是「店家自己的图」，
+     * 而战役可能挂的是别人分享的剧本——两条判据不是同一条，混用会把合法的放置拒掉。
+     */
+    @Transactional
+    public PositionDtos.PositionView placeForCampaign(String characterId, String mapId,
+                                                      Integer rowNo, Integer colNo) {
+        MapEntity map = mapRepository.findById(mapId)
+                .orElseThrow(() -> new BizException(ErrorCode.MAP_NOT_FOUND));   // 40407
+        return placeInto(characterId, map, rowNo, colNo);
+    }
+
+    /** {@link #place} / {@link #placeForCampaign} 的共同实现（地图已解析、权限已判完）。 */
+    private PositionDtos.PositionView placeInto(String characterId, MapEntity map,
+                                                Integer rowNo, Integer colNo) {
+        String mapId = map.getMapId();
         // （契约 §47.2）：待审窗口内不得改变在团角色的现场状态。
         requireNoPendingAiDecisionsOf(List.of(map));
         // （D95 双轨）：这张卡有没有 NPC 镜像（站位判定分流 + 体力双轨都看它）。

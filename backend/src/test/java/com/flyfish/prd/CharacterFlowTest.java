@@ -59,20 +59,33 @@ class CharacterFlowTest extends AbstractApiTest {
                 "strength", "constitution", "spirit", "agility", "charm");
     }
 
-    /** 请求体里塞 `userId` / `characterKind` / `status` 也没用——服务端不认这三项。 */
+    /**
+     * 请求体里塞 `userId` / `status` 也没用——服务端不认这两项。
+     *
+     * <p>（D164 / 契约 §134）**`characterKind` 变了**：它现在是建卡的可选入参（`NPC` / `FIXED_BUILDING`），
+     * 所以要冒充成**玩家卡**（`PLAYER`）会被 `40000` 拒；`userId` / `status` 仍然被忽略。
+     */
     @Test
-    void requestCannotDeclareOwnerKindOrStatus() {
+    void requestCannotDeclareOwnerStatusOrPlayerKind() {
         String token = createShopAndLogin("it_npc_forge_" + suffix);
         String other = createShopAndLogin("it_npc_forge2_" + suffix);
 
-        ResponseEntity<Map> resp = post("/api/npc-characters", Map.of(
+        // 想冒充玩家卡 → 40000（玩家卡走 /api/characters）
+        ResponseEntity<Map> forged = post("/api/npc-characters", Map.of(
                 "characterName", "想冒充的卡",
                 "gender", "M",
                 "raceId", seedRace(),
-                "userId", userIdOf(other),
-                "characterKind", "PLAYER",
-                "status", "ACTIVE"), token);
+                "characterKind", "PLAYER"), token);
+        assertThat(forged.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(forged.getBody().get("code")).isEqualTo(40000);
 
+        // 卡主与状态仍由服务端定：塞了也不认
+        ResponseEntity<Map> resp = post("/api/npc-characters", Map.of(
+                "characterName", "正常卡",
+                "gender", "M",
+                "raceId", seedRace(),
+                "userId", userIdOf(other),
+                "status", "ACTIVE"), token);
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = data(resp);
         assertThat(body.get("userId")).isEqualTo(userIdOf(token));

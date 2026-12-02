@@ -141,6 +141,8 @@ const PATH_STROKE = 'rgba(29, 78, 216, 0.98)'
 const CURRENT_RING = '#f59e0b'
 const TARGET_RING = '#7c3aed'
 const TOKEN_NPC = '#334155'
+/** 固定物建筑（D164，契约 §134）：场景物件用石灰色，与人物（NPC / 玩家）一眼分开。 */
+const TOKEN_BUILDING = '#78716c'
 const TOKEN_PLAYER = '#2563eb'
 const TOKEN_MINE = '#0ea5e9'
 const TOKEN_BUSY = '#dc2626'
@@ -363,6 +365,10 @@ function buildingColor(status: string): string {
 function tokenColor(token: BoardCanvasToken): string {
   if (token.combatStatus === 'UNFIGHTABLE') {
     return TOKEN_BUSY
+  }
+  // （D164，契约 §134）：固定物建筑是场景物件，单独一色（不是人物）。
+  if (token.characterKind === 'FIXED_BUILDING') {
+    return TOKEN_BUILDING
   }
   if (token.characterKind === 'PLAYER') {
     return token.isMine ? TOKEN_MINE : TOKEN_PLAYER

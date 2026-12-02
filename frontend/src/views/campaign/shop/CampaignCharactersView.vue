@@ -64,12 +64,18 @@ const expSubmitting = ref(false)
 /** 最近一次经验补发的回执（`expNow` 来自 `ExpAdjustView`——列表视图本身不带经验字段）。 */
 const expHint = ref('')
 
-// ---------- （D162，契约 §132）：放入 / 移除固定物建筑 ----------
-/** 放入弹窗：只要一个名字（性别 / 种族 / 立绘都走兜底——它是场景物件，不是人物）。 */
-const fixedVisible = ref(false)
-const fixedName = ref('')
+// ---------- （D164，契约 §134）：固定物建筑从卡池引入 / 移除 ----------
+/**
+ * 固定物建筑**卡池**：我名下已启用的这类卡（`GET /api/npc-characters/fixed-buildings`）。
+ *
+ * 用户口径（2026-12-02）：「任意引入」= 从已建的卡池里任选一张拉进战役；
+ * 原来那个「随手新建并放入」的入口已删除——建卡统一在「NPC 角色卡」页做。
+ */
+const fixedPool = ref<NpcCharacterView[]>([])
+const fixedPoolError = ref('')
+const fixedPickId = ref('')
 const fixedSubmitting = ref(false)
-/** 最近一次放入 / 移除的回执（持久显示，判据要能读到可见文本）。 */
+/** 最近一次引入 / 移除的回执（持久显示，判据要能读到可见文本）。 */
 const fixedHint = ref('')
 
 /** 已启用的、我名下的 NPC 卡（草稿卡加不进战役：R4 → `40902`）。 */
@@ -163,11 +169,19 @@ function npcLabel(n: NpcCharacterView): string {
 
 async function loadNpcs(): Promise<void> {
   npcError.value = ''
+  fixedPoolError.value = ''
   try {
-    myNpcs.value = (await npcApi.listMine()) ?? []
+    // 放卡下拉只要**普通 NPC**：命名空间已经含固定物建筑（D164），这里按类别再筛一次。
+    myNpcs.value = ((await npcApi.listMine()) ?? []).filter((n) => n.characterKind !== 'FIXED_BUILDING')
   } catch (e) {
     myNpcs.value = []
     npcError.value = `读不到我名下的 NPC 卡列表，放卡下拉会是空的：${errText(e)}`
+  }
+  try {
+    fixedPool.value = (await npcApi.listFixedBuildingPool()) ?? []
+  } catch (e) {
+    fixedPool.value = []
+    fixedPoolError.value = `读不到固定物建筑卡池，引入下拉会是空的：${errText(e)}`
   }
 }
 
@@ -346,26 +360,32 @@ function canRemoveFixedBuilding(row: CampaignCharacterView): boolean {
   )
 }
 
-function openFixedDialog(): void {
-  fixedName.value = ''
-  fixedHint.value = ''
-  fixedVisible.value = true
-}
+/** 卡池里还没进本战役的固定物建筑（已经在战役里的不再列，避免选到必被 40920 拒的那张）。 */
+const availableFixedBuildings = computed(() =>
+  fixedPool.value.filter((n) => !addedCharacterIds.value.has(n.characterId))
+)
 
-/** 放入：后端一次做完「建卡 + 启卡 + 拉进战役」，界面只报结果。 */
-async function doPlaceFixedBuilding(): Promise<void> {
-  const name = fixedName.value.trim()
-  if (name === '') {
-    ElMessage.warning('请填固定物建筑的名称')
+/**
+ * **引入**：把卡池里选中的那张固定物建筑拉进本战役（`POST .../characters` 带它的 characterId）。
+ *
+ * 与普通 NPC 放卡同一条拉卡实现（镜像、行动点、禁用清单全走同一份），
+ * 所以这里复用 `campaignCharacterApi.add`，不另造一套拉卡规则。
+ */
+async function doAddFixed(): Promise<void> {
+  const characterId = fixedPickId.value
+  if (!characterId) {
+    ElMessage.warning('请先在下拉里选一张我名下已启用的固定物建筑卡')
     return
   }
   fixedSubmitting.value = true
   fixedHint.value = ''
   try {
-    const placed = await campaignCharacterApi.placeFixedBuilding(campaignId.value, { characterName: name })
-    fixedHint.value = `已放入固定物建筑「${placed.characterName ?? name}」：不参与行动顺序、不可被对话 / 复活，所在格不受通行限制。`
+    const added = await campaignCharacterApi.add(campaignId.value, characterId)
+    fixedHint.value =
+      `已引入固定物建筑「${added.characterName ?? characterId}」：不参与行动顺序、不可被对话 / 复活、` +
+      '所在格不受通行限制。到战役桌面点「放置固定物建筑」把它放到地图上。'
     ElMessage.success(fixedHint.value)
-    fixedVisible.value = false
+    fixedPickId.value = ''
     await loadRows()
   } catch (e) {
     fail(e)
@@ -431,6 +451,7 @@ watch(
 
       <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" />
       <el-alert v-if="npcError" :title="npcError" type="warning" :closable="false" class="alert" />
+      <el-alert v-if="fixedPoolError" :title="fixedPoolError" type="warning" :closable="false" class="alert" />
 
       <div class="row">
         <el-select
@@ -451,9 +472,32 @@ watch(
         <el-button type="primary" :loading="acting" data-testid="cc-add-button" @click="doAdd">
           放进这个战役
         </el-button>
-        <!-- （D162，契约 §132）：固定物建筑是场景物件，单独一个入口（不占 NPC 下拉） -->
-        <el-button type="success" data-testid="cc-fixed-open" @click="openFixedDialog">
-          放入固定物建筑
+        <!--
+          （D164，契约 §134）：固定物建筑改为**从卡池引入**（不再随手新建）。
+          建卡在「NPC 角色卡」页做（种类选「固定物建筑」），这里只负责拉进本战役。
+        -->
+        <el-select
+          v-model="fixedPickId"
+          data-testid="cc-fixed-select"
+          filterable
+          clearable
+          placeholder="选一张我名下的固定物建筑卡"
+          class="w300"
+        >
+          <el-option
+            v-for="n in availableFixedBuildings"
+            :key="n.characterId"
+            :label="n.characterName"
+            :value="n.characterId"
+          />
+        </el-select>
+        <el-button
+          type="success"
+          :loading="fixedSubmitting"
+          data-testid="cc-fixed-add"
+          @click="doAddFixed"
+        >
+          引入固定物建筑
         </el-button>
         <el-text v-if="selectableNpcs.length === 0" size="small" type="warning">
           我名下还没有「已启用」的 NPC 卡：先去「NPC 角色卡」页新建并启用一张。
@@ -591,6 +635,8 @@ watch(
         启停只有<b>卡主</b>能做（契约 §18.3 R9）：所以玩家的卡在这页<b>没有</b>启停按钮——点了也会被后端拒
         <b>40302</b>。玩家的卡由玩家在「我的战役」里自己放、自己启停。
         <b>NPC 的放位不在这页做</b>：改到<b>地图编辑「放 NPC」</b>（2026-11-13 起，契约 §91.6）。
+        <b>固定物建筑</b>（契约 §134）也一样：这页只把卡<b>从卡池引入</b>战役，放位到<b>战役桌面「放置固定物建筑」</b>做；
+        这类卡在「NPC 角色卡」页新建（种类选「固定物建筑」），建完即「启用」，不进草稿。
         「恢复可战斗」（§38.3）= 店家手动把<b>不可战斗</b>的卡改回可战斗（生命 ≤ 0 时置 1）；
         「经验补发」（§38.3 / 批次 38 · §45.6）= 给本战役角色卡<b>只加经验</b>（数量必须大于 0）；
         到账后<b>只累加经验、不再自动升级</b>——经验达门槛后到战役桌面「状态」页手动升级（批次 84 / 契约 §81.1）。
@@ -639,37 +685,6 @@ watch(
           @click="submitExpAdjust"
         >
           确认补发
-        </el-button>
-      </template>
-    </el-dialog>
-
-    <!-- （D162，契约 §132）：放入固定物建筑 —— 只要一个名字 -->
-    <el-dialog v-model="fixedVisible" title="放入固定物建筑" width="520px" data-testid="cc-fixed-dialog">
-      <el-form label-width="96px">
-        <el-form-item label="名称">
-          <el-input
-            v-model="fixedName"
-            maxlength="200"
-            show-word-limit
-            data-testid="cc-fixed-name"
-            placeholder="例如「石墙」「火盆」「告示牌」"
-          />
-        </el-form-item>
-      </el-form>
-      <el-alert
-        type="info"
-        :closable="false"
-        title="固定物建筑是 NPC 角色卡的一种特殊种类（契约 §132）：不参与行动顺序结算、不写回合动作记录、不能被其它角色对话、不可被复活；所处位置不受地图格通行属性影响，死亡（生命归 0）后其它角色可以通行它所在的格。增减益默认对它不生效，需要在增减益定义里打开「可对固定物建筑生效」。"
-      />
-      <template #footer>
-        <el-button @click="fixedVisible = false">取消</el-button>
-        <el-button
-          type="primary"
-          :loading="fixedSubmitting"
-          data-testid="cc-fixed-submit"
-          @click="doPlaceFixedBuilding"
-        >
-          放入
         </el-button>
       </template>
     </el-dialog>

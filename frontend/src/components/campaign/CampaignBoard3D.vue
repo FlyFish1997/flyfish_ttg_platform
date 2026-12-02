@@ -340,6 +340,8 @@ const COLOR_BUILDING_DESTROYED = 0xcbd5e1
 const BUILDING_TOP_Y = 0.56
 const COLOR_TOKEN_NPC = 0xef4444
 const COLOR_TOKEN_PLAYER = 0x3b82f6
+// （D164，契约 §134）固定物建筑：场景物件用石灰色，与人物分开
+const COLOR_TOKEN_BUILDING = 0x78716c
 const COLOR_TOKEN_CURRENT = 0xf59e0b
 const COLOR_BG = 0xf4f6fa
 
@@ -768,11 +770,14 @@ function rebuildScene(): void {
       worldZ(token.rowNo)
     )
 
+    // （D164，契约 §134）：固定物建筑是场景物件，用石灰底色，与人物（NPC / 玩家）分开。
     const bodyColor = token.isCurrent
       ? COLOR_TOKEN_CURRENT
-      : token.characterKind === 'NPC'
-        ? COLOR_TOKEN_NPC
-        : COLOR_TOKEN_PLAYER
+      : token.characterKind === 'FIXED_BUILDING'
+        ? COLOR_TOKEN_BUILDING
+        : token.characterKind === 'NPC'
+          ? COLOR_TOKEN_NPC
+          : COLOR_TOKEN_PLAYER
     // 脚下底座：扁圆柱（高度 0.04），颜色区分 NPC / 玩家 / 当前行动者
     const baseMat = new THREE_.MeshLambertMaterial({ color: bodyColor })
     const baseDisc = new THREE_.Mesh(

@@ -466,21 +466,32 @@ export interface CopyableNpcView {
  * 请求体里**没有**上限与资源点当前值字段（§25.2 末段）。
  */
 export interface NpcCharacterCreateRequest {
+  /**
+   * 角色种类（D164 / 契约 §134）：`NPC`（缺省）或 `FIXED_BUILDING`。
+   *
+   * 传 `FIXED_BUILDING` 时 `gender` / `raceId` 都可不传（后端按种类判必填，
+   * 缺省性别 `U`、种族空）；建出来的卡**直接是「启用」**。
+   */
+  characterKind?: 'NPC' | 'FIXED_BUILDING'
   characterName: string
   /**
    * （契约 §4.1）：**必填**（`@NotBlank`）；缺失 / 空白 → `400/40000`。
    *
    * 为什么要收紧：默认立绘按「种族 × 性别」选图（§1.3），性别空着就只能一律走兜底图，
    * 「人类女精灵男各不相同」这个交付要求根本表达不出来。改卡（PUT）仍可空。
+   *
+   * （D164 / 契约 §134）**按种类判**：`characterKind = FIXED_BUILDING` 时不要求（可省略）。
    */
-  gender: string
+  gender?: string
   /**
    * （契约 §4.1）：**必填**（`@NotBlank`），理由同上（默认立绘按种族选图）。
    *
    * ⚠️ 与 `GET /api/race-attrs` 的读法无关：种族值仍按 `raceId` 精确匹配、匹配不到一律按 0
    * （§25.1），这里只是把这个 ID 变成必填。
+   *
+   * （D164 / 契约 §134）同性别：`FIXED_BUILDING` 时不要求。
    */
-  raceId: string
+  raceId?: string
   professionId?: string
   portraitUrl?: string
   background?: string
