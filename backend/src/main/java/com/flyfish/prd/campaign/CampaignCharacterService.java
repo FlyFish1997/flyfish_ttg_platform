@@ -141,6 +141,12 @@ public class CampaignCharacterService {
                 request.characterId(), userId);
         requireCallerMayPlace(campaign, character, userId);                                      // ④ 40411
         requireCharacterActive(character, "放进战役");                                            // ⑤ 40902
+        // ⑤-2（D164 追加 / 契约 §137）：**固定物建筑每次引入都新建一个实例**——
+        // 用户口径「同一个固定物建筑在同场战役中可以被多次引入」。实例有独立 character_id，
+        // 位置 / 生命值 / 战斗状态各自独立；模板留在卡池里可再次引入。
+        if (CharacterKinds.FIXED_BUILDING.equals(character.getCharacterKind())) {
+            character = characterService.createFixedBuildingInstance(character, userId);
+        }
         if (repository.existsByCampaignIdAndCharacterId(campaignId, character.getCharacterId())) { // ⑥ 40920
             throw new BizException(ErrorCode.CARD_ALREADY_IN_CAMPAIGN);
         }

@@ -298,9 +298,12 @@ class CharacterCloneFlowTest extends AbstractApiTest {
                 .as("不复制角色状态").isEqualTo(0);
         assertThat(count("select count(*) from public.t_operation_log"))
                 .as("复制不写操作日志（§43.1 不做清单）").isEqualTo(logsBefore);
-        assertThat(count("select count(*) from information_schema.columns"
-                        + " where table_name = 'T_CHARACTER' and column_name = 'SOURCE_CHARACTER_ID'"))
-                .as("不记来源：T_CHARACTER 没有 source_character_id 列").isEqualTo(0);
+        // （D164 追加 / 契约 §137）：`source_character_id` 现在给**固定物建筑实例**用；
+        // NPC 卡的「复制」不记来源，所以复制品这一列必须为空。
+        assertThat(jdbc.queryForObject(
+                "select source_character_id from public.t_character where character_id = ?",
+                String.class, copyId))
+                .as("复制不记来源：NPC 复制品的 source_character_id 为空").isNull();
     }
 
     /**

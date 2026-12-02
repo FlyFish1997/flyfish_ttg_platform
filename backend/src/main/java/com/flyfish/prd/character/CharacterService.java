@@ -314,6 +314,61 @@ public class CharacterService {
     }
 
     /**
+     * 从一张固定物建筑**模板**复制出一个**实例**（D164 追加 / 契约 §137）。
+     *
+     * <p>用户口径：「同一个固定物建筑在同场战役中可以被多次引入，地图编辑时也是同样道理，可以多次放置」。
+     * 每次引入 / 每次在地图上放置都新建一个实例（独立的 `character_id`），
+     * 于是位置行、生命值、战斗状态都天然各自独立；模板留在卡池里，可再次复制。
+     *
+     * <p>实例只复制**卡面**（身份 / 数值 / 三态立绘 / 介绍），不复制天赋 / 技能 / 物品——
+     * 场景物件不需要随身携带的内容。生命 / 精神 / 体力 / 行动点按上限回满（新放下的物件是完好的）。
+     */
+    @Transactional
+    public CharacterEntity createFixedBuildingInstance(CharacterEntity template, String ownerId) {
+        if (!CharacterKinds.FIXED_BUILDING.equals(template.getCharacterKind())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "只有固定物建筑可以创建实例");
+        }
+        CharacterEntity copy = new CharacterEntity();
+        copy.setCharacterId(UserService.newId());
+        copy.setUserId(ownerId);
+        copy.setCharacterKind(CharacterKinds.FIXED_BUILDING);
+        copy.setSourceCharacterId(template.getCharacterId());
+        copy.setCharacterName(template.getCharacterName());
+        copy.setGender(template.getGender());
+        copy.setRaceId(template.getRaceId());
+        copy.setProfessionId(template.getProfessionId());
+        copy.setPortraitUrl(template.getPortraitUrl());
+        copy.setPortraitLowUrl(template.getPortraitLowUrl());
+        copy.setPortraitDeadUrl(template.getPortraitDeadUrl());
+        copy.setBackground(template.getBackground());
+        copy.setLevel(template.getLevel());
+        copy.setProfessionLevel(template.getProfessionLevel());
+        copy.setStrength(template.getStrength());
+        copy.setConstitution(template.getConstitution());
+        copy.setSpirit(template.getSpirit());
+        copy.setAgility(template.getAgility());
+        copy.setCharm(template.getCharm());
+        copy.setStatus(CharacterStatuses.CHARACTER_ACTIVE);
+        LocalDateTime now = LocalDateTime.now();
+        copy.setCreatedAt(now);
+        copy.setUpdatedAt(now);
+        // 上限按公式重算，当前值回满（新实例是完好的场景物件）。
+        CharacterCapService.Caps caps = capService.recomputeFor(copy);
+        copy.setHealthPoint(caps.maxHealthPoint());
+        copy.setSpiritPoint(caps.maxSpiritPoint());
+        int level = copy.getLevel() == null ? 0 : Math.max(0, copy.getLevel());
+        int agility = copy.getAgility() == null ? 0 : Math.max(0, copy.getAgility());
+        int maxStamina = level * 2 + agility;
+        copy.setMaxStaminaPoint(maxStamina);
+        copy.setStaminaPoint(maxStamina);
+        copy.setActionPoint(progressService.actionPointCapOf(
+                copy.getLevel(), copy.getProfessionId(), copy.getProfessionLevel()));
+        // 必须 flush：紧接着的镜像 / 位置逻辑用 JdbcTemplate 读这张卡，
+        // 延迟插入会让它们读不到实例（镜像被跳过、通行判定把建筑当普通角色）。
+        return repository.saveAndFlush(copy);
+    }
+
+    /**
      * 建卡时允许的**种类**（D164 / 契约 §134）：只收 `NPC` / `FIXED_BUILDING`，
      * 缺省 `NPC`。其它值（含 `PLAYER`，玩家卡走自己的端点）→ `40000`。
      */
@@ -749,13 +804,17 @@ public class CharacterService {
      */
     @Transactional(readOnly = true)
     public List<CharacterEntity> listMine(String userId) {
-        return listMineOfKinds(userId, CharacterKinds.NPC_LINE);
+        // （D164 追加 / 契约 §137）：排除固定物建筑**实例**——列表只列可被再次引入的模板。
+        return repository.findByUserIdAndCharacterKindInAndSourceCharacterIdIsNullOrderByCreatedAtDesc(
+                userId, CharacterKinds.NPC_LINE);
     }
 
     /** 「我名下的某类卡」：**卡主=我 且 类别匹配**，两条一起过滤（过滤在查询里，不靠调用方记得）。 */
     @Transactional(readOnly = true)
     public List<CharacterEntity> listMine(String userId, String kind) {
-        return repository.findByUserIdAndCharacterKindOrderByCreatedAtDesc(userId, kind);
+        // 同 {@link #listMine(String)}：实例不进列表 / 卡池，模板才可反复挑选。
+        return repository.findByUserIdAndCharacterKindAndSourceCharacterIdIsNullOrderByCreatedAtDesc(
+                userId, kind);
     }
 
     /** 「我名下**这类**卡」：类别是**一组**码值（NPC 线 = NPC + 固定物建筑）。 */

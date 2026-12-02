@@ -1230,7 +1230,15 @@ export const mapApi = {  /** 建图：服务端**一次性生成 n×m 个格子*
    * （批次 74 / D94）图上角色标记：`status = ON_MAP` 的位置行 + 角色名。
    * 地图编辑页画 ◆ 用；「放 / 移 / 离场」仍走 {@link positionApi}（判定只有后端一份实现）。
    */
-  characters: (mapId: string) => http.get<MapCharacterView[]>(`/api/maps/${mapId}/characters`)
+  characters: (mapId: string) => http.get<MapCharacterView[]>(`/api/maps/${mapId}/characters`),
+
+  /**
+   * （D164 追加 / 契约 §137）在地图编辑里**放置固定物建筑**：每次调用从模板新建一个实例。
+   *
+   * 所以同一张模板可以点多次、落到多个格子（用户口径「地图编辑时也是同样道理，可以多次放置」）。
+   */
+  placeFixedBuilding: (mapId: string, body: { characterId: string; rowNo: number; colNo: number }) =>
+    http.post<PositionView>(`/api/maps/${mapId}/fixed-building-place`, body)
 }
 
 export const buildingApi = {

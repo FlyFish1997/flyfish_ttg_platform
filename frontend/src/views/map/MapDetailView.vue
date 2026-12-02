@@ -595,17 +595,26 @@ async function onCanvasNpcCell(payload: { rowNo: number; colNo: number }): Promi
   }
   acting.value = true
   try {
-    const placed = await positionApi.place(characterId, {
-      mapId: props.mapId,
-      rowNo: payload.rowNo,
-      colNo: payload.colNo
-    })
     const card = npcById.value.get(characterId)
+    // （D164 追加 / 契约 §137）固定物建筑：**每次放置新建一个实例**——可以反复点同一张模板，
+    // 落到不同格子（用户口径「地图编辑时也是同样道理，可以多次放置」）。
+    const placed =
+      card?.characterKind === 'FIXED_BUILDING'
+        ? await mapApi.placeFixedBuilding(props.mapId, {
+            characterId,
+            rowNo: payload.rowNo,
+            colNo: payload.colNo
+          })
+        : await positionApi.place(characterId, {
+            mapId: props.mapId,
+            rowNo: payload.rowNo,
+            colNo: payload.colNo
+          })
     const label = card?.characterName ?? characterId
     // 固定物建筑不扣体力（口径 §134 / §132）：别给它显示体力，否则用户以为"建筑也走体力"。
     ElMessage.success(
       card?.characterKind === 'FIXED_BUILDING'
-        ? `${label} 已放在 (${placed.rowNo}, ${placed.colNo})`
+        ? `${label} 已放在 (${placed.rowNo}, ${placed.colNo})（可以继续点其它格子放置更多）`
         : `${label} 已站在 (${placed.rowNo}, ${placed.colNo})；体力 ${placed.staminaPoint ?? '—'} / ${placed.maxStaminaPoint ?? '—'}`
     )
     await loadMapCharacters()

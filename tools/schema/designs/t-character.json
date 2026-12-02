@@ -7,6 +7,7 @@
     { "name": "character_id", "desc": "角色卡ID", "type": "字符型", "length": 32 },
     { "name": "user_id", "desc": "卡主（存用户表的 user_id；玩家角色的卡主是玩家，NPC 的卡主是创建它的店家）", "type": "字符型", "length": 32 },
     { "name": "character_kind", "desc": "角色类别：玩家角色 / NPC（取字典 CHARACTER_KIND）", "type": "字符型", "length": 64 },
+    { "name": "source_character_id", "desc": "来源模板卡（固定物建筑实例用：从哪张模板卡复制而来；模板本身为空）", "type": "字符型", "length": 32 },
     { "name": "character_name", "desc": "角色名（姓名）", "type": "字符型", "length": 200 },
     { "name": "race_id", "desc": "种族（存种族表的 race_id）", "type": "字符型", "length": 32 },
     { "name": "gender", "desc": "性别（取字典 GENDER）", "type": "字符型", "length": 64 },

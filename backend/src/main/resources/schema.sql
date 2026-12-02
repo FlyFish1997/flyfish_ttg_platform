@@ -1572,6 +1572,7 @@ create table if not exists public.t_character (
     character_id varchar(32) not null,
     user_id varchar(32),
     character_kind varchar(64),
+    source_character_id varchar(32),
     character_name varchar(200),
     race_id varchar(32),
     gender varchar(64),
@@ -1612,6 +1613,7 @@ comment on table public.t_character is '角色卡（玩家角色与 NPC 共用�
 comment on column public.t_character.character_id is '角色卡ID';
 comment on column public.t_character.user_id is '卡主（存用户表的 user_id；玩家角色的卡主是玩家，NPC 的卡主是创建它的店家）';
 comment on column public.t_character.character_kind is '角色类别：玩家角色 / NPC（取字典 CHARACTER_KIND）';
+comment on column public.t_character.source_character_id is '来源模板卡（固定物建筑实例用：从哪张模板卡复制而来；模板本身为空）';
 comment on column public.t_character.character_name is '角色名（姓名）';
 comment on column public.t_character.race_id is '种族（存种族表的 race_id）';
 comment on column public.t_character.gender is '性别（取字典 GENDER）';

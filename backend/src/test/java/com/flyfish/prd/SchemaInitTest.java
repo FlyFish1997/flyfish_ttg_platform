@@ -1339,6 +1339,7 @@ class SchemaInitTest {
         assertThat(number(characterColumn("CHARACTER_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
         assertThat(number(characterColumn("USER_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
         assertThat(number(characterColumn("CHARACTER_KIND"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(64);
+        assertThat(number(characterColumn("SOURCE_CHARACTER_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
         assertThat(number(characterColumn("CHARACTER_NAME"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(200);
         assertThat(number(characterColumn("RACE_ID"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
         assertThat(number(characterColumn("GENDER"), "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(64);
@@ -1374,6 +1375,7 @@ class SchemaInitTest {
                 "角色卡ID",
                 "卡主（存用户表的 user_id；玩家角色的卡主是玩家，NPC 的卡主是创建它的店家）",
                 "角色类别：玩家角色 / NPC（取字典 CHARACTER_KIND）",
+                "来源模板卡（固定物建筑实例用：从哪张模板卡复制而来；模板本身为空）",
                 "角色名（姓名）",
                 "种族（存种族表的 race_id）",
                 "性别（取字典 GENDER）",
@@ -3298,7 +3300,8 @@ class SchemaInitTest {
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
                 // （D162，契约 §132）：T_BUFF.affect_building 1 列 → 1055 + 1 = 1056（表仍 81）。
                 // （D165，契约 §135）：T_CHARACTER 与 T_CAMPAIGN_CHARACTER_SNAPSHOT 各 2 列 → 1056 + 4 = 1060。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1060);
+                // （D164 追加，契约 §137）：T_CHARACTER.source_character_id 1 列 → 1060 + 1 = 1061。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1061);
     }
 
     /**

@@ -172,6 +172,26 @@ public class FixedBuildingService {
     }
 
     /**
+     * **地图编辑里放置固定物建筑**（D164 追加 / 契约 §137）：每次放置新建一个实例，再按位置规则落位。
+     *
+     * <p>模板可以被反复放置：实例有独立 `character_id`，所以同一张模板能落出多件场景物件。
+     * 位置规则（越界 / 同格占用 / 进出建筑）仍走 {@link PositionService#place}；
+     * 地图必须是调用者自己的图（位置端点的既有判定）。
+     */
+    @Transactional
+    public com.flyfish.prd.position.PositionDtos.PositionView placeOnMapAsInstance(
+            String mapId, String operatorId, String templateCharacterId, Integer rowNo, Integer colNo) {
+        CharacterEntity template = characterService.requireOwnedByAnyKind(
+                templateCharacterId, operatorId);                              // 40302 / 40406
+        if (!CharacterKinds.FIXED_BUILDING.equals(template.getCharacterKind())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "只有固定物建筑可以这样放置"); // 40000
+        }
+        CharacterEntity instance = characterService.createFixedBuildingInstance(template, operatorId);
+        // 位置端点会再判一次地图归属（店家自己的图）；失败时连同实例一起回滚。
+        return positionService.place(instance.getCharacterId(), operatorId, mapId, rowNo, colNo);
+    }
+
+    /**
      * 目标图必须属于**本战役所挂剧本**的某一章（越界 / 不存在 / 别家剧本的图同一个答案 40407）。
      *
      * <p>用 {@code mapId} 为空时报 40000：这是缺参数，不是「看不见这张图」。

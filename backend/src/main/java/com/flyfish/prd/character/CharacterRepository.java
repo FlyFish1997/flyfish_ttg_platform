@@ -23,4 +23,17 @@ public interface CharacterRepository extends JpaRepository<CharacterEntity, Stri
      */
     List<CharacterEntity> findByUserIdAndCharacterKindInOrderByCreatedAtDesc(String userId,
                                                                             List<String> characterKinds);
+
+    /**
+     * 同上，但**排除「固定物建筑实例」**（D164 追加 / 契约 §137）。
+     *
+     * <p>列表 / 卡池 / 下拉只列**模板**：实例是引入战役或在地图上放置时复制出来的场景物件，
+     * 不该再出现在「我的角色卡」与「卡池」里被重复挑选。
+     */
+    List<CharacterEntity> findByUserIdAndCharacterKindInAndSourceCharacterIdIsNullOrderByCreatedAtDesc(
+            String userId, List<String> characterKinds);
+
+    /** 同上，单个类别（卡池 = 固定物建筑模板）。 */
+    List<CharacterEntity> findByUserIdAndCharacterKindAndSourceCharacterIdIsNullOrderByCreatedAtDesc(
+            String userId, String characterKind);
 }

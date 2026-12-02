@@ -34,6 +34,18 @@ public final class FixedBuildingDtos {
     public record AdjustFixedBuildingHealthRequest(Integer healthPoint) {
     }
 
+    /**
+     * 地图编辑里**放置固定物建筑**（D164 追加 / 契约 §137）：每次放置都新建一个实例。
+     *
+     * <p>`characterId` 是**模板**卡；`rowNo` / `colNo` 是目标格。
+     */
+    public record MapPlaceFixedBuildingRequest(
+            @jakarta.validation.constraints.NotBlank
+            @jakarta.validation.constraints.Size(max = 32) String characterId,
+            Integer rowNo,
+            Integer colNo) {
+    }
+
     /** 调整生命值后的回执（合同一句：改了谁、改成多少、上限多少、战斗状态变成什么）。 */
     public record FixedBuildingHealthView(
             String campaignCharacterId,

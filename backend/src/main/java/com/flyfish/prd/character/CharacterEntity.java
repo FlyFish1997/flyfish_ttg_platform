@@ -157,6 +157,13 @@ public class CharacterEntity {
     private String background;
 
 
+    /**
+     * 来源模板卡（D164 追加 / 契约 §137）：固定物建筑**实例**记录它从哪张模板卡复制而来；
+     * 模板本身为空。引入战役 / 地图编辑放置都**新建实例**，所以同一模板可以被多次引入 / 多次放置。
+     */
+    @Column(name = "SOURCE_CHARACTER_ID", length = 32)
+    private String sourceCharacterId;
+
     @Column(name = "PORTRAIT_URL", length = 500)
     private String portraitUrl;
 
@@ -250,6 +257,14 @@ public class CharacterEntity {
 
     public void setBackground(String background) {
         this.background = background;
+    }
+
+    public String getSourceCharacterId() {
+        return sourceCharacterId;
+    }
+
+    public void setSourceCharacterId(String sourceCharacterId) {
+        this.sourceCharacterId = sourceCharacterId;
     }
 
     public String getPortraitUrl() {

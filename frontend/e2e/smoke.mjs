@@ -33547,6 +33547,22 @@ await check(
       `该行类别应显示「固定物建筑」：实际「${(await row.innerText()) ?? ''}」`
     )
 
+    // ---------- ③-1 同一张模板可以**再次引入**（D164 追加 / 契约 §137） ----------
+    await fixedSelect.click()
+    await page.locator('.el-select-dropdown__item').filter({ hasText: buildingName }).first().click()
+    await page.locator('[data-testid="cc-fixed-add"]').click()
+    // 以接口为准：同一模板引入两次 → 本战役两行（UI 刷新时序不作为判据）
+    let introducedTwice = false
+    for (let i = 0; i < 20; i++) {
+      const list = await b31Ok(page, `/api/campaigns/${campaignId}/characters`, 'GET', undefined, '读战役角色卡')
+      if ((list ?? []).filter((r) => r.characterName === buildingName).length >= 2) {
+        introducedTwice = true
+        break
+      }
+      await page.waitForTimeout(500)
+    }
+    must(introducedTwice, '同一张固定物建筑模板应当能第二次引入（本战役出现两行）')
+
     // ---------- ③-2 调整生命值：10 → 回执带新值；0 → 「不可战斗」 ----------
     await row.locator('[data-testid="cc-fixed-health"]').click()
     await page.locator('[data-testid="cc-fixed-health-dialog"]').waitFor({ state: 'visible', timeout: 15000 })
@@ -33612,13 +33628,27 @@ await check(
     await editorCanvas.click({
       position: { x: ((1 + 0.5) / 3) * editorGeom.w, y: ((0 + 0.5) / 3) * editorGeom.h }
     })
-    await page.waitForFunction(
-      (want) =>
-        ((document.querySelector('[data-testid="map-npc-onmap"]')?.textContent ?? '')
-          .replace(/\s+/g, '')
-          .includes(want)),
-      '(0,1)',
-      { timeout: 20000 }
+    // 地图编辑走实例化：模板本身不会获得位置，所以判据看「图上角色标记」里出现该名字的实例。
+    let mapPlaced = false
+    for (let i = 0; i < 20; i++) {
+      const marks = await b31Ok(page, `/api/maps/${fresh.mapId}/characters`, 'GET', undefined, '读图上角色')
+      if ((marks ?? []).some((m) => m.characterName === buildingName && m.rowNo === 0 && m.colNo === 1)) {
+        mapPlaced = true
+        break
+      }
+      await page.waitForTimeout(500)
+    }
+    must(mapPlaced, '地图编辑应当出现一个落在 (0,1) 的固定物建筑实例')
+    // 同一张模板再点另一格 = 第二个实例（地图编辑同样可以多次放置）
+    await editorCanvas.click({
+      position: { x: ((2 + 0.5) / 3) * editorGeom.w, y: ((1 + 0.5) / 3) * editorGeom.h }
+    })
+    await page.waitForTimeout(800)
+    const mapMarks = await b31Ok(page, `/api/maps/${fresh.mapId}/characters`, 'GET', undefined, '读图上角色')
+    const sameName = (mapMarks ?? []).filter((m) => m.characterName === buildingName)
+    must(
+      sameName.some((m) => m.rowNo === 1 && m.colNo === 2),
+      `第二次放置应产生一个新实例并落在 (1,2)：实际 ${JSON.stringify(sameName)}`
     )
 
     const settledResp = await apiProbe(page, `/api/campaigns/${campaignId}/initiative`, 'POST', {})

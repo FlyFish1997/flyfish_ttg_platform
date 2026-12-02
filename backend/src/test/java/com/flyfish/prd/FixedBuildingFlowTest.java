@@ -108,6 +108,12 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         String ccid = view.get("campaignCharacterId").toString();
         assertThat(view.get("characterKind")).isEqualTo("FIXED_BUILDING");
         assertThat(view.get("status")).as("引入即在用").isEqualTo("ACTIVE");
+        // （D164 追加 / 契约 §137）：引入 = 从模板复制一个**实例**，行的 characterId 不再是模板
+        String instanceId = view.get("characterId").toString();
+        assertThat(instanceId).as("引入产生独立实例").isNotEqualTo(characterId);
+        assertThat(jdbc.queryForObject(
+                "select source_character_id from public.t_character where character_id = ?",
+                String.class, instanceId)).as("实例记录来源模板").isEqualTo(characterId);
 
         // 放置：(1,1)
         ResponseEntity<Map> placed = post(
@@ -118,7 +124,7 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_character_position"
                         + " where character_id = ? and map_id = ? and row_no = 1 and col_no = 1 and status = 'ON_MAP'",
-                Integer.class, characterId, world.mapId)).as("位置行应当落在该格").isEqualTo(1);
+                Integer.class, instanceId, world.mapId)).as("位置行应当落在该格").isEqualTo(1);
 
         // 别家剧本的图 → 40407
         World other = newWorld("place-other");
@@ -139,7 +145,7 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         // 移除同时把它从图上撤走：位置行置「已离场」，否则会继续占格挡人（看不见的墙）
         assertThat(jdbc.queryForObject(
                 "select status from public.t_character_position where character_id = ? and map_id = ?",
-                String.class, characterId, world.mapId)).as("移除后位置行不再占格").isEqualTo("OFF_MAP");
+                String.class, instanceId, world.mapId)).as("移除后位置行不再占格").isEqualTo("OFF_MAP");
 
         // 普通 NPC 卡走这个端点 → 40000（这个口子只服务固定物建筑）
         String npc = newNpcCard(world.token, "普通NPC");
@@ -167,14 +173,23 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         jdbc.update("update public.t_map_cell set passable = 0 where map_id = ? and row_no = 0 and col_no = 0",
                 world.mapId);
 
-        ResponseEntity<Map> placed = put("/api/characters/" + characterId + "/position",
-                body("mapId", world.mapId, "rowNo", 0, "colNo", 0), world.token);
-        assertThat(placed.getStatusCode()).as("地图编辑器里应当能放置固定物建筑：%s", placed.getBody())
+        // （D164 追加 / 契约 §137）：同一张模板可以**多次放置**——每次新建一个实例。
+        ResponseEntity<Map> first = post("/api/maps/" + world.mapId + "/fixed-building-place",
+                body("characterId", characterId, "rowNo", 0, "colNo", 0), world.token);
+        assertThat(first.getStatusCode()).as("地图编辑器里应当能放置固定物建筑：%s", first.getBody())
+                .isEqualTo(HttpStatus.OK);
+        ResponseEntity<Map> second = post("/api/maps/" + world.mapId + "/fixed-building-place",
+                body("characterId", characterId, "rowNo", 1, "colNo", 1), world.token);
+        assertThat(second.getStatusCode()).as("同一张模板第二次放置也应当成功：%s", second.getBody())
                 .isEqualTo(HttpStatus.OK);
         assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_character_position"
-                        + " where character_id = ? and map_id = ? and row_no = 0 and col_no = 0 and status = 'ON_MAP'",
-                Integer.class, characterId, world.mapId)).as("位置行应当落在该格").isEqualTo(1);
+                "select count(*) from public.t_character where source_character_id = ?",
+                Integer.class, characterId)).as("两次放置产生两个实例").isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_position p"
+                        + " join public.t_character c on c.character_id = p.character_id"
+                        + " where c.source_character_id = ? and p.map_id = ? and p.status = 'ON_MAP'",
+                Integer.class, characterId, world.mapId)).as("两个实例各自占一格").isEqualTo(2);
 
         // 下拉候选来自「我的 NPC 列表」：这张卡必须在里面（否则界面选不到）
         List<Map<String, Object>> up = dataList(get("/api/npc-characters", world.token));
@@ -261,6 +276,39 @@ class FixedBuildingFlowTest extends AbstractApiTest {
                 "/api/campaigns/" + world.campaignId + "/characters/" + ccid + "/fixed-building-health",
                 body("healthPoint", 1), world.player);
         assertThat(byPlayer.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    /**
+     * **同一张模板可以多次引入**（D164 追加 / 契约 §137）：每次引入新建实例，位置各自独立。
+     */
+    @Test
+    void sameFixedBuildingCanBeIntroducedMultipleTimes() {
+        World world = newWorld("multi");
+        String template = newFixedBuildingCard(world.token, "重复石墙");
+
+        String first = introduceCard(world, template);
+        String second = introduceCard(world, template);
+        assertThat(first).as("两次引入是两个战役角色行").isNotEqualTo(second);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_campaign_character cc"
+                        + " join public.t_character c on c.character_id = cc.character_id"
+                        + " where cc.campaign_id = ? and c.source_character_id = ?",
+                Integer.class, world.campaignId, template)).as("同一模板两个实例").isEqualTo(2);
+
+        // 两个实例可以放到不同格（位置按实例独立）
+        post("/api/campaigns/" + world.campaignId + "/characters/" + first + "/fixed-building-place",
+                body("mapId", world.mapId, "rowNo", 0, "colNo", 0), world.token);
+        post("/api/campaigns/" + world.campaignId + "/characters/" + second + "/fixed-building-place",
+                body("mapId", world.mapId, "rowNo", 1, "colNo", 1), world.token);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_position p"
+                        + " join public.t_character c on c.character_id = p.character_id"
+                        + " where c.source_character_id = ? and p.map_id = ? and p.status = 'ON_MAP'",
+                Integer.class, template, world.mapId)).as("两个实例各自占一格").isEqualTo(2);
+
+        // 卡池里模板仍在（实例不进卡池），所以还能继续引入
+        assertThat(dataList(get("/api/npc-characters/fixed-buildings", world.token)).stream()
+                .map(row -> row.get("characterId")).toList()).contains(template);
     }
 
     // ==================== 3. 不参与行动顺序 / 不写回合记录 ====================
