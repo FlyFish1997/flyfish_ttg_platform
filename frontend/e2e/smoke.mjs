@@ -33506,11 +33506,17 @@ await check(
     // 种类单选：点「固定物建筑」（文案走字典 CHARACTER_KIND）
     await fixedDialog.locator('[data-testid="npc-kind-radio"]').getByText('固定物建筑').click()
     await fixedDialog.getByPlaceholder('角色名（必填）').fill(buildingName)
-    // 选了这个种类之后，种族 / 性别两个必填项**整块收起**（不再挡「创建」）
+    // （D164 修订 / 用户 2026-12-03）固定物建筑是 NPC 卡的子类：拥有全部属性，
+    // 所以这里与建 NPC 一样选性别 / 种族，并给它一份基础数值（生命上限才 > 0，便于后面调生命值）。
     must(
-      (await fixedDialog.locator('[data-testid="npc-gender-select"]').count()) === 0,
-      '固定物建筑建卡不该要求性别'
+      (await fixedDialog.locator('[data-testid="npc-gender-select"]').count()) === 1,
+      '固定物建筑建卡也必须有性别（子类拥有 NPC 卡全部属性）'
     )
+    await fillNpcRequiredPickers(page, fixedDialog, buildingName)
+    await typeInto(fixedDialog.locator('[data-testid="npc-level-input"] input'), '1')
+    for (const key of ['strength', 'constitution', 'spirit', 'agility', 'charm']) {
+      await typeInto(fixedDialog.locator(`[data-testid="npc-attr-${key}"] input`), '2')
+    }
     await fixedDialog.getByRole('button', { name: '创建' }).click()
     await fixedDialog.waitFor({ state: 'hidden', timeout: 20000 })
     const poolRow = page.locator('.el-table__row').filter({ hasText: buildingName }).first()
@@ -33539,6 +33545,27 @@ await check(
     must(
       ((await row.innerText()) ?? '').includes('固定物建筑'),
       `该行类别应显示「固定物建筑」：实际「${(await row.innerText()) ?? ''}」`
+    )
+
+    // ---------- ③-2 调整生命值：10 → 回执带新值；0 → 「不可战斗」 ----------
+    await row.locator('[data-testid="cc-fixed-health"]').click()
+    await page.locator('[data-testid="cc-fixed-health-dialog"]').waitFor({ state: 'visible', timeout: 15000 })
+    await typeInto(page.locator('[data-testid="cc-fixed-health-input"] input'), '10')
+    await page.locator('[data-testid="cc-fixed-health-submit"]').click()
+    await page.locator('[data-testid="cc-fixed-health-hint"]').waitFor({ state: 'visible', timeout: 20000 })
+    let healthHint = ((await page.locator('[data-testid="cc-fixed-health-hint"]').innerText()) ?? '').replace(/\s+/g, '')
+    must(healthHint.includes('10'), `生命值回执应带新值：实际「${healthHint}」`)
+
+    // 0 = 死亡：同时置「不可战斗」
+    await row.locator('[data-testid="cc-fixed-health"]').click()
+    await page.locator('[data-testid="cc-fixed-health-dialog"]').waitFor({ state: 'visible', timeout: 15000 })
+    await typeInto(page.locator('[data-testid="cc-fixed-health-input"] input'), '0')
+    await page.locator('[data-testid="cc-fixed-health-submit"]').click()
+    await page.waitForTimeout(800)
+    healthHint = ((await page.locator('[data-testid="cc-fixed-health-hint"]').innerText()) ?? '').replace(/\s+/g, '')
+    must(
+      healthHint.includes('不可战斗'),
+      `生命值归零后应显示「不可战斗」：实际「${healthHint}」`
     )
 
     // ---------- ④ API 级：这一行确实是 FIXED_BUILDING，且结算后 turnOrder 仍空 ----------

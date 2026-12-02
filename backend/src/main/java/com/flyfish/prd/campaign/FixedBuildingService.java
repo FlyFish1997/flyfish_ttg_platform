@@ -5,10 +5,14 @@ import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.character.CharacterService;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.battle.CombatStatuses;
+import com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager;
 import com.flyfish.prd.position.PositionService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
 
 /**
  * 战役内「引入 / 移除 / 放置固定物建筑」（D164，契约 §134）。
@@ -35,17 +39,20 @@ public class FixedBuildingService {
     private final CampaignCharacterService campaignCharacterService;
     private final CharacterService characterService;
     private final PositionService positionService;
+    private final CampaignSnapshotManager campaignSnapshotManager;
     private final JdbcTemplate jdbc;
 
     public FixedBuildingService(CampaignService campaignService,
                                 CampaignCharacterService campaignCharacterService,
                                 CharacterService characterService,
                                 PositionService positionService,
+                                CampaignSnapshotManager campaignSnapshotManager,
                                 JdbcTemplate jdbc) {
         this.campaignService = campaignService;
         this.campaignCharacterService = campaignCharacterService;
         this.characterService = characterService;
         this.positionService = positionService;
+        this.campaignSnapshotManager = campaignSnapshotManager;
         this.jdbc = jdbc;
     }
 
@@ -116,6 +123,52 @@ public class FixedBuildingService {
         // 走「战役级放置」而不是 `place`：地图归属已按本战役剧本判过，
         // 位置端点那层「店家自己的图」会把别人分享的剧本错拒。
         return positionService.placeForCampaign(card.getCharacterId(), mapId, rowNo, colNo);
+    }
+
+    /**
+     * **调整固定物建筑的生命值**（D164 追加 / 契约 §136）：店家 / 管理员，本战役店家。
+     *
+     * <p>只改**生效生命值**（走 `CampaignSnapshotManager#writeHealth` 的唯一分流点：
+     * 固定物建筑有镜像 → 写副本，实际卡不动）；
+     * 生命值归 0 → 本战役行置「不可战斗」，> 0 → 置「可战斗」。
+     * `healthPoint` 必须非空、≥ 0，且不超过**生效上限**（上限 ≤ 0 时只校验非负）。
+     */
+    @Transactional
+    public FixedBuildingDtos.FixedBuildingHealthView adjustHealth(
+            String campaignId, String campaignCharacterId, String operatorId, Integer healthPoint) {
+        CampaignEntity campaign = campaignService.requireVisibleCampaign(campaignId, operatorId);  // 40411
+        if (!campaign.getShopId().equals(operatorId)) {
+            throw new BizException(ErrorCode.NOT_OWNER, "只能调整自己开的战役里固定物建筑的生命值");  // 40302
+        }
+        CampaignCharacterEntity row = campaignCharacterService.requireRowOfCampaign(
+                campaignId, campaignCharacterId);                                                  // 40414
+        CharacterEntity card = characterService.requireOwnedByAnyKind(
+                row.getCharacterId(), operatorId);                                                 // 40302 / 40406
+        if (!CharacterKinds.FIXED_BUILDING.equals(card.getCharacterKind())) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "这张卡不是固定物建筑：普通角色请走战斗 / 治疗流程");                        // 40000
+        }
+        if (CampaignStatuses.isTerminal(campaign.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已经是 " + campaign.getStatus() + "，不能调整固定物建筑生命值");     // 40902
+        }
+        if (healthPoint == null || healthPoint < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "healthPoint 必须是 ≥ 0 的整数"); // 40000
+        }
+        Integer maxHealth = campaignSnapshotManager.maxHealthOf(campaignCharacterId);
+        int maxValue = maxHealth == null ? 0 : Math.max(0, maxHealth);
+        if (maxValue > 0 && healthPoint > maxValue) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "healthPoint 不能超过生命值上限 " + maxValue);                             // 40000
+        }
+        LocalDateTime now = LocalDateTime.now();
+        campaignSnapshotManager.writeHealth(campaignCharacterId, healthPoint, now);
+        String combatStatus = healthPoint == 0
+                ? CombatStatuses.UNFIGHTABLE : CombatStatuses.FIGHTABLE;
+        jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
+                + " where campaign_character_id = ?", combatStatus, now, campaignCharacterId);
+        return new FixedBuildingDtos.FixedBuildingHealthView(
+                campaignCharacterId, healthPoint, maxValue, combatStatus);
     }
 
     /**

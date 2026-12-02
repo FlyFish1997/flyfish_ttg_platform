@@ -117,6 +117,23 @@ public class CampaignCharacterController {
     }
 
     /**
+     * **调整固定物建筑的生命值**（D164 追加 / 契约 §136）：店家 / 管理员专属。
+     *
+     * <p>只改**生效生命值**（副本）；归 0 → 本战役行置「不可战斗」，> 0 → 「可战斗」。
+     * 非固定物建筑 → {@code 40000}；不是本战役店家 → {@code 40302}；终态战役 → {@code 40902}；
+     * 超过上限 → {@code 40000}。
+     */
+    @PostMapping("/{campaignCharacterId}/fixed-building-health")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<FixedBuildingDtos.FixedBuildingHealthView> adjustFixedBuildingHealth(
+            @PathVariable String campaignId,
+            @PathVariable String campaignCharacterId,
+            @Valid @RequestBody FixedBuildingDtos.AdjustFixedBuildingHealthRequest request) {
+        return ApiResponse.ok(fixedBuildingService.adjustHealth(
+                campaignId, campaignCharacterId, CurrentUser.id(), request.healthPoint()));
+    }
+
+    /**
      * **移除固定物建筑**（D162，契约 §132）：把它在本战役里置停用（行保留，不物理删除）。
      *
      * <p>不是固定物建筑 → {@code 40000}（普通 NPC / 玩家卡走既有停用入口）；

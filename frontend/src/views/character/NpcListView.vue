@@ -234,14 +234,14 @@ const genderItems = computed(() => dict.items('GENDER'))
  */
 const isFixedBuildingForm = computed(() => form.characterKind === 'FIXED_BUILDING')
 
+/**
+ * （D164 修订 / 用户 2026-12-03）固定物建筑是 NPC 角色卡的**子类**，拥有 NPC 卡的全部属性
+ * （性别 / 种族 / 职业 / 数值 / 三态立绘），所以建卡表单对两种种类**完全一致**，不再按种类收起字段。
+ */
 const createRules = computed<FormRules>(() => ({
   characterName: [{ required: true, message: '请填写角色名', trigger: 'blur' }],
-  raceId: isFixedBuildingForm.value
-    ? []
-    : [{ required: true, message: '请选择种族', trigger: 'change' }],
-  gender: isFixedBuildingForm.value
-    ? []
-    : [{ required: true, message: '请选择性别', trigger: 'change' }]
+  raceId: [{ required: true, message: '请选择种族', trigger: 'change' }],
+  gender: [{ required: true, message: '请选择性别', trigger: 'change' }]
 }))
 
 /** 种类下拉：值是字典 `CHARACTER_KIND` 的两个码值，文案走字典（不在这里写第二份中文）。 */
@@ -558,9 +558,9 @@ function buildPayload(): NpcCharacterCreateRequest {
     characterName: form.characterName.trim(),
     // （契约 §4.1）：`gender` 与 `raceId` 变成**必填**，所以这里不再有 `|| undefined`
     // 兜底——提交前 `submit()` 已经拦过空白，走到这里的都是真值（默认立绘按两者选图，缺一不可）。
-    // 固定物建筑没有人物身份：这两个字段不传（后端按种类判必填，NPC 仍必填）
-    gender: isFixedBuildingForm.value ? undefined : form.gender.trim(),
-    raceId: isFixedBuildingForm.value ? undefined : form.raceId.trim(),
+    // （D164 修订）两种种类都传：固定物建筑也拥有 NPC 卡的全部身份字段。
+    gender: form.gender.trim(),
+    raceId: form.raceId.trim(),
     professionId: form.professionId.trim() || undefined,
     portraitUrl: form.portraitUrl.trim() || undefined,
     // （D165 / 契约 §135）两张状态立绘：空 = 不传（后端用该状态的默认图）。
@@ -603,12 +603,12 @@ async function submit(): Promise<void> {
    * 为什么文案是「请选择种族」而不是「种族不能为空」：这两个字段在下拉里选，
    * 「请选择」才是用户能照做的动作；`rules` 上的 `required` 也用的同一句（见模板）。
    */
-  // （D164 / 契约 §134）：固定物建筑没有性别 / 种族，这两条只对 NPC 判。
-  if (!isFixedBuildingForm.value && !form.raceId.trim()) {
+  // （D164 修订）：两种种类共用同一套必填（固定物建筑是 NPC 卡的子类）。
+  if (!form.raceId.trim()) {
     ElMessage.warning('请选择种族')
     return
   }
-  if (!isFixedBuildingForm.value && !form.gender.trim()) {
+  if (!form.gender.trim()) {
     ElMessage.warning('请选择性别')
     return
   }
@@ -777,7 +777,7 @@ onMounted(() => {
           </el-radio-group>
           <el-text size="small" type="info">
             {{ isFixedBuildingForm
-              ? '固定物建筑：不参与行动顺序、不写回合记录、不可被对话 / 复活；所在格不受通行属性影响，死亡后其它角色可通行。建完直接「启用」，战役里从卡池引入后在地图上放置。'
+              ? '固定物建筑是 NPC 角色卡的**子类**：NPC 卡拥有的属性它都有（性别 / 种族 / 职业 / 数值 / 三态立绘）。战役里不参与行动顺序、不写回合记录、不可被对话 / 复活，所在格不受通行属性影响。建完直接「启用」，可在战役中从卡池引入、放置、移除并调整生命值。'
               : 'NPC：人物类角色卡，建完是「草稿」，需在详情页启用后才能拉进战役。' }}
           </el-text>
         </el-form-item>
@@ -786,7 +786,7 @@ onMounted(() => {
         </el-form-item>
         <!-- 批次 63（契约 §4.1）：性别 **必填**（默认立绘按种族 × 性别选图，缺了只能走兜底图）
              （D164 / 契约 §134）：固定物建筑没有人物身份，这一项整块收起。 -->
-        <el-form-item v-if="!isFixedBuildingForm" label="性别" prop="gender" required>
+        <el-form-item label="性别" prop="gender" required>
           <el-select
             v-model="form.gender"
             placeholder="必须选择（取字典 GENDER）"
@@ -806,7 +806,7 @@ onMounted(() => {
           两个列表默认只返回启用项（§27.1）；**加载失败时降级为手填 ID**——建卡不能被列表接口挡住。
           批次 63（契约 §4.1）：种族改为**必填**（默认立绘按种族选图）；职业仍可选、可清空。
         -->
-        <el-form-item v-if="!isFixedBuildingForm" label="种族" prop="raceId" required>
+        <el-form-item label="种族" prop="raceId" required>
           <el-select
             v-if="!raceDefsError"
             v-model="form.raceId"
@@ -857,9 +857,9 @@ onMounted(() => {
         </el-form-item>
 
         <!-- （D164 / 契约 §134）：固定物建筑不做数值分配这一套（它是场景物件），整块收起。 -->
-        <el-divider v-if="!isFixedBuildingForm" content-position="left">数值（可选；不填就是空、不发出属性点）</el-divider>
+        <el-divider content-position="left">数值（可选；不填就是空、不发出属性点）</el-divider>
 
-        <el-form-item v-if="!isFixedBuildingForm" label="等级">
+        <el-form-item label="等级">
           <div class="inline">
             <el-input-number
               v-model="form.level"
@@ -881,7 +881,7 @@ onMounted(() => {
           无职业时输入框 disabled 且显示 0；有职业时可填 ≥ 0 整数，提交时写进 `professionLevel`。
           无职业时提交这个字段会被后端拒（400/40000），所以前端也不发它。
         -->
-        <el-form-item v-if="!isFixedBuildingForm" label="职业等级">
+        <el-form-item label="职业等级">
           <div class="inline">
             <el-input-number
               v-model="professionLevelModel"
@@ -902,7 +902,7 @@ onMounted(() => {
           </div>
         </el-form-item>
 
-        <el-form-item v-if="!isFixedBuildingForm" label="五项属性">
+        <el-form-item label="五项属性">
           <div class="attrs" v-loading="raceLoading">
             <div v-for="key in NPC_ATTR_KEYS" :key="key" class="attr">
               <span class="attr-label">{{ NPC_ATTR_LABELS[key] }}</span>

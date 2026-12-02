@@ -189,6 +189,80 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         assertThat(npcOnWall.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
+    /**
+     * **调整生命值**（D164 追加 / 契约 §136）：店家可把本战役里固定物建筑的生命值改成 0..上限；
+     * 归 0 → 本战役行「不可战斗」，> 0 → 「可战斗」；超上限 / 非固定物建筑 → 40000。
+     */
+    @Test
+    void adjustFixedBuildingHealth() {
+        World world = newWorld("health");
+        // 带一份基础数值建卡（子类拥有 NPC 卡全部属性），生命上限才会 > 0
+        String characterId = data(post("/api/npc-characters", body(
+                "characterName", "可调血石墙_" + suffix,
+                "characterKind", "FIXED_BUILDING",
+                "gender", "M", "raceId", fixtureRaceId(),
+                "level", 1,
+                "strength", 2, "constitution", 2, "spirit", 2, "agility", 2, "charm", 2),
+                world.token)).get("characterId").toString();
+        String ccid = introduceCard(world, characterId);
+        Integer maxHealth = jdbc.queryForObject(
+                "select max_health from public.t_campaign_character_snapshot where campaign_character_id = ?",
+                Integer.class, ccid);
+        assertThat(maxHealth).as("固定物建筑也按 NPC 那套公式算生命上限").isNotNull().isGreaterThan(0);
+
+        // 改成 10
+        ResponseEntity<Map> adjusted = post(
+                "/api/campaigns/" + world.campaignId + "/characters/" + ccid + "/fixed-building-health",
+                body("healthPoint", 10), world.token);
+        assertThat(adjusted.getStatusCode()).as("调整生命值应当成功：%s", adjusted.getBody())
+                .isEqualTo(HttpStatus.OK);
+        Map<String, Object> view = data(adjusted);
+        assertThat(view.get("healthPoint")).isEqualTo(10);
+        assertThat(view.get("maxHealthPoint")).isEqualTo(maxHealth);
+        assertThat(view.get("combatStatus")).isEqualTo("FIGHTABLE");
+        assertThat(jdbc.queryForObject(
+                "select health from public.t_campaign_character_snapshot where campaign_character_id = ?",
+                Integer.class, ccid)).as("写的是战役副本").isEqualTo(10);
+        assertThat(jdbc.queryForObject(
+                "select combat_status from public.t_campaign_character where campaign_character_id = ?",
+                String.class, ccid)).isEqualTo("FIGHTABLE");
+
+        // 归 0 → 不可战斗
+        ResponseEntity<Map> dead = post(
+                "/api/campaigns/" + world.campaignId + "/characters/" + ccid + "/fixed-building-health",
+                body("healthPoint", 0), world.token);
+        assertThat(dead.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(dead).get("combatStatus")).isEqualTo("UNFIGHTABLE");
+        // 再调回 > 0 → 恢复可战斗
+        ResponseEntity<Map> revived = post(
+                "/api/campaigns/" + world.campaignId + "/characters/" + ccid + "/fixed-building-health",
+                body("healthPoint", 1), world.token);
+        assertThat(data(revived).get("combatStatus")).isEqualTo("FIGHTABLE");
+
+        // 超上限 → 40000
+        ResponseEntity<Map> tooHigh = post(
+                "/api/campaigns/" + world.campaignId + "/characters/" + ccid + "/fixed-building-health",
+                body("healthPoint", maxHealth + 1), world.token);
+        assertThat(tooHigh.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(tooHigh.getBody().get("code")).isEqualTo(40000);
+
+        // 非固定物建筑 → 40000
+        String npc = newNpcCard(world.token, "普通NPC");
+        String npcCcid = ccidOf(post("/api/campaigns/" + world.campaignId + "/characters",
+                Map.of("characterId", npc), world.token));
+        ResponseEntity<Map> bad = post(
+                "/api/campaigns/" + world.campaignId + "/characters/" + npcCcid + "/fixed-building-health",
+                body("healthPoint", 1), world.token);
+        assertThat(bad.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(bad.getBody().get("message").toString()).contains("不是固定物建筑");
+
+        // 玩家（不是本战役店家）→ 40302
+        ResponseEntity<Map> byPlayer = post(
+                "/api/campaigns/" + world.campaignId + "/characters/" + ccid + "/fixed-building-health",
+                body("healthPoint", 1), world.player);
+        assertThat(byPlayer.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
     // ==================== 3. 不参与行动顺序 / 不写回合记录 ====================
 
     /**

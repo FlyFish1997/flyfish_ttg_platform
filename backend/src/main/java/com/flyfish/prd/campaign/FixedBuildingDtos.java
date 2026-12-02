@@ -24,4 +24,21 @@ public final class FixedBuildingDtos {
             Integer rowNo,
             Integer colNo) {
     }
+
+    /**
+     * 调整固定物建筑的生命值（D164 追加 / 契约 §136）：店家手动修正场景物件的耐久。
+     *
+     * <p>只收当前生命值；上限由服务端按**生效卡面**（副本）读，超过上限 → `40000`。
+     * 生命值归 0 时同事务把本战役行置「不可战斗」（与伤害致死的落点一致）。
+     */
+    public record AdjustFixedBuildingHealthRequest(Integer healthPoint) {
+    }
+
+    /** 调整生命值后的回执（合同一句：改了谁、改成多少、上限多少、战斗状态变成什么）。 */
+    public record FixedBuildingHealthView(
+            String campaignCharacterId,
+            int healthPoint,
+            int maxHealthPoint,
+            String combatStatus) {
+    }
 }

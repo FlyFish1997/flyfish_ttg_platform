@@ -30,6 +30,7 @@ import type {
   CampaignBoardView,
   CampaignBuffView,
   CampaignCharacterView,
+  FixedBuildingHealthView,
   CampaignHistoryView,
   CampaignInitiativeView,
   CampaignMemberView,
@@ -1507,6 +1508,21 @@ export const campaignCharacterApi = {
     http.post<PositionView>(
       `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/fixed-building-place`,
       body
+    ),
+
+  /**
+   * **调整固定物建筑的生命值**（D164 追加 / 契约 §136；本战役店家 / 管理员）。
+   *
+   * 只改生效生命值（副本）；归 0 → 本战役行置「不可战斗」，> 0 → 「可战斗」。
+   */
+  adjustFixedBuildingHealth: (
+    campaignId: string,
+    campaignCharacterId: string,
+    healthPoint: number
+  ) =>
+    http.post<FixedBuildingHealthView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/fixed-building-health`,
+      { healthPoint }
     ),
 
   /** **移除固定物建筑**（D164 / 契约 §134）：置停用，行保留（不物理删除）。非固定物建筑 → 40000。 */

@@ -2597,6 +2597,19 @@ export interface CampaignCharacterView {
   updatedAt: string | null
 }
 
+/**
+ * 调整固定物建筑生命值后的回执（D164 追加 / 契约 §136）。
+ *
+ * `healthPoint` 是写入后的生效生命值；`maxHealthPoint` 是生效上限（≤ 0 表示上限未配置）；
+ * `combatStatus` 是字典 `CAMPAIGN_COMBAT_STATUS` 的码值（归 0 → `UNFIGHTABLE`）。
+ */
+export interface FixedBuildingHealthView {
+  campaignCharacterId: string
+  healthPoint: number
+  maxHealthPoint: number
+  combatStatus: string
+}
+
 // ---------- 战斗（契约 §16，前端首次消费）----------
 
 /**

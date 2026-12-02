@@ -154,7 +154,9 @@ const rowViews = computed(() =>
      */
     canRestore: r.combatStatus === 'UNFIGHTABLE',
     /** （D162，契约 §132）：固定物建筑的专用「移除」入口（置停用，行保留）。 */
-    canRemoveFixedBuilding: canRemoveFixedBuilding(r)
+    canRemoveFixedBuilding: canRemoveFixedBuilding(r),
+    /** （D164 追加 / 契约 §136）：固定物建筑的生命值调整入口。 */
+    canAdjustHealth: canAdjustHealth(r)
   }))
 )
 
@@ -394,6 +396,58 @@ async function doAddFixed(): Promise<void> {
   }
 }
 
+// ---------- （D164 追加 / 契约 §136）：调整固定物建筑的生命值 ----------
+const healthVisible = ref(false)
+const healthRow = ref<CampaignCharacterView | null>(null)
+const healthValue = ref<number | undefined>(undefined)
+const healthSubmitting = ref(false)
+const healthHint = ref('')
+
+/** 只有本战役店家能给「在用」的固定物建筑调生命值（服务端仍兜底）。 */
+function canAdjustHealth(row: CampaignCharacterView): boolean {
+  return row.characterKind === 'FIXED_BUILDING' && row.status === 'ACTIVE' && isShop.value
+}
+
+function openHealthDialog(row: CampaignCharacterView): void {
+  healthRow.value = row
+  healthValue.value = undefined
+  healthHint.value = ''
+  healthVisible.value = true
+}
+
+/** 提交生命值：0 → 服务端同时置「不可战斗」；> 0 → 「可战斗」。 */
+async function submitHealth(): Promise<void> {
+  const row = healthRow.value
+  if (!row) {
+    return
+  }
+  const value = healthValue.value
+  if (typeof value !== 'number' || value < 0) {
+    ElMessage.warning('生命值必须是 ≥ 0 的整数')
+    return
+  }
+  healthSubmitting.value = true
+  healthHint.value = ''
+  try {
+    const updated = await campaignCharacterApi.adjustFixedBuildingHealth(
+      campaignId.value,
+      row.campaignCharacterId,
+      value
+    )
+    healthHint.value =
+      `「${row.characterName ?? row.characterId}」生命值已改为 ${updated.healthPoint}` +
+      (updated.maxHealthPoint > 0 ? ` / ${updated.maxHealthPoint}` : '') +
+      `（${dict.label('CAMPAIGN_COMBAT_STATUS', updated.combatStatus) || updated.combatStatus}）。`
+    ElMessage.success(healthHint.value)
+    healthVisible.value = false
+    await loadRows()
+  } catch (e) {
+    fail(e)
+  } finally {
+    healthSubmitting.value = false
+  }
+}
+
 /** 移除：置停用（行保留），固定物建筑消失但历史还在。 */
 async function doRemoveFixedBuilding(row: CampaignCharacterView): Promise<void> {
   fixedSubmitting.value = true
@@ -593,6 +647,17 @@ watch(
             >
               经验补发
             </el-button>
+            <!-- （D164 追加 / 契约 §136）：固定物建筑的生命值调整 -->
+            <el-button
+              v-if="row.canAdjustHealth"
+              link
+              type="primary"
+              :loading="healthSubmitting"
+              data-testid="cc-fixed-health"
+              @click="openHealthDialog(row)"
+            >
+              调整生命值
+            </el-button>
             <!-- （D162，契约 §132）：固定物建筑的行给一个专用「移除」入口（置停用，行保留） -->
             <el-button
               v-if="row.canRemoveFixedBuilding"
@@ -630,6 +695,9 @@ watch(
       <div v-if="fixedHint" data-testid="cc-fixed-hint" class="alert mt12">
         <el-alert type="success" :closable="false" :title="fixedHint" />
       </div>
+      <div v-if="healthHint" data-testid="cc-fixed-health-hint" class="alert mt12">
+        <el-alert type="success" :closable="false" :title="healthHint" />
+      </div>
 
       <el-text size="small" type="info" class="note">
         启停只有<b>卡主</b>能做（契约 §18.3 R9）：所以玩家的卡在这页<b>没有</b>启停按钮——点了也会被后端拒
@@ -642,6 +710,43 @@ watch(
         到账后<b>只累加经验、不再自动升级</b>——经验达门槛后到战役桌面「状态」页手动升级（批次 84 / 契约 §81.1）。
       </el-text>
     </el-card>
+
+    <!-- （D164 追加 / 契约 §136）：调整固定物建筑的生命值 -->
+    <el-dialog
+      v-model="healthVisible"
+      :title="`调整生命值：${healthRow?.characterName ?? healthRow?.characterId ?? ''}`"
+      width="480px"
+      data-testid="cc-fixed-health-dialog"
+    >
+      <el-form label-width="96px">
+        <el-form-item label="生命值">
+          <el-input-number
+            v-model="healthValue"
+            :min="0"
+            :precision="0"
+            :step="1"
+            data-testid="cc-fixed-health-input"
+            placeholder="≥ 0 的整数"
+          />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="info"
+        :closable="false"
+        title="只改本战役内的生效生命值（副本）；0 = 同时置「不可战斗」，> 0 = 置「可战斗」；不能超过生命值上限。"
+      />
+      <template #footer>
+        <el-button @click="healthVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="healthSubmitting"
+          data-testid="cc-fixed-health-submit"
+          @click="submitHealth"
+        >
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
 
     <!-- 经验补发弹窗（§38.3 第 5 个新端点） -->
     <el-dialog
