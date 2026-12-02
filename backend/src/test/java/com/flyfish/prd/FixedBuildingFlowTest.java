@@ -152,6 +152,43 @@ class FixedBuildingFlowTest extends AbstractApiTest {
         assertThat(bad.getBody().get("message").toString()).contains("不是固定物建筑");
     }
 
+    /**
+     * **地图编辑器动线**（D164 追加）：在「地图编辑 → 放 NPC」下拉里也能选到并放置固定物建筑。
+     *
+     * <p>那条动线走的是既有位置端点 `PUT /api/characters/{id}/position`（不是战役级放置端点），
+     * 所以这里单独验一次：卡片**不必先引入战役**，店家在自己的图上就能放；
+     * 且与战役路径一样跳过 `passable`。
+     */
+    @Test
+    void fixedBuildingCanBePlacedFromMapEditor() {
+        World world = newWorld("map-editor");
+        // 不引入战役：地图编辑器是地图级动线，与战役无关
+        String characterId = newFixedBuildingCard(world.token, "地图石墙");
+        jdbc.update("update public.t_map_cell set passable = 0 where map_id = ? and row_no = 0 and col_no = 0",
+                world.mapId);
+
+        ResponseEntity<Map> placed = put("/api/characters/" + characterId + "/position",
+                body("mapId", world.mapId, "rowNo", 0, "colNo", 0), world.token);
+        assertThat(placed.getStatusCode()).as("地图编辑器里应当能放置固定物建筑：%s", placed.getBody())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_position"
+                        + " where character_id = ? and map_id = ? and row_no = 0 and col_no = 0 and status = 'ON_MAP'",
+                Integer.class, characterId, world.mapId)).as("位置行应当落在该格").isEqualTo(1);
+
+        // 下拉候选来自「我的 NPC 列表」：这张卡必须在里面（否则界面选不到）
+        List<Map<String, Object>> up = dataList(get("/api/npc-characters", world.token));
+        assertThat(up.stream().map(row -> row.get("characterId")).toList())
+                .as("地图编辑器的下拉来自这个列表，固定物建筑必须在其中")
+                .contains(characterId);
+
+        // 负控：普通 NPC 放同一格仍 40009（地图编辑器的既有规则不变）
+        String npc = newNpcCard(world.token, "普通NPC");
+        ResponseEntity<Map> npcOnWall = put("/api/characters/" + npc + "/position",
+                body("mapId", world.mapId, "rowNo", 0, "colNo", 0), world.token);
+        assertThat(npcOnWall.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
     // ==================== 3. 不参与行动顺序 / 不写回合记录 ====================
 
     /**

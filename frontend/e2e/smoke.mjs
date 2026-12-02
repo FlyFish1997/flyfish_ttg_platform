@@ -33469,7 +33469,7 @@ await check('批次127：回合条显示回合数 + 参与排序角色的立绘�
 // 固定物建筑 = NPC 角色卡的一种种类。真浏览器里店家必须能：
 //   ① 在「NPC 角色卡」页新建时**选种类「固定物建筑」** → 建出来的卡类别就是它、且直接「启用」；
 //   ② 在战役角色卡页**从卡池引入**（下拉选已建的卡 → 引入）→ 行出现且类别显示「固定物建筑」；
-//   ③ 战役桌面「放置固定物建筑」→ 点地图格 → 棋子出现在该格；
+//   ③ 战役桌面「放置固定物建筑」→ 点地图格 → 棋子出现在该格；地图编辑器的「放 NPC」下拉也能放它；
 //   ④ 结算行动顺序后它**不在**回合条立绘带里（turnOrder 恒空）；
 //   ⑤ 其它角色对话它 → 409/40967；
 //   ⑥ 行内「移除固定物建筑」→ 该行变「已停用」；
@@ -33569,6 +33569,29 @@ await check(
     must(
       typeof placedOnBoard?.rowNo === 'number' && typeof placedOnBoard?.colNo === 'number',
       `放置后桌面上该卡应有坐标：实际 ${JSON.stringify(placedOnBoard)}`
+    )
+
+    // ---------- ⑤-2 地图编辑器里也能放同一张固定物建筑（D164 追加口径） ----------
+    // 那条动线是地图级「放 NPC」下拉（写口 = 既有位置端点），与战役无关；
+    // 本判据用 (0,1) 证明它在这一侧也能落位（战役侧已占 (0,0)）。
+    await page.goto(`${BASE}/maps/${fresh.mapId}`, { waitUntil: 'domcontentloaded' })
+    const mapNpcSelect = page.locator('[data-testid="map-npc-select"]')
+    await mapNpcSelect.waitFor({ state: 'visible', timeout: 20000 })
+    await pickSelectByText(page, mapNpcSelect, buildingName)
+    const editorCanvas = page.locator('[data-testid="map-editor-canvas"]')
+    await editorCanvas.waitFor({ state: 'visible', timeout: 15000 })
+    const editorGeom = await editorCanvas.evaluate((el) => ({ w: el.clientWidth, h: el.clientHeight }))
+    // 本判据的图是 3×3（b26CreateScenarioCampaignMap 入参）；格心坐标按 CSS 实际尺寸反算。
+    await editorCanvas.click({
+      position: { x: ((1 + 0.5) / 3) * editorGeom.w, y: ((0 + 0.5) / 3) * editorGeom.h }
+    })
+    await page.waitForFunction(
+      (want) =>
+        ((document.querySelector('[data-testid="map-npc-onmap"]')?.textContent ?? '')
+          .replace(/\s+/g, '')
+          .includes(want)),
+      '(0,1)',
+      { timeout: 20000 }
     )
 
     const settledResp = await apiProbe(page, `/api/campaigns/${campaignId}/initiative`, 'POST', {})

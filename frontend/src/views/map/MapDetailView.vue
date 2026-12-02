@@ -590,7 +590,7 @@ function onNpcCharacterChange(characterId: string): void {
 async function onCanvasNpcCell(payload: { rowNo: number; colNo: number }): Promise<void> {
   const characterId = npcCharacterId.value
   if (!characterId) {
-    ElMessage.warning('先在上方下拉里选一个我名下的 NPC，再点画布放位')
+    ElMessage.warning('先在上方下拉里选一个我名下的 NPC 或固定物建筑，再点画布放位')
     return
   }
   acting.value = true
@@ -600,9 +600,13 @@ async function onCanvasNpcCell(payload: { rowNo: number; colNo: number }): Promi
       rowNo: payload.rowNo,
       colNo: payload.colNo
     })
-    const label = npcById.value.get(characterId)?.characterName ?? characterId
+    const card = npcById.value.get(characterId)
+    const label = card?.characterName ?? characterId
+    // 固定物建筑不扣体力（口径 §134 / §132）：别给它显示体力，否则用户以为"建筑也走体力"。
     ElMessage.success(
-      `${label} 已站在 (${placed.rowNo}, ${placed.colNo})；体力 ${placed.staminaPoint ?? '—'} / ${placed.maxStaminaPoint ?? '—'}`
+      card?.characterKind === 'FIXED_BUILDING'
+        ? `${label} 已放在 (${placed.rowNo}, ${placed.colNo})`
+        : `${label} 已站在 (${placed.rowNo}, ${placed.colNo})；体力 ${placed.staminaPoint ?? '—'} / ${placed.maxStaminaPoint ?? '—'}`
     )
     await loadMapCharacters()
   } catch (e) {
@@ -1268,13 +1272,17 @@ onMounted(() => {
             clearable
             filterable
             data-testid="map-npc-select"
-            placeholder="选 NPC → 点画布放位 / 移动"
+            placeholder="选 NPC / 固定物建筑 → 点画布放位 / 移动"
             @change="onNpcCharacterChange"
           >
+            <!--
+              （D164 / 契约 §134）：固定物建筑也在这条动线上——它是场景物件，
+              在地图层面直接摆放最自然；候选来自「我的 NPC 列表」，已含这类卡。
+            -->
             <el-option
               v-for="c in myNpcs"
               :key="c.characterId"
-              :label="`${c.characterName}（${dict.label('ENABLE_STATUS', c.status)}）`"
+              :label="`${c.characterName}（${dict.label('ENABLE_STATUS', c.status)}${c.characterKind === 'FIXED_BUILDING' ? ' · 固定物建筑' : ''}）`"
               :value="c.characterId"
             />
           </el-select>
