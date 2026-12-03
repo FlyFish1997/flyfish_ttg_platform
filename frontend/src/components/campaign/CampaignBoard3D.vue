@@ -8,6 +8,7 @@ import type {
 } from './boardTypes'
 import type { PathStep } from '../../views/campaign/boardLogic'
 import { dict } from '../../stores/dict'
+import { wrapSpeechBubbleText } from './speechBubbleText'
 import { cellImages } from '../../stores/cellImages'
 
 /**
@@ -229,6 +230,17 @@ let cellTextureEpoch = 0
 const cellCenters = ref<number[]>([])
 
 /**
+ * 所有气泡折行后的**总行数**，公布到 `data-speech-bubble-lines`（批次 147 追加）。
+ * 判据意义同 2D 渲染器：`Σ ceil(字数 / 每行上限)`，被截断时恒为 1（用户要求不截断）。
+ */
+const speechBubbleLineCount = computed(() =>
+  (props.tokens ?? []).reduce((sum, token) => {
+    const bubbleText = (token.speechBubbleText ?? '').trim()
+    return bubbleText === '' ? sum : sum + wrapSpeechBubbleText(bubbleText).length
+  }, 0)
+)
+
+/**
  * 场景**构建代数**：每重建一次 +1，组件卸载时也 +1。
  *
  * 为什么用一个代数而不是一个 `disposed` 布尔：贴图是**异步**载入的，回调回来时场景可能已经
@@ -283,8 +295,10 @@ const LABEL_CENTER_Y = 1.35
  */
 const SPEECH_BUBBLE_LIFT = 0.28
 
-/** 气泡里最多显示多少个字（超了截断加省略号；与 2D 渲染器同一个阈值）。 */
-const SPEECH_BUBBLE_MAX_CHARS = 12
+/**
+ * 气泡文本折行由共享模块 `./speechBubbleText` 提供（2D / 3D 同一规则、同一阈值）。
+ * 用户 2026-12-03 追加要求：**不截断**，显示全文；长句折行，气泡高度随行数增长。
+ */
 
 /**
  * 气泡 sprite 的世界缩放（每像素）：比名字的 {@link LABEL_BASE_SCALE} 小一圈——
@@ -1041,18 +1055,17 @@ function buildLabelSprite(
  * 名字 sprite 已经证明「canvas 画字 → CanvasTexture → Sprite」这一条最省事；
  * 气泡只是换一种画法（白底圆角矩形 + 小尾巴 + 深色字），没必要另起一套。
  *
- * 超过 {@link SPEECH_BUBBLE_MAX_CHARS} 个字就截断加省略号：气泡会压住整片棋盘。
+ * 长句**不截断**，按 {@link SPEECH_BUBBLE_MAX_LINE_CHARS} 折行显示全文（用户 2026-12-03 要求）；
+ * 气泡高度随行数增长，宽度由最长一行决定。
  */
 function buildSpeechBubbleSprite(
   THREE_: typeof import('three'),
   text: string
 ): import('three').Sprite {
-  const trimmed = text.trim()
-  const shown =
-    trimmed.length > SPEECH_BUBBLE_MAX_CHARS
-      ? trimmed.slice(0, SPEECH_BUBBLE_MAX_CHARS) + '…'
-      : trimmed
+  // 全文折行（不截断）：规则在共享模块里，2D / 3D 折出同样的行。
+  const lines = wrapSpeechBubbleText(text)
   const fontSize = 40
+  const lineHeight = Math.round(fontSize * 1.35)
   const font = `600 ${fontSize}px "Microsoft YaHei", sans-serif`
   const padX = 20
   const padY = 12
@@ -1062,13 +1075,13 @@ function buildSpeechBubbleSprite(
   const canvas = document.createElement('canvas')
   // 先量文字宽度再定画布尺寸：canvas 一旦改宽高就会被清空，所以测量走第一次的 ctx
   const probe = canvas.getContext('2d')
-  let textWidth = shown.length * fontSize
+  let textWidth = Math.max(...lines.map((line) => line.length)) * fontSize
   if (probe) {
     probe.font = font
-    textWidth = Math.ceil(probe.measureText(shown).width)
+    textWidth = Math.ceil(Math.max(...lines.map((line) => probe.measureText(line).width)))
   }
   const boxW = Math.max(fontSize, textWidth + padX * 2)
-  const boxH = fontSize + padY * 2
+  const boxH = lines.length * lineHeight + padY * 2
   canvas.width = Math.ceil(boxW)
   canvas.height = Math.ceil(boxH + tailH)
 
@@ -1108,7 +1121,9 @@ function buildSpeechBubbleSprite(
     ctx.fillStyle = '#0f172a'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText(shown, boxW / 2, boxH / 2)
+    lines.forEach((line, index) => {
+      ctx.fillText(line, boxW / 2, padY + lineHeight * index + lineHeight / 2)
+    })
   }
 
   const texture = new THREE_.CanvasTexture(canvas)
@@ -1799,6 +1814,7 @@ defineExpose({
       :data-portrait-count="portraitPlaneCount"
       :data-entrance-count="entranceCount"
       :data-cell-centers="cellCenters.join(',')"
+      :data-speech-bubble-lines="speechBubbleLineCount"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"

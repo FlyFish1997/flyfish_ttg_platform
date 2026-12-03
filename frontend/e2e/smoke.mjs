@@ -34168,6 +34168,8 @@ await check(
 
 // ---------- 第 157 条（批次 147 / 契约 §139：说话气泡 + 一回合一次 + 100 字） ----------
 await check('批次147：说话后角色头顶出现气泡、该角色下一次行动后消失，且同一回合第二句被拒（§139 / 业务规则 §83）', async () => {
+  // 自包含：先落到本站再读登录态（E2E_ONLY 单跑时 localStorage 在 about:blank 上取不到）。
+  await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' }).catch(() => undefined)
   await ensureShopSession()
   const before = pageErrors.length
   // 本判据自造数据（与其他 check 一样用时间后缀隔离，不依赖外层变量）
@@ -34191,7 +34193,8 @@ await check('批次147：说话后角色头顶出现气泡、该角色下一次�
     await b113MakeCurrent(campaignId, speakerCc, 'B147 说话者')
 
     // ---------- ① 说话 → /board 派生气泡 ----------
-    const sayLine = 'B147气泡台词_' + suffix
+    // 故意超过每行上限 16 字（14 + 6 = 20 字 → 应折成 2 行）：用来证明「不截断」。
+    const sayLine = 'B147气泡台词_' + suffix + '一二三四五六'
     await b31Ok(
       page,
       '/api/campaigns/' + campaignId + '/actions',
@@ -34220,6 +34223,32 @@ await check('批次147：说话后角色头顶出现气泡、该角色下一次�
     must(
       secondSay.status === 409 && secondSay.body?.code === 40969,
       '同回合第二句 SAY 应被拒 409/40969（契约 §139.1）：' + secondSay.status + '/' + JSON.stringify(secondSay.body)
+    )
+
+    // ---------- ②b 画布侧证据：长句必须折行显示全文（不截断） ----------
+    // 气泡画在 canvas 里，DOM 读不到文字；渲染器把「所有气泡折行后的总行数」公布到
+    // data-speech-bubble-lines（与 data-token-count 同一纪律的只读标尺）。
+    // 被截断的实现恒为 1 行，折行实现 = ceil(字数 / 16)。
+    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const bubbleCanvas = page.locator('[data-testid="campaign-board-canvas"]')
+    await bubbleCanvas.waitFor({ state: 'visible', timeout: 20000 })
+    const expectedBubbleLines = Math.ceil(sayLine.length / 16)
+    await page
+      .waitForFunction(
+        (want) => {
+          const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+          return !!el && Number(el.dataset.speechBubbleLines) === want
+        },
+        expectedBubbleLines,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    const drawnBubbleLines = Number(await bubbleCanvas.getAttribute('data-speech-bubble-lines'))
+    must(
+      drawnBubbleLines === expectedBubbleLines,
+      '气泡必须把 ' + sayLine.length + ' 字折成 ' + expectedBubbleLines + ' 行显示全文（不截断）：实际画了 ' +
+        JSON.stringify(drawnBubbleLines) + ' 行'
     )
 
     // ---------- ③ 该角色再做任意行动（END_TURN）→ 气泡消失 ----------
@@ -34261,6 +34290,25 @@ await check('批次147：说话后角色头顶出现气泡、该角色下一次�
     must(tipText.includes('100'), '规则提示里应写清 100 字上限：实际「' + tipText + '」')
     must(tipText.includes('一次'), '规则提示里应写清每回合一次：实际「' + tipText + '」')
     must(tipText.includes('8邻') || tipText.includes('8格'), '规则提示里应写清 8 邻：实际「' + tipText + '」')
+
+    // ③ 的界面侧证据：该角色已经结束回合（= 做过任意行动），画布上不应再有气泡行。
+    await page
+      .waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+          return !!el && Number(el.dataset.speechBubbleLines) === 0
+        },
+        undefined,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    const linesAfterAction = Number(
+      await page.locator('[data-testid="campaign-board-canvas"]').getAttribute('data-speech-bubble-lines')
+    )
+    must(
+      linesAfterAction === 0,
+      '该角色行动后画布上不应再有气泡行（契约 §139.1 口径②）：实际 ' + JSON.stringify(linesAfterAction)
+    )
 
     await page.screenshot({ path: path.join(OUT, '157-b147-speech-bubble.png') })
     const errs = pageErrors.slice(before)

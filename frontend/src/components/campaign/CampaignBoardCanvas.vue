@@ -9,6 +9,7 @@ import type {
   BoardContextTarget
 } from './boardTypes'
 import type { PathStep } from '../../views/campaign/boardLogic'
+import { wrapSpeechBubbleText } from './speechBubbleText'
 
 /**
  * 战役桌面的 **2.5D 等距 canvas**（`docs/接口契约.md` **§54.10**）。
@@ -168,8 +169,10 @@ const ENTRANCE_TEXT = '#0f172a'
 const BUBBLE_FILL = 'rgba(255, 255, 255, 0.96)'
 const BUBBLE_STROKE = 'rgba(15, 23, 42, 0.55)'
 const BUBBLE_TEXT = '#0f172a'
-/** 气泡里最多显示多少个字（超了截断加省略号）：再长就会盖住整张棋盘。 */
-const BUBBLE_MAX_CHARS = 12
+/**
+ * 气泡文本折行由共享模块 {@link wrapSpeechBubbleText} 提供（2D / 3D 两个渲染器同一规则）。
+ * 用户 2026-12-03 追加要求：**不截断**，显示全文；长句按每行字数上限折行，气泡高度随行数增长。
+ */
 /**
  * 批次 134 / D158：菱形地面贴类型图片的**性能闸**。
  *
@@ -263,6 +266,20 @@ const effectKeys = computed(() => {
 /** 本次移动路径由页面算好传入（`props.path`，含起点）；绘制时逐格高亮 + 连成折线。 */
 
 const targetSet = computed(() => new Set(props.targetCharacterIds ?? []))
+
+/**
+ * 所有气泡折行后的**总行数**，公布到 `data-speech-bubble-lines`（批次 147 追加）。
+ *
+ * 为什么值得公布：气泡画在 canvas 里，DOM 上读不到文本；而「不许截断」这条口径的证据恰好是
+ * 「文本被折行而不是被砍掉」——总行数 = Σ ceil(字数 / 每行上限)，被截断时恒为 1。
+ * 与既有的 `data-token-count` / `data-cell-centers` 同一个纪律：渲染几何的只读标尺。
+ */
+const speechBubbleLineCount = computed(() =>
+  (props.tokens ?? []).reduce((sum, token) => {
+    const bubbleText = (token.speechBubbleText ?? '').trim()
+    return bubbleText === '' ? sum : sum + wrapSpeechBubbleText(bubbleText).length
+  }, 0)
+)
 
 /**
  * 生效建筑里的**入口格数量**（批次 121；与 3D 同一口径）。
@@ -904,6 +921,7 @@ function drawToken(
   }
 }
 
+
 /**
  * 头顶对话气泡（批次 147 / 契约 §139）。
  *
@@ -941,23 +959,24 @@ function drawSpeechBubbles(
     if (!inside(x, y, elevation.value)) {
       continue
     }
-    const text =
-      raw.length > BUBBLE_MAX_CHARS ? raw.slice(0, BUBBLE_MAX_CHARS) + '…' : raw
+    // 全文折行（不截断）：规则在共享模块里，2D / 3D 折出同样的行数。
+    const lines = wrapSpeechBubbleText(raw)
 
     const fontSize = Math.max(10, Math.min(13, Math.round(halfW.value * 1.05)))
     ctx.font = `600 ${fontSize}px sans-serif`
-    const textWidth = ctx.measureText(text).width
+    const lineHeight = Math.round(fontSize * 1.35)
+    const textWidth = Math.max(...lines.map((line) => ctx.measureText(line).width))
     const padX = Math.max(6, Math.round(fontSize * 0.5))
     const padY = Math.max(4, Math.round(fontSize * 0.35))
     const boxW = textWidth + padX * 2
-    const boxH = fontSize + padY * 2
+    const boxH = lines.length * lineHeight + padY * 2
     // 气泡挂在名字上方：名字在 tokenY + radius + 2 起画，气泡再往上留一个文字行
     const radius = Math.max(4, Math.round(halfW.value * 0.5))
     const baseY = y - Math.round(halfH.value * 0.2)
     const tokenY = baseY - radius * 0.9
     const tailH = Math.max(4, Math.round(fontSize * 0.4))
     const boxLeft = x - boxW / 2
-    const boxBottom = tokenY - radius - fontSize - tailH - 2
+    const boxBottom = tokenY - radius - tailH - 2
     const boxTop = boxBottom - boxH
     const r = Math.min(boxH / 2, Math.max(3, Math.round(fontSize * 0.35)))
 
@@ -990,11 +1009,13 @@ function drawSpeechBubbles(
     ctx.strokeStyle = BUBBLE_STROKE
     ctx.stroke()
 
-    // 文本（气泡内居中）
+    // 文本（气泡内逐行居中；lineHeight 与 boxH 同一口径，行数多了也不会溢出圆角）
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillStyle = BUBBLE_TEXT
-    ctx.fillText(text, x, boxTop + boxH / 2)
+    lines.forEach((line, index) => {
+      ctx.fillText(line, x, boxTop + padY + lineHeight * index + lineHeight / 2)
+    })
   }
 }
 
@@ -1385,6 +1406,7 @@ defineExpose({
         :data-effect-count="effectKeys.size"
         :data-path-count="(path ?? []).length"
         :data-target-count="targetSet.size"
+        :data-speech-bubble-lines="speechBubbleLineCount"
         :data-entrance-count="entranceCount"
         :data-scale="Math.round(layoutScale * 1e6) / 1e6"
         :data-busy="busy ? '1' : '0'"
