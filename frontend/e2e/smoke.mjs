@@ -33788,6 +33788,359 @@ await check(
   }
 )
 
+// =====================================================================================
+// 判据 155（批次 146 / D150 需求 5 / 契约 §138.3）：行动记录支持按回合 + 关键词筛选。
+//
+// 为什么必须走真浏览器 + 真接口对账：筛选做错了有两种典型表现——
+//   ① 前端假筛（只过滤本页已加载的行）→ 条数随刷新时机变；
+//   ② 筛选只改界面、请求没带参数 → 用户以为筛了其实还是全量。
+// 这里用「页面条数 == 带同一参数的接口返回条数」钉死这两条，另用一条必然不命中的关键词
+// 断言列表真的会空（空态出现），避免「查询按钮点了但什么都没变」也算过。
+// =====================================================================================
+await check(
+  '批次146：行动记录可按回合与关键词筛选（服务端查询，条数与带参接口一致）——需求 5 / 契约 §138.3',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+
+    // ---------- ① 夹具：4×4 图 + 两张相邻角色，发一句 SAY（保证有记录可筛） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: 'B146筛选剧本_' + suffix,
+      chapterName: 'B146筛选章节_' + suffix,
+      campaignName: 'B146筛选战役_' + suffix,
+      mapName: 'B146筛选地图_' + suffix,
+      rowCount: 4,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, '本轮战役 / 4×4 图应已建好：' + JSON.stringify(fresh))
+    const campaignId = fresh.campaignId
+    const mapId = fresh.mapId
+    const speakerName = 'B146说话者_' + suffix
+    const listenerName = 'B146听者_' + suffix
+    const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+    const speakerNpcId = await b31CreateNpc(speakerName, npcNumbers)
+    const listenerNpcId = await b31CreateNpc(listenerName, npcNumbers)
+    const speakerCc = await b31PlaceCard(page, campaignId, speakerNpcId, '说话者 NPC')
+    const listenerCc = await b31PlaceCard(page, campaignId, listenerNpcId, '听者 NPC')
+    await b31Ok(page, '/api/characters/' + speakerNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 0 }, '说话者放到 (0,0)')
+    await b31Ok(page, '/api/characters/' + listenerNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 1 }, '听者放到 (0,1)')
+    await b113MakeCurrent(campaignId, speakerCc, 'B146 说话者')
+
+    // 关键词就用这句台词：既证明「按内容模糊查询」命中，也能与接口结果逐条对账。
+    const sayLine = 'B146筛选台词_' + suffix
+    await b31Ok(
+      page,
+      '/api/campaigns/' + campaignId + '/actions',
+      'POST',
+      { actionType: 'SAY', actorCampaignCharacterId: speakerCc, targetCampaignCharacterId: listenerCc, sayText: sayLine },
+      'B146：发一句对话'
+    )
+
+    // ---------- ② 打开桌面 ----------
+    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const countLocator = page.locator('[data-testid="board-action-count"]')
+    await countLocator.waitFor({ state: 'visible', timeout: 20000 })
+    // 等首屏流水落地（不筛选 = 全量），否则基线会读到 0 条
+    await page
+      .waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="board-action-count"]')
+          return !!el && /^\d+/.test((el.textContent ?? '').trim()) && Number((el.textContent ?? '').trim().split(/\s+/)[0]) > 0
+        },
+        undefined,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    const countOf = (text) => Number((String(text).trim().split(/\s+/)[0] ?? '').replace(/[^0-9]/g, ''))
+    const baseline = countOf(await countLocator.innerText())
+    must(baseline > 0, '夹具应已写出至少一条行动记录（否则这条判据无从筛选）：实际条数 ' + baseline)
+
+    // ---------- ③ 按回合筛选：页面条数 == 带 roundNo 的接口返回条数 ----------
+    const boardView = await b64Board(campaignId)
+    const roundNo = boardView.roundNo
+    must(roundNo !== null && roundNo !== undefined, '工作站应给出战役层回合号（§57.6）：' + JSON.stringify(roundNo))
+    await pickSelectByText(page, page.locator('[data-testid="board-action-round-filter"]'), '第 ' + roundNo + ' 回合')
+    const roundResp = await apiProbe(page, '/api/campaigns/' + campaignId + '/actions?roundNo=' + roundNo, 'GET')
+    must(
+      roundResp.status === 200 && roundResp.body?.code === 0,
+      '带 roundNo 读行动流水应成功（契约 §138.3）：' + roundResp.status + '/' + JSON.stringify(roundResp.body)
+    )
+    const roundExpected = (roundResp.body.data ?? []).length
+    await page.locator('[data-testid="board-action-query"]').click()
+    await page
+      .waitForFunction(
+        (want) => {
+          const el = document.querySelector('[data-testid="board-action-count"]')
+          return !!el && Number((el.textContent ?? '').trim().split(/\s+/)[0]) === want
+        },
+        roundExpected,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    const roundShown = countOf(await countLocator.innerText())
+    must(
+      roundShown === roundExpected,
+      '按第 ' + roundNo + ' 回合筛选后条数应等于带 roundNo 的接口返回 ' + roundExpected + ' 条：实际页面 ' + roundShown + ' 条'
+    )
+    const roundRowTexts = await page.locator('[data-testid="board-action-row"]').allInnerTexts()
+    must(
+      roundRowTexts.every((t) => String(t).includes('第 ' + roundNo + ' 回合')),
+      '按回合筛选后每一行都应是第 ' + roundNo + ' 回合：实际 ' + JSON.stringify(roundRowTexts).slice(0, 400)
+    )
+
+    // ---------- ④ 再加关键词（命中台词）→ 条数与接口一致且行里真有这句台词 ----------
+    const keywordInput = page.locator('[data-testid="board-action-keyword"]')
+    await keywordInput.fill(sayLine)
+    const kwResp = await apiProbe(
+      page,
+      '/api/campaigns/' + campaignId + '/actions?roundNo=' + roundNo + '&keyword=' + encodeURIComponent(sayLine),
+      'GET'
+    )
+    must(
+      kwResp.status === 200 && kwResp.body?.code === 0,
+      '带 keyword 读行动流水应成功（契约 §138.3）：' + kwResp.status + '/' + JSON.stringify(kwResp.body)
+    )
+    const kwExpected = (kwResp.body.data ?? []).length
+    must(kwExpected > 0, '按刚发出的台词做关键词查询应至少命中 1 条：实际 ' + JSON.stringify(kwResp.body.data))
+    await page.locator('[data-testid="board-action-query"]').click()
+    await page
+      .waitForFunction(
+        (want) => {
+          const el = document.querySelector('[data-testid="board-action-count"]')
+          return !!el && Number((el.textContent ?? '').trim().split(/\s+/)[0]) === want
+        },
+        kwExpected,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    must(
+      countOf(await countLocator.innerText()) === kwExpected,
+      '关键词筛选后条数应等于带 keyword 的接口返回 ' + kwExpected + ' 条：实际 ' + (await countLocator.innerText())
+    )
+    const kwRowTexts = (await page.locator('[data-testid="board-action-row"]').allInnerTexts()).map((t) => String(t).replace(/\s+/g, ' '))
+    must(
+      kwRowTexts.some((t) => t.includes(sayLine)),
+      '关键词命中后列表里应出现那句台词「' + sayLine + '」：实际 ' + JSON.stringify(kwRowTexts).slice(0, 400)
+    )
+
+    // ---------- ⑤ 关键词必然不命中 → 列表清空 + 空态出现（证明查询真的生效） ----------
+    await keywordInput.fill('B146绝不命中_' + suffix)
+    await page.locator('[data-testid="board-action-query"]').click()
+    await page.locator('[data-testid="board-action-log-empty"]').waitFor({ state: 'visible', timeout: 20000 })
+    must(
+      countOf(await countLocator.innerText()) === 0,
+      '必然不命中的关键词筛选后应为 0 条：实际 ' + (await countLocator.innerText())
+    )
+    must(
+      (await page.locator('[data-testid="board-action-row"]').count()) === 0,
+      '筛选为 0 条时不该还留着旧的行（否则用户会以为筛选没生效）'
+    )
+
+    // ---------- ⑥ 重置 → 回到全量 ----------
+    await page.locator('[data-testid="board-action-reset"]').click()
+    await page
+      .waitForFunction(
+        (want) => {
+          const el = document.querySelector('[data-testid="board-action-count"]')
+          return !!el && Number((el.textContent ?? '').trim().split(/\s+/)[0]) === want
+        },
+        baseline,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    must(
+      countOf(await countLocator.innerText()) === baseline,
+      '点「重置」后应恢复全量 ' + baseline + ' 条：实际 ' + (await countLocator.innerText())
+    )
+
+    await page.screenshot({ path: path.join(OUT, '155-b146-action-filter.png') })
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '行动记录筛选链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
+// =====================================================================================
+// 判据 156（批次 146 / D150 需求 4 / 契约 §138.3、§138.4 第 3 步）：对话查看弹窗。
+//
+// 钉三件事：① 卡片头「对话」能打开弹窗且至少有一行；② 行里说出了「谁 → 谁」与听觉结果
+// （用户口径：不指定对象 = 自言自语；听觉 = 8 邻格 + 建筑判定，见 §138.2）；
+// ③ 按角色筛选后行数**不增加**（筛选只能是收窄，不是换一批）。
+// =====================================================================================
+await check(
+  '批次146：对话查看弹窗可用——弹窗出现、对话行 ≥ 1、按角色筛选后行数不增加（需求 4 / 契约 §138.3）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+
+    // ---------- ① 夹具：两张相邻（室外）角色 + 一句 SAY ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: 'B146对话剧本_' + suffix,
+      chapterName: 'B146对话章节_' + suffix,
+      campaignName: 'B146对话战役_' + suffix,
+      mapName: 'B146对话地图_' + suffix,
+      rowCount: 4,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, '本轮战役 / 4×4 图应已建好：' + JSON.stringify(fresh))
+    const campaignId = fresh.campaignId
+    const mapId = fresh.mapId
+    const speakerName = 'B146对话者_' + suffix
+    const listenerName = 'B146对象_' + suffix
+    const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+    const speakerNpcId = await b31CreateNpc(speakerName, npcNumbers)
+    const listenerNpcId = await b31CreateNpc(listenerName, npcNumbers)
+    const speakerCc = await b31PlaceCard(page, campaignId, speakerNpcId, '对话者 NPC')
+    const listenerCc = await b31PlaceCard(page, campaignId, listenerNpcId, '对话对象 NPC')
+    await b31Ok(page, '/api/characters/' + speakerNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 0 }, '对话者放到 (0,0)')
+    await b31Ok(page, '/api/characters/' + listenerNpcId + '/position', 'PUT', { mapId, rowNo: 0, colNo: 1 }, '对象放到 (0,1)')
+    await b113MakeCurrent(campaignId, speakerCc, 'B146 对话者')
+    const sayLine = 'B146对白_' + suffix
+    await b31Ok(
+      page,
+      '/api/campaigns/' + campaignId + '/actions',
+      'POST',
+      { actionType: 'SAY', actorCampaignCharacterId: speakerCc, targetCampaignCharacterId: listenerCc, sayText: sayLine },
+      'B146：对相邻角色发一句对话'
+    )
+    // 再让**另一个角色**自言自语一句（用户口径：不指定对象 = 自言自语）。
+    // 这条是为了让「按角色筛选」真的能证明收窄：只有一句对话时，筛谁都还是那一行，
+    // 「筛选后行数不增加」会恒真（等于没断言）。
+    const monologueLine = 'B146独白_' + suffix
+    await b113MakeCurrent(campaignId, listenerCc, 'B146 听者')
+    await b31Ok(
+      page,
+      '/api/campaigns/' + campaignId + '/actions',
+      'POST',
+      { actionType: 'SAY', actorCampaignCharacterId: listenerCc, sayText: monologueLine },
+      'B146：让听者自言自语一句'
+    )
+
+    // 接口侧先钉住形状（弹窗读的就是它，字段对不上界面必然空）
+    const dialogueRowsApi = await b31Ok(
+      page,
+      '/api/campaigns/' + campaignId + '/dialogues',
+      'GET',
+      undefined,
+      'B146：读对话记录'
+    )
+    must(
+      Array.isArray(dialogueRowsApi) && dialogueRowsApi.length >= 1,
+      '发完 SAY 后 /dialogues 应有至少 1 行：实际 ' + JSON.stringify(dialogueRowsApi)
+    )
+    const apiSay = dialogueRowsApi.filter((d) => d.sayText === sayLine)[0]
+    must(!!apiSay, '刚发出的台词应出现在 /dialogues 里：实际 ' + JSON.stringify(dialogueRowsApi.map((d) => d.sayText)))
+    must(
+      apiSay.listenerCampaignCharacterId === listenerCc,
+      '对话对象应是那句对话的目标角色：实际 ' + JSON.stringify(apiSay.listenerCampaignCharacterId)
+    )
+
+    // ---------- ② 打开桌面 → 点「对话」→ 弹窗出现且至少一行 ----------
+    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const openButton = page.locator('[data-testid="board-dialogue-open"]')
+    await openButton.waitFor({ state: 'visible', timeout: 20000 })
+    await openButton.click()
+    await page.locator('[data-testid="board-dialogue-dialog"]').waitFor({ state: 'visible', timeout: 15000 })
+    const rowsLocator = page.locator('[data-testid="board-dialogue-row"]')
+    await rowsLocator.first().waitFor({ state: 'visible', timeout: 20000 })
+    const baselineRows = await rowsLocator.count()
+    must(baselineRows >= 1, '对话弹窗应至少列出 1 行对话：实际 ' + baselineRows)
+
+    // ---------- ③ 行内容：说话者 → 对象 + 回合 + 内容 + 听到 ----------
+    // 定位到**那句 sayLine 所在的行**（不假设它一定是第一行：两句对话的 created_at 可能同毫秒，
+    // 排序细节不该成为判据的隐含前提）。
+    const sayRow = rowsLocator.filter({ hasText: sayLine }).first()
+    await sayRow.waitFor({ state: 'visible', timeout: 20000 })
+    const firstRowText = String((await sayRow.innerText()) ?? '').replace(/\s+/g, ' ').trim()
+    must(
+      firstRowText.includes(speakerName) && firstRowText.includes(listenerName),
+      '对话行应写出「' + speakerName + ' → ' + listenerName + '」：实际「' + firstRowText + '」'
+    )
+    must(
+      apiSay.roundNo !== null && apiSay.roundNo !== undefined,
+      '对话记录应带战役层回合号（§57.6 / 契约 §138.1）：实际 ' + JSON.stringify(apiSay.roundNo)
+    )
+    must(
+      firstRowText.includes('第 ' + apiSay.roundNo + ' 回合'),
+      '对话行应写出回合「第 ' + apiSay.roundNo + ' 回合」：实际「' + firstRowText + '」'
+    )
+    must(firstRowText.includes(sayLine), '对话行应写出对话内容「' + sayLine + '」：实际「' + firstRowText + '」')
+    // 听觉：两人相邻且都在室外（无建筑）→ 对象必然听到，不能是「无人听到」
+    const heardText = String((await sayRow.locator('[data-testid="board-dialogue-heard"]').innerText()) ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    must(heardText.includes('听到：'), '对话行应有「听到：…」一栏：实际「' + heardText + '」')
+    must(
+      heardText.includes(listenerName),
+      '相邻室外角色应听到这句话（契约 §138.2）：期望听到里含「' + listenerName + '」，实际「' + heardText + '」'
+    )
+
+    // ---------- ④ 按角色筛选（说话者）→ 行数不增加，且行仍在 ----------
+    // 不用 `pickSelectByText`：它收尾会按 Escape 关下拉，而 el-dialog 默认「Esc 关闭」，
+    // 那一按会把弹窗一起关掉（后面的断言就全在隐身 DOM 上跑）。这里只用它的两步：
+    // 打开「这个 select 自己的」下拉 → 点中选项（Element Plus 选完自动收起）。
+    const roleSelect = page.locator('[data-testid="board-dialogue-role-filter"]')
+    const roleDropdown = await openSelectOwnDropdown(page, roleSelect)
+    await pickDropdownItemByText(page, speakerName, roleDropdown)
+    await page.locator('[data-testid="board-dialogue-query"]').click()
+    // 判据用「页面条数 == 带同一 characterId 的接口返回条数」：既钉住「筛选真的发到了服务端」，
+    // 又钉住「行数不增加」这条用户要求（服务端筛选只会收窄，页面若变多即说明前端在拼数据）。
+    const roleResp = await apiProbe(
+      page,
+      '/api/campaigns/' + campaignId + '/dialogues?characterId=' + encodeURIComponent(speakerCc),
+      'GET'
+    )
+    must(
+      roleResp.status === 200 && roleResp.body?.code === 0,
+      '按角色读对话记录应成功（契约 §138.3）：' + roleResp.status + '/' + JSON.stringify(roleResp.body)
+    )
+    const roleExpected = (roleResp.body.data ?? []).length
+    await page
+      .waitForFunction(
+        (want) => document.querySelectorAll('[data-testid="board-dialogue-row"]').length === want,
+        roleExpected,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    const filteredRows = await rowsLocator.count()
+    must(filteredRows >= 1, '按角色筛选后仍应有对话行（这个角色确实说过 / 听过话）：实际 ' + filteredRows)
+    must(
+      filteredRows <= baselineRows,
+      '按角色筛选后行数不该增加（筛选只能收窄）：筛选前 ' + baselineRows + '、筛选后 ' + filteredRows
+    )
+    must(
+      filteredRows === roleExpected,
+      '按角色筛选后条数应等于带 characterId 的接口返回 ' + roleExpected + ' 条：实际页面 ' + filteredRows + ' 条'
+    )
+    // 夹具里第二句是**另一个角色**的自言自语，按说话者筛必须把它排除——这才是「筛选真的收窄」。
+    must(
+      filteredRows < baselineRows,
+      '按说话者筛选应排除别人那句自言自语（筛选前 ' + baselineRows + '、筛选后 ' + filteredRows + '）'
+    )
+
+    // ---------- ⑤ 重置 → 回到全量 ----------
+    await page.locator('[data-testid="board-dialogue-reset"]').click()
+    await page
+      .waitForFunction(
+        (want) => document.querySelectorAll('[data-testid="board-dialogue-row"]').length === want,
+        baselineRows,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    must(
+      (await rowsLocator.count()) === baselineRows,
+      '点「重置」后对话行数应回到全量 ' + baselineRows + '：实际 ' + (await rowsLocator.count())
+    )
+
+    await page.screenshot({ path: path.join(OUT, '156-b146-dialogue-dialog.png') })
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '对话查看链路不该有未捕获异常：' + errs.join(' | '))
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

@@ -41,12 +41,20 @@ public class CampaignActionController {
         this.battleService = battleService;
     }
 
-    /** 战役层行动流水：按 `created_at` 升序，`?roundNo=` 可选过滤。 */
+    /**
+     * 战役层行动流水：按 `created_at` 升序，`?roundNo=` 可选过滤。
+     *
+     * <p>（批次 146 / D150）加可选 `?keyword=`：模糊匹配 {@code say_text}、{@code action_type}
+     * 与行动者 / 目标<b>角色名</b>，与 {@code roundNo} 叠加（AND）。规则与对话 / 角色事件两个
+     * 端点共用 {@code SearchKeywords}：{@code null} / 空 = 不过滤，trim 后超 200 字 → {@code 40000}。
+     */
     @GetMapping("/campaigns/{campaignId}/actions")
     public ApiResponse<List<BattleDtos.BattleActionView>> list(
             @PathVariable String campaignId,
-            @RequestParam(required = false) Integer roundNo) {
-        return ApiResponse.ok(battleService.listCampaignActions(campaignId, CurrentUser.id(), roundNo));
+            @RequestParam(required = false) Integer roundNo,
+            @RequestParam(required = false) String keyword) {
+        return ApiResponse.ok(battleService.listCampaignActions(
+                campaignId, CurrentUser.id(), roundNo, keyword));
     }
 
     /**

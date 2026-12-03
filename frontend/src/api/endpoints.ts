@@ -29,7 +29,9 @@ import type {
   CampaignActionView,
   CampaignBoardView,
   CampaignBuffView,
+  CampaignCharacterEventView,
   CampaignCharacterView,
+  CampaignDialogueView,
   FixedBuildingHealthView,
   CampaignHistoryView,
   CampaignInitiativeView,
@@ -1147,12 +1149,77 @@ export const campaignApi = {
 
   /**
    * **战役层行动流水**（契约 **§57.4**）：`GET /api/campaigns/{campaignId}/actions`。
-   * 按 `created_at` 升序，可选 `?roundNo=`。
+   * 按 `created_at` 升序。
+   *
+   * 批次 146（契约 **§138.3**）：新增可选 `?keyword=`——服务端模糊匹配**对话内容 / 行动类型 /
+   * 行动者与目标角色名**，与 `roundNo` 叠加。两个过滤条件都**不传 = 全量**（既有行为不变）；
+   * 所以这里按「有值才拼」纪律逐个 `set`，空串也当没给（清空筛选后不该发出 `?keyword=`）。
    */
-  actions: (campaignId: string, roundNo?: number) =>
-    http.get<CampaignActionView[]>(
-      `/api/campaigns/${campaignId}/actions${roundNo === undefined ? '' : `?roundNo=${roundNo}`}`
-    ),
+  actions: (campaignId: string, query: { roundNo?: number; keyword?: string } = {}) => {
+    const qs = new URLSearchParams()
+    if (query.roundNo !== undefined && query.roundNo !== null) {
+      qs.set('roundNo', String(query.roundNo))
+    }
+    if (query.keyword) {
+      qs.set('keyword', query.keyword)
+    }
+    const suffix = qs.toString()
+    return http.get<CampaignActionView[]>(
+      `/api/campaigns/${campaignId}/actions${suffix ? `?${suffix}` : ''}`
+    )
+  },
+
+  /**
+   * **对话记录**（契约 **§138.3**）：`GET /api/campaigns/{campaignId}/dialogues`。
+   *
+   * 三个过滤参数都可选、可叠加：`roundNo`（回合）、`characterId`（**说话者或听者任一匹配**）、
+   * `keyword`（内容 / 角色名模糊）。按 `created_at` 升序（服务端已排好，前端不再重排）。
+   */
+  dialogues: (
+    campaignId: string,
+    params: { roundNo?: number; characterId?: string; keyword?: string } = {}
+  ) => {
+    const qs = new URLSearchParams()
+    if (params.roundNo !== undefined && params.roundNo !== null) {
+      qs.set('roundNo', String(params.roundNo))
+    }
+    if (params.characterId) {
+      qs.set('characterId', params.characterId)
+    }
+    if (params.keyword) {
+      qs.set('keyword', params.keyword)
+    }
+    const suffix = qs.toString()
+    return http.get<CampaignDialogueView[]>(
+      `/api/campaigns/${campaignId}/dialogues${suffix ? `?${suffix}` : ''}`
+    )
+  },
+
+  /**
+   * **角色事件**（契约 **§138.3**）：`GET /api/campaigns/{campaignId}/events`。
+   *
+   * 与 {@link campaignApi.dialogues} 同形状的过滤参数；一行 = 一个角色 × 一次行动的
+   * 一个身份（发起 / 被波及），所以同一次行动可能返回多行。
+   */
+  events: (
+    campaignId: string,
+    params: { roundNo?: number; characterId?: string; keyword?: string } = {}
+  ) => {
+    const qs = new URLSearchParams()
+    if (params.roundNo !== undefined && params.roundNo !== null) {
+      qs.set('roundNo', String(params.roundNo))
+    }
+    if (params.characterId) {
+      qs.set('characterId', params.characterId)
+    }
+    if (params.keyword) {
+      qs.set('keyword', params.keyword)
+    }
+    const suffix = qs.toString()
+    return http.get<CampaignCharacterEventView[]>(
+      `/api/campaigns/${campaignId}/events${suffix ? `?${suffix}` : ''}`
+    )
+  },
 
   // ---------- 店家侧：成员（拉人只能店家拉）----------
   members: (campaignId: string) => http.get<CampaignMemberView[]>(`/api/campaigns/${campaignId}/members`),

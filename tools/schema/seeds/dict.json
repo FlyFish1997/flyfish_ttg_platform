@@ -1876,6 +1876,25 @@
           "colorValue": "#909399"
         }
       ]
+    },
+    {
+      "_typeName": "战役角色事件身份",
+      "_typeName注意": "（批次 146 / D150，契约 §138）。T_CAMPAIGN_CHARACTER_EVENT.character_role：ACTOR = 这次行动由该角色发起（做了什么），AFFECTED = 该角色被这次行动波及（被谁怎么样、生命值怎么变）。一张角色卡在同一次行动里最多各有一条，唯一键 (action_id, character_role, campaign_character_id) 兜底。",
+      "dictType": "CAMPAIGN_EVENT_ROLE",
+      "items": [
+        {
+          "itemCode": "ACTOR",
+          "itemLabel": "发起",
+          "sortNo": 1,
+          "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "AFFECTED",
+          "itemLabel": "被波及",
+          "sortNo": 2,
+          "colorValue": "#F56C6C"
+        }
+      ]
     }
   ]
 }

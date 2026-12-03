@@ -549,6 +549,41 @@
       "cardinality": "1:N",
       "via": "T_CAMPAIGN_CHARACTER_SNAPSHOT.campaign_id",
       "label": "NPC 卡镜像"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_CAMPAIGN_DIALOGUE",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_DIALOGUE.campaign_id",
+      "label": "记录对话"
+    },
+    {
+      "parent": "T_CAMPAIGN_ACTION",
+      "child": "T_CAMPAIGN_DIALOGUE",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_DIALOGUE.action_id",
+      "label": "由对话行动产生"
+    },
+    {
+      "parent": "T_CAMPAIGN_DIALOGUE",
+      "child": "T_CAMPAIGN_DIALOGUE_HEARD",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_DIALOGUE_HEARD.dialogue_id",
+      "label": "被听到"
+    },
+    {
+      "parent": "T_CAMPAIGN",
+      "child": "T_CAMPAIGN_CHARACTER_EVENT",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_CHARACTER_EVENT.campaign_id",
+      "label": "记录角色事件"
+    },
+    {
+      "parent": "T_CAMPAIGN_ACTION",
+      "child": "T_CAMPAIGN_CHARACTER_EVENT",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_CHARACTER_EVENT.action_id",
+      "label": "由行动产生的事件"
     }
   ]
 }

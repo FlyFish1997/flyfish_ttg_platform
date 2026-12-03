@@ -1,6 +1,11 @@
 package com.flyfish.prd.battle;
 
+import com.flyfish.prd.building.BuildingZoneLookup;
 import com.flyfish.prd.building.MapBuildingStatuses;
+import com.flyfish.prd.campaign.CampaignVisibilityGuard;
+import com.flyfish.prd.campaignevent.CampaignCharacterEventService;
+import com.flyfish.prd.common.SearchKeywords;
+import com.flyfish.prd.dialogue.CampaignDialogueService;
 import com.flyfish.prd.campaign.CampaignStatuses;
 import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.character.CharacterProgressService;
@@ -228,8 +233,6 @@ public class BattleService {
 
     /** 字典 `CAMPAIGN_CHARACTER_STATUS` 的「在用」。 */
     private static final String CAMPAIGN_CHARACTER_ACTIVE = "ACTIVE";
-    /** 字典 `CAMPAIGN_MEMBER_STATUS` 的「在团」。 */
-    private static final String MEMBER_ACTIVE = "ACTIVE";
     /** 字典 `SKILL_HOLD_STATUS` 的「已装配」。 */
     private static final String SKILL_EQUIPPED = "EQUIPPED";
     /** 字典 `ENABLE_STATUS` 的「启用」（物品 / 技能定义、`T_ATTR_VALUE` 共用）。 */
@@ -359,6 +362,33 @@ public class BattleService {
      */
     private final com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport;
 
+    /**
+     * 「这一格属于哪一栋完好落位」的唯一实现（D150 收口）：本类只转调，不写 SQL。
+     * 依赖方向单向：它只依赖 JdbcTemplate，不依赖本类。
+     */
+    private final BuildingZoneLookup buildingZoneLookup;
+
+    /**
+     * 战役可见性的唯一实现（D150 收口）：对话 / 角色事件两个读端点要用同一份判定，
+     * 所以本类的读权限也改走它（错误码与判序不变）。依赖方向单向。
+     */
+    private final CampaignVisibilityGuard campaignVisibilityGuard;
+
+    /**
+     * 对话记录的唯一写口（D150 / 契约 §54.6 扩展）：SAY 落库之后调用它写「一句 + 逐听者」。
+     *
+     * <p>依赖方向单向：它只依赖两个 dialogue 仓储 + 建筑落位 + 固定物建筑判定，**不依赖本类**
+     * （本类是它的调用方），所以注入不成环。
+     */
+    private final CampaignDialogueService campaignDialogueService;
+
+    /**
+     * 角色事件的唯一写口（D150 口径④）：每个行动落库之后记「发起」与逐目标「被波及」。
+     *
+     * <p>依赖方向单向：它只依赖事件仓储 + 可见性 + 取名，**不依赖本类**，注入不成环。
+     */
+    private final CampaignCharacterEventService campaignCharacterEventService;
+
     public BattleService(BattleRepository battleRepository,
                          BattleParticipantRepository participantRepository,
                          CampaignActionRepository actionRepository,
@@ -381,7 +411,11 @@ public class BattleService {
                          com.flyfish.prd.damage.DamageManager damageManager,
                          com.flyfish.prd.character.CharacterCapService capService,
                          com.flyfish.prd.campaignskillcooldown.CampaignSkillCooldownService campaignSkillCooldownService,
-                         com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport) {
+                         com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport,
+                         BuildingZoneLookup buildingZoneLookup,
+                         CampaignVisibilityGuard campaignVisibilityGuard,
+                         CampaignDialogueService campaignDialogueService,
+                         CampaignCharacterEventService campaignCharacterEventService) {
         this.battleRepository = battleRepository;
         this.participantRepository = participantRepository;
         this.actionRepository = actionRepository;
@@ -405,6 +439,10 @@ public class BattleService {
         this.capService = capService;
         this.campaignSkillCooldownService = campaignSkillCooldownService;
         this.fixedBuildingSupport = fixedBuildingSupport;
+        this.buildingZoneLookup = buildingZoneLookup;
+        this.campaignVisibilityGuard = campaignVisibilityGuard;
+        this.campaignDialogueService = campaignDialogueService;
+        this.campaignCharacterEventService = campaignCharacterEventService;
     }
 
     // ==================== 建战斗 / 查战斗 ====================
@@ -868,6 +906,9 @@ public class BattleService {
         action.setToColNo(toColNo);
         action.setStaminaCost(staminaCost);
         actionRepository.save(action);
+        // （D150 口径④）移动也是行动：记一条 ACTOR（角色名不进文本，只带坐标）。
+        campaignCharacterEventService.recordActor(action,
+                "移动到 (" + action.getToRowNo() + ", " + action.getToColNo() + ")");
         return BattleDtos.BattleActionView.of(action, triggered);
     }
 
@@ -984,6 +1025,9 @@ public class BattleService {
 
             // 逐条 save：下一圈的骰序号 = 本次已落库条数 + 1（契约 §76.4 第 1 条）
             actionRepository.save(action);
+            // （D150 口径④）技能伤害也是行动：本条行动记录行记一条 ACTOR + 目标 ACTOR 时再记 AFFECTED。
+            recordDamageEvents(action, "发起技能伤害", hit.hit(), action.getDamageValue(),
+                    action.getHealthBefore(), action.getHealthAfter(), defenderStats.healthPoint());
             if (firstView == null) {
                 firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
             }
@@ -1108,6 +1152,9 @@ public class BattleService {
         }
 
         actionRepository.save(action);
+        // （D150 口径④）武器伤害：ACTOR + （目标 ≠ 行动者时）AFFECTED。
+        recordDamageEvents(action, "发起武器攻击", hit.hit(), action.getDamageValue(),
+                action.getHealthBefore(), action.getHealthAfter(), defenderStats.healthPoint());
         return BattleDtos.BattleActionView.of(action);
     }
 
@@ -1273,6 +1320,9 @@ public class BattleService {
             action.setHealthBefore(applied.healthBefore());
             action.setHealthAfter(applied.healthAfter());
             actionRepository.save(action);
+            // （D150 口径④）物品使用：ACTOR 只记一次（按第一条行动记录行），
+            // 每个目标 ≠ 行动者再记 AFFECTED（治疗前后生命值随行）。
+            recordItemUseEvents(action, action.getHealthBefore(), action.getHealthAfter(), index == 0);
             if (firstView == null) {
                 firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
             }
@@ -1428,6 +1478,9 @@ public class BattleService {
                 }
             }
             actionRepository.save(action);
+            // （D150 口径④）施放技能：ACTOR 一次；每个目标 ≠ 行动者记 AFFECTED
+            // （带伤害时按伤害写、纯增益按前后生命值写）。
+            recordSkillCastEvents(action, index == 0);
             if (firstView == null) {
                 firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
             }
@@ -1470,6 +1523,15 @@ public class BattleService {
             action.setTargetCampaignCharacterId(target.campaignCharacterId());
         }
         actionRepository.save(action);
+        // （D150 口径③）AI 托管与人类发起的 SAY 都走这一条：对话记录因此天然覆盖两者，
+        // 不需要另写 AI 分支。NARRATE 旁白不走 SAY，也就不会进对话记录（它不是对话）。
+        // 顺序：行动落库之后——本行要引用 action_id，且"被挡掉的 SAY 不该留一句对话"。
+        campaignDialogueService.recordSay(battle.getCampaignId(), action.getRoundNo(),
+                action.getActionId(), actor.campaignCharacterId(), action.getTargetCampaignCharacterId(),
+                sayText, battle.getMapId());
+        // （D150 口径④）对话也是行动：一条 ACTOR 事件说明"我说了什么"（角色名不进文本）。
+        campaignCharacterEventService.recordActor(action,
+                action.getTargetCampaignCharacterId() == null ? "自言自语" : "对目标说了一句话");
         return BattleDtos.BattleActionView.of(action);
     }
 
@@ -1491,6 +1553,8 @@ public class BattleService {
         LocalDateTime now = LocalDateTime.now();
         CampaignActionEntity action = newAction(battle, BattleActionTypes.END_TURN, actor, now);
         actionRepository.save(action);
+        // （D150 口径④）结束回合也是行动：记一条 ACTOR（没有对端，counterpart 留空）。
+        campaignCharacterEventService.recordActor(action, "结束回合");
         // （契约 §78.4 第 4 条 / 业务规则 §35 R4）：结束回合之后 → **新的当前行动者**的回合开始，
         // 结算它身上的全部 CHARACTER 级增减益。先 flush：当前行动者判据读的是 `T_CAMPAIGN_ACTION`
         // 的 END_TURN 行（JDBC 直读），不落库会读到刚结束回合的自己。
@@ -1502,24 +1566,15 @@ public class BattleService {
 
     // ==================== 建筑交互范围（D149 / 契约 §122） ====================
 
-    /** 行动者脚下那一格所属的完好落位（`INTACT` 且不是废墟格）；不在建筑内 → `null`。 */
-    private record BuildingZone(String mapBuildingId, boolean entrance) {
-    }
-
-    /** 这一格属于哪一栋**完好**落位（与 40909 的「建筑格」同口径：非 RUINS 物化格）；不在建筑内 → `null`。 */
-    private BuildingZone buildingZoneAt(String mapId, int rowNo, int colNo) {
-        if (mapId == null || mapId.isBlank()) {
-            return null;
-        }
-        List<BuildingZone> rows = jdbc.query(
-                "select b.map_building_id, c.is_entrance from public.t_map_building b"
-                        + " join public.t_map_building_cell c on c.map_building_id = b.map_building_id"
-                        + " where b.map_id = ? and b.status = ? and c.row_no = ? and c.col_no = ?"
-                        + "   and (c.cell_type is null or c.cell_type <> ?)"
-                        + " order by b.created_at, b.map_building_id",
-                (rs, i) -> new BuildingZone(rs.getString("map_building_id"), nz(rs, "is_entrance") == 1),
-                mapId, MapBuildingStatuses.INTACT, rowNo, colNo, MapCellTypes.RUINS);
-        return rows.isEmpty() ? null : rows.get(0);
+    /**
+     * 行动者脚下那一格所属的完好落位；不在建筑内 → `null`。
+     *
+     * <p>（D150 / 批次 146）判定本身搬到 {@link BuildingZoneLookup}：对话的听觉规则
+     * （`CampaignDialogueService`）要用同一套「完好落位」口径，而它原本是本类的私有实现。
+     * 两份 SQL 迟早会改岔，所以只留一份，这里只剩一次转调——**行为一个字没变**。
+     */
+    private BuildingZoneLookup.Zone buildingZoneAt(String mapId, int rowNo, int colNo) {
+        return buildingZoneLookup.zoneAt(mapId, rowNo, colNo);
     }
 
     /**
@@ -1528,9 +1583,10 @@ public class BattleService {
      * - 非入口格：只允许**本建筑**的格子（含角色站的那一格）；
      * - 入口格：本建筑格 ∪ 与入口格**切比雪夫 ≤ 1 且不属于任何完好建筑**的格子（建筑外邻格）。
      */
-    private boolean buildingInteractionAllowed(String mapId, PositionRef actorPos, BuildingZone zone,
+    private boolean buildingInteractionAllowed(String mapId, PositionRef actorPos,
+                                               BuildingZoneLookup.Zone zone,
                                                int rowNo, int colNo) {
-        BuildingZone target = buildingZoneAt(mapId, rowNo, colNo);
+        BuildingZoneLookup.Zone target = buildingZoneAt(mapId, rowNo, colNo);
         if (zone == null) {
             // 规则 2（2026-11-27）：建筑外的角色不能与建筑内（非入口格）的对象交互；入口格可交互。
             return target == null || target.entrance();
@@ -1581,7 +1637,7 @@ public class BattleService {
         if (actorPos == null) {
             return;   // 判不了就不判（与距离同一条「能判才判」）
         }
-        BuildingZone zone = buildingZoneAt(mapId, actorPos.rowNo(), actorPos.colNo());
+        BuildingZoneLookup.Zone zone = buildingZoneAt(mapId, actorPos.rowNo(), actorPos.colNo());
         if (buildingInteractionAllowed(mapId, actorPos, zone, rowNo, colNo)) {
             return;
         }
@@ -1892,7 +1948,7 @@ public class BattleService {
         }
         // D149 / 契约 §122：建筑内行动者的作用集合**只保留允许交互的对象**（用户 2026-11-27 拍板）。
         PositionRef actorPos = actorCharacterId == null ? null : positionOf(actorCharacterId, mapId);
-        BuildingZone zone = actorPos == null ? null
+        BuildingZoneLookup.Zone zone = actorPos == null ? null
                 : buildingZoneAt(mapId, actorPos.rowNo(), actorPos.colNo());
         if (actorPos != null) {
             inRange.removeIf(target -> !buildingInteractionAllowed(mapId, actorPos, zone,
@@ -2364,13 +2420,54 @@ public class BattleService {
     @Transactional(readOnly = true)
     public List<BattleDtos.BattleActionView> listCampaignActions(
             String campaignId, String viewerId, Integer roundNo) {
+        return listCampaignActions(campaignId, viewerId, roundNo, null);
+    }
+
+    /**
+     * 同上，外加<b>关键词模糊匹配</b>（批次 146 / D150 的端点增量）。
+     *
+     * <p>匹配三处：{@code say_text}（说了什么）、{@code action_type}（哪种行动）、
+     * 行动者 / 目标<b>角色名</b>（他说了什么）。与 {@code roundNo} <b>叠加</b>（AND），
+     * 不是二选一。关键词规则由 {@link SearchKeywords} 统一给：{@code null} / 空 = 不过滤，
+     * trim 后超 200 字 → {@code 40000}。
+     *
+     * <p>「模糊匹配角色名」用两条 {@code exists} 子查询而不是 join：一条行动记录只有一行动作者
+     * 与一行目标，join 会把结果行数放大成笛卡尔积（行动者能对上、目标也能对上时变成两行），
+     * 再 {@code distinct} 又会把排序打乱。
+     */
+    @Transactional(readOnly = true)
+    public List<BattleDtos.BattleActionView> listCampaignActions(
+            String campaignId, String viewerId, Integer roundNo, String keyword) {
         CampaignRef campaign = requireCampaign(campaignId);                     // 40411
         requireCampaignReadable(campaign, viewerId);                            // 40302 / 40411
-        String sql = "select * from public.t_campaign_action where campaign_id = ?"
-                + (roundNo == null ? "" : " and round_no = ?")
-                + " order by created_at, action_id";
-        Object[] args = roundNo == null ? new Object[] {campaignId} : new Object[] {campaignId, roundNo};
-        List<CampaignActionEntity> actions = jdbc.query(sql, (rs, rowNum) -> mapActionRow(rs), args);
+        String like = SearchKeywords.likeOrNull(keyword);                       // 40000（超长）
+        StringBuilder sql = new StringBuilder(
+                "select a.* from public.t_campaign_action a where a.campaign_id = ?");
+        List<Object> args = new ArrayList<>();
+        args.add(campaignId);
+        if (roundNo != null) {
+            sql.append(" and a.round_no = ?");
+            args.add(roundNo);
+        }
+        if (like != null) {
+            sql.append(" and (lower(a.say_text) like ?"
+                    + " or lower(a.action_type) like ?"
+                    + " or exists (select 1 from public.t_campaign_character acc"
+                    + "   join public.t_character ac on ac.character_id = acc.character_id"
+                    + "   where acc.campaign_character_id = a.actor_campaign_character_id"
+                    + "     and lower(ac.character_name) like ?)"
+                    + " or exists (select 1 from public.t_campaign_character tcc"
+                    + "   join public.t_character tc on tc.character_id = tcc.character_id"
+                    + "   where tcc.campaign_character_id = a.target_campaign_character_id"
+                    + "     and lower(tc.character_name) like ?))");
+            args.add(like);
+            args.add(like);
+            args.add(like);
+            args.add(like);
+        }
+        sql.append(" order by a.created_at, a.action_id");
+        List<CampaignActionEntity> actions = jdbc.query(sql.toString(),
+                (rs, rowNum) -> mapActionRow(rs), args.toArray());
         if (actions.isEmpty()) {
             return List.of();
         }
@@ -2569,6 +2666,9 @@ public class BattleService {
         transfer.setToRowNo(rowNo);
         transfer.setToColNo(colNo);
         actionRepository.save(transfer);
+        // （D150 口径④）换章落位也是行动：记一条 ACTOR（换章不扣体力，文本不带体力）。
+        campaignCharacterEventService.recordActor(transfer,
+                "换章落位到 (" + rowNo + ", " + colNo + ")");
 
         // 5. 写 END_TURN：该角色回合结束（复用既有无战斗结束回合的落行逻辑）；全员结束则自动推进回合
         campaignEndTurn(context, actor);
@@ -2926,6 +3026,10 @@ public class BattleService {
         action.setToColNo(toColNo);
         action.setStaminaCost(staminaCost);
         actionRepository.save(action);
+        // （D150 口径④）战役层移动：文本多带一项体力消耗（用户口径里点名的差别）。
+        campaignCharacterEventService.recordActor(action,
+                "移动到 (" + action.getToRowNo() + ", " + action.getToColNo() + ")，消耗体力 "
+                        + staminaCost);
         return BattleDtos.BattleActionView.of(action, triggered);
     }
 
@@ -2983,7 +3087,8 @@ public class BattleService {
         BattleDtos.BattleActionView firstView = null;
         for (int index = 0; index < targets.size(); index++) {
             EffectTarget target = targets.get(index);
-            requireStats(target.characterId());     // 目标角色卡缺失 → 40400（与战斗内同判据）
+            // 目标角色卡缺失 → 40400（与战斗内同判据）；行本身留给下面算「未命中」时的生命值
+            CharacterStats targetStats = requireStats(target.characterId());
             EffectiveAttrs defender = campaignEffectiveAttrs(
                     context.campaignId(), target.campaignCharacterId(), target.characterId());
             CellBonus defenderCell = campaignCellBonus(context, target.characterId());
@@ -3004,6 +3109,9 @@ public class BattleService {
                         com.flyfish.prd.damage.DamageSource.SKILL, now);
             }
             actionRepository.save(action);
+            // （D150 口径④）与战斗内同一条记录口径（ACTOR + AFFECTED）。
+            recordDamageEvents(action, "发起技能伤害", hit.hit(), action.getDamageValue(),
+                    action.getHealthBefore(), action.getHealthAfter(), targetStats.healthPoint());
             if (firstView == null) {
                 firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
             }
@@ -3033,7 +3141,8 @@ public class BattleService {
 
         BattleModifiers modifiers = BattleModifiers.ZERO;
         CharacterStats attackerStats = requireStats(actor.characterId());
-        requireStats(target.characterId());        // 目标角色卡缺失 → 40400（与战斗内同判据）
+        // 目标角色卡缺失 → 40400（与战斗内同判据）；行留给下面算「未命中」时的生命值
+        CharacterStats targetStats = requireStats(target.characterId());
         EffectiveAttrs attacker = campaignEffectiveAttrs(
                 context.campaignId(), actor.campaignCharacterId(), actor.characterId());
         EffectiveAttrs defender = campaignEffectiveAttrs(
@@ -3064,6 +3173,9 @@ public class BattleService {
                     com.flyfish.prd.damage.DamageSource.WEAPON, now);
         }
         actionRepository.save(action);
+        // （D150 口径④）战役层武器伤害：与战斗内同一条记录口径。
+        recordDamageEvents(action, "发起武器攻击", hit.hit(), action.getDamageValue(),
+                action.getHealthBefore(), action.getHealthAfter(), targetStats.healthPoint());
         return BattleDtos.BattleActionView.of(action);
     }
 
@@ -3246,6 +3358,8 @@ public class BattleService {
             action.setHealthBefore(applied.healthBefore());
             action.setHealthAfter(applied.healthAfter());
             actionRepository.save(action);
+            // （D150 口径④）与战斗内 itemUse 同一条记录口径（ACTOR 一次 + 逐目标 AFFECTED）。
+            recordItemUseEvents(action, action.getHealthBefore(), action.getHealthAfter(), index == 0);
             if (firstView == null) {
                 firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
             }
@@ -3356,6 +3470,8 @@ public class BattleService {
                 }
             }
             actionRepository.save(action);
+            // （D150 口径④）与战斗内 skillCast 同一条记录口径。
+            recordSkillCastEvents(action, index == 0);
             if (firstView == null) {
                 firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
             }
@@ -3394,6 +3510,13 @@ public class BattleService {
             action.setTargetCampaignCharacterId(target.campaignCharacterId());
         }
         actionRepository.save(action);
+        // （D150）与战斗内 say() 同一套记录口径：战役层 SAY 也进对话记录与角色事件。
+        // mapId 取本次动作的上下文地图（= 行动者所在地图，回退进度章节图）。
+        campaignDialogueService.recordSay(context.campaignId(), action.getRoundNo(),
+                action.getActionId(), actor.campaignCharacterId(), action.getTargetCampaignCharacterId(),
+                sayText, context.mapId());
+        campaignCharacterEventService.recordActor(action,
+                action.getTargetCampaignCharacterId() == null ? "自言自语" : "对目标说了一句话");
         return BattleDtos.BattleActionView.of(action);
     }
 
@@ -3442,6 +3565,8 @@ public class BattleService {
         CampaignActionEntity action = newCampaignAction(
                 context, BattleActionTypes.END_TURN, actor.campaignCharacterId(), now);
         actionRepository.save(action);
+        // （D150 口径④）与战斗内 endTurn 同一条记录口径。
+        campaignCharacterEventService.recordActor(action, "结束回合");
         // 先 flush：当前行动者判据读 `T_CAMPAIGN_ACTION` 的 END_TURN 行（JDBC 直读），
         // 不落库会读到刚结束回合的自己。
         actionRepository.flush();
@@ -4141,15 +4266,17 @@ public class BattleService {
         throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);                // 40411
     }
 
-    /** 战役读权限（战斗列表走这条）：店家 ∪ 在团成员；别的店家 → `40302`；其余 → `40411`。 */
+    /**
+     * 战役读权限（战斗列表走这条）：店家 ∪ 在团成员；别的店家 → `40302`；其余 → `40411`。
+     *
+     * <p>（D150 / 批次 146）判定搬到 {@link CampaignVisibilityGuard}：对话与角色事件两个读端点
+     * 要的是**同一份**可见性，而它原本是本类的私有方法，别的包够不着。这里只剩一次转调——
+     * 错误码、判定顺序与 message **一个字没变**（同一条 {@code "只能看自己开的战役下的战斗"}
+     * 文案继续由调用方传入，见 {@code requireCampaignReadable} 的各个调用点）。
+     */
     private void requireCampaignReadable(CampaignRef campaign, String viewerId) {
-        if (campaign.shopId().equals(viewerId) || isActiveMember(campaign.campaignId(), viewerId)) {
-            return;
-        }
-        if (isShopOrAdmin(viewerId)) {
-            throw new BizException(ErrorCode.NOT_OWNER, "只能看自己开的战役下的战斗");      // 40302
-        }
-        throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);                // 40411
+        campaignVisibilityGuard.requireReadable(
+                campaign.campaignId(), campaign.shopId(), viewerId, "只能看自己开的战役下的战斗");
     }
 
     /** 参战者必须在这场战斗的名单里（带 `battle_id` 条件查 → 别场战斗的参战者查不出来）。 */
@@ -4593,18 +4720,14 @@ public class BattleService {
         return out;
     }
 
+    /** 转调 {@link CampaignVisibilityGuard}：同一份「在团」判定，见该类的注释。 */
     private boolean isActiveMember(String campaignId, String userId) {
-        Integer count = jdbc.queryForObject(
-                "select count(*) from public.t_campaign_member"
-                        + " where campaign_id = ? and user_id = ? and status = ?",
-                Integer.class, campaignId, userId, MEMBER_ACTIVE);
-        return count != null && count > 0;
+        return campaignVisibilityGuard.isActiveMember(campaignId, userId);
     }
 
+    /** 转调 {@link CampaignVisibilityGuard}：同一份「店家 / 管理员」判定。 */
     private boolean isShopOrAdmin(String userId) {
-        List<String> types = jdbc.queryForList(
-                "select user_type from public.t_user where user_id = ?", String.class, userId);
-        return types.stream().anyMatch(type -> Roles.SHOP.equals(type) || Roles.ADMIN.equals(type));
+        return campaignVisibilityGuard.isShopOrAdmin(userId);
     }
 
     // ==================== 格子加成（校验第 36 条） ====================
@@ -4767,6 +4890,110 @@ public class BattleService {
                 "select campaign_id from public.t_battle where battle_id = ?",
                 (rs, rowNum) -> rs.getString("campaign_id"), battleId);
         return ids.isEmpty() ? null : ids.get(0);
+    }
+
+    // ==================== 角色事件的影响说明（D150 口径④） ====================
+
+    /**
+     * 伤害类行动的 **AFFECTED** 影响说明（中文、不含角色名、只带数字）。
+     *
+     * <p>命中：`受到 N 点伤害（生命 a → b）`；未命中：`未命中（生命 a → a）`。
+     * 未命中时两列数字取<b>目标当前生命值</b>（"没打中"也是一条要留痕的事实，
+     * 而不是"什么都没发生"——它解释了为什么这一回合没有掉血）。
+     */
+    private static String damageEffectText(boolean hit, Integer damageValue, Integer healthBefore,
+                                           Integer healthAfter, Integer currentHealth) {
+        if (hit) {
+            int before = healthBefore == null ? 0 : healthBefore;
+            int after = healthAfter == null ? 0 : healthAfter;
+            int damage = damageValue == null ? 0 : damageValue;
+            return "受到 " + damage + " 点伤害（生命 " + before + " → " + after + "）";
+        }
+        int hp = currentHealth == null ? 0 : currentHealth;
+        return "未命中（生命 " + hp + " → " + hp + "）";
+    }
+
+    /** 治疗类行动的 **AFFECTED** 影响说明：有实际恢复就报「恢复 N 点生命」，否则只报前后值。 */
+    private static String healEffectText(Integer healthBefore, Integer healthAfter) {
+        int before = healthBefore == null ? 0 : healthBefore;
+        int after = healthAfter == null ? 0 : healthAfter;
+        int healed = after - before;
+        return healed > 0
+                ? "恢复 " + healed + " 点生命（生命 " + before + " → " + after + "）"
+                : "生命值 " + before + " → " + after;
+    }
+
+    /**
+     * 一次「使用物品」行动的记录点：`ACTOR` 只记一次（服务层的幂等保证：同一 action_id 只写一条），
+     * 每个目标 ≠ 行动者再记 `AFFECTED`（治疗类影响说明见 {@link #healEffectText}）。
+     *
+     * <p>调用方在多目标循环里逐条行动记录行调它：ACTOR 那半由幂等吞掉，AFFECTED 那半逐目标成立
+     * ——这就是"发起一次、波及多人"的形状。
+     */
+    private void recordItemUseEvents(CampaignActionEntity action, Integer healthBefore,
+                                     Integer healthAfter, boolean firstRowOfBatch) {
+        // 「ACTOR 一次」（用户口径④逐字）：多目标物品使用会写 N 条行动记录行，
+        // 但"我用了这个物品"只是**一件事**——所以只有第一批那行记发起事件。
+        if (firstRowOfBatch) {
+            campaignCharacterEventService.recordActor(action, "使用物品");
+        }
+        String target = action.getTargetCampaignCharacterId();
+        if (target == null || target.equals(action.getActorCampaignCharacterId())) {
+            return;     // 自己给自己用：不是"被波及"，ACTOR 行的 counterpart 已经说清了对象
+        }
+        campaignCharacterEventService.recordAffected(action, target, healthBefore, healthAfter,
+                healEffectText(healthBefore, healthAfter));
+    }
+
+    /**
+     * 一次「施放技能」行动的记录点：`ACTOR` 一次；每个目标 ≠ 行动者记 `AFFECTED`。
+     *
+     * <p>影响说明分两支（用户口径④逐字点名的两种写法）：
+     * <ul>
+     *   <li>这次施放带了伤害（行动行有 `damageValue`）→ `受到 N 点伤害（生命 a → b）`；</li>
+     *   <li>纯增益 / 纯状态 → `被施放技能（生命 a → b）`（前后值可能相同）。</li>
+     * </ul>
+     * 未命中（`isHit = 0`）按「未命中（生命 a → a）」写，与伤害路径同一份判定。
+     */
+    private void recordSkillCastEvents(CampaignActionEntity action, boolean firstRowOfBatch) {
+        // 同 itemUse：「我放了这个技能」是一件事，多目标也只记一条发起事件。
+        if (firstRowOfBatch) {
+            campaignCharacterEventService.recordActor(action, "施放技能");
+        }
+        String target = action.getTargetCampaignCharacterId();
+        if (target == null || target.equals(action.getActorCampaignCharacterId())) {
+            return;
+        }
+        Integer before = action.getHealthBefore();
+        Integer after = action.getHealthAfter();
+        String text;
+        if (action.getIsHit() != null && action.getIsHit() == 0) {
+            text = damageEffectText(false, null, before, after, before);
+        } else if (action.getDamageValue() != null) {
+            text = damageEffectText(true, action.getDamageValue(), before, after, after);
+        } else {
+            text = "被施放技能（生命 " + (before == null ? 0 : before)
+                    + " → " + (after == null ? 0 : after) + "）";
+        }
+        campaignCharacterEventService.recordAffected(action, target, before, after, text);
+    }
+
+    /**
+     * 一次伤害行动的记录点：记 `ACTOR`（发起），目标 ≠ 行动者时再记 `AFFECTED`（被波及）。
+     *
+     * <p>「目标 ≠ 行动者」来自用户口径④的逐条说明：自己打自己 / 自身增益不写第二条——
+     * 那不是"被谁波及"，而第一行的 `counterpart` 已经说清了对象是自己。
+     */
+    private void recordDamageEvents(CampaignActionEntity action, String actorText, boolean hit,
+                                    Integer damageValue, Integer healthBefore, Integer healthAfter,
+                                    Integer currentHealth) {
+        campaignCharacterEventService.recordActor(action, actorText);
+        String target = action.getTargetCampaignCharacterId();
+        if (target == null || target.equals(action.getActorCampaignCharacterId())) {
+            return;
+        }
+        campaignCharacterEventService.recordAffected(action, target, healthBefore, healthAfter,
+                damageEffectText(hit, damageValue, healthBefore, healthAfter, currentHealth));
     }
 
     private CampaignActionEntity newAction(BattleEntity battle, String actionType,

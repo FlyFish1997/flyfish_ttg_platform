@@ -797,6 +797,52 @@ create index if not exists idx_t_campaign_buff_02 on public.t_campaign_buff (cam
 
 create index if not exists idx_t_campaign_buff_03 on public.t_campaign_buff (target_type, target_id);
 
+-- ======== t-campaign-character-event.json ========
+create table if not exists public.t_campaign_character_event (
+    campaign_event_id varchar(32) not null,
+    campaign_id varchar(32),
+    round_no int,
+    action_id varchar(32),
+    action_type varchar(64),
+    character_role varchar(64),
+    campaign_character_id varchar(32),
+    counterpart_campaign_character_id varchar(32),
+    health_before int,
+    health_after int,
+    effect_text varchar(500),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_character_event is '战役角色事件（角色 × 一次行动 × 角色在其中的身份：发起者或被波及者；记录角色在第几回合做了什么、被什么波及、生命值怎么变，供按角色回溯）';
+comment on column public.t_campaign_character_event.campaign_event_id is '角色事件ID';
+comment on column public.t_campaign_character_event.campaign_id is '所属战役（存战役的 campaign_id；事件按战役隔离）';
+comment on column public.t_campaign_character_event.round_no is '第几回合（与行动发生时战役的回合号一致）';
+comment on column public.t_campaign_character_event.action_id is '对应的行动记录（存 T_CAMPAIGN_ACTION 的 action_id）';
+comment on column public.t_campaign_character_event.action_type is '行动类型（冗余自行动记录，取字典 CAMPAIGN_ACTION_TYPE）';
+comment on column public.t_campaign_character_event.character_role is '角色在本次行动中的身份：发起者 / 被波及者（取字典 CAMPAIGN_EVENT_ROLE）';
+comment on column public.t_campaign_character_event.campaign_character_id is '事件归属的角色（存战役角色卡的 campaign_character_id）';
+comment on column public.t_campaign_character_event.counterpart_campaign_character_id is '对端角色（发起者事件填被作用的目标；被波及事件填行动者；没有对端时留空）';
+comment on column public.t_campaign_character_event.health_before is '该角色在本次行动前的生命值（被波及事件填；发起者事件留空）';
+comment on column public.t_campaign_character_event.health_after is '该角色在本次行动后的生命值（被波及事件填；发起者事件留空）';
+comment on column public.t_campaign_character_event.effect_text is '影响说明（规则相关，先用文本描述：如 受到 5 点伤害（生命 12 → 7））';
+comment on column public.t_campaign_character_event.created_at is '创建时间';
+comment on column public.t_campaign_character_event.updated_at is '最后修改时间';
+comment on column public.t_campaign_character_event.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_character_event.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_character_event.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_character_event add constraint if not exists pk_t_campaign_character_event primary key (campaign_event_id);
+
+create unique index if not exists uq_t_campaign_character_event on public.t_campaign_character_event (action_id, character_role, campaign_character_id);
+
+create index if not exists idx_t_campaign_character_event_02 on public.t_campaign_character_event (campaign_id, campaign_character_id);
+
+create index if not exists idx_t_campaign_character_event_03 on public.t_campaign_character_event (campaign_id, round_no);
+
 -- ======== t-campaign-character-item-snapshot.json ========
 create table if not exists public.t_campaign_character_item_snapshot (
     campaign_character_item_snapshot_id varchar(32) not null,
@@ -1064,6 +1110,78 @@ alter table public.t_campaign_character add constraint if not exists pk_t_campai
 create unique index if not exists uq_t_campaign_character on public.t_campaign_character (campaign_id, character_id);
 
 create index if not exists idx_t_campaign_character_02 on public.t_campaign_character (character_id);
+
+-- ======== t-campaign-dialogue-heard.json ========
+create table if not exists public.t_campaign_dialogue_heard (
+    dialogue_heard_id varchar(32) not null,
+    campaign_id varchar(32),
+    dialogue_id varchar(32),
+    round_no int,
+    hearer_campaign_character_id varchar(32),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_dialogue_heard is '对话收听明细（一句话 × 一个听者一行：8 邻格且受建筑听觉规则约束；用于「角色听到了哪些话」的按角色查询）';
+comment on column public.t_campaign_dialogue_heard.dialogue_heard_id is '收听明细ID';
+comment on column public.t_campaign_dialogue_heard.campaign_id is '所属战役（存战役的 campaign_id；收听明细按战役隔离）';
+comment on column public.t_campaign_dialogue_heard.dialogue_id is '哪一句（存对话记录的 dialogue_id）';
+comment on column public.t_campaign_dialogue_heard.round_no is '第几回合（冗余自对话记录，便于按回合快速筛选）';
+comment on column public.t_campaign_dialogue_heard.hearer_campaign_character_id is '听到这句的角色（存战役角色卡的 campaign_character_id；不含说话者本人）';
+comment on column public.t_campaign_dialogue_heard.created_at is '创建时间';
+comment on column public.t_campaign_dialogue_heard.updated_at is '最后修改时间';
+comment on column public.t_campaign_dialogue_heard.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_dialogue_heard.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_dialogue_heard.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_dialogue_heard add constraint if not exists pk_t_campaign_dialogue_heard primary key (dialogue_heard_id);
+
+create unique index if not exists uq_t_campaign_dialogue_heard on public.t_campaign_dialogue_heard (dialogue_id, hearer_campaign_character_id);
+
+create index if not exists idx_t_campaign_dialogue_heard_02 on public.t_campaign_dialogue_heard (campaign_id, hearer_campaign_character_id);
+
+-- ======== t-campaign-dialogue.json ========
+create table if not exists public.t_campaign_dialogue (
+    dialogue_id varchar(32) not null,
+    campaign_id varchar(32),
+    round_no int,
+    action_id varchar(32),
+    speaker_campaign_character_id varchar(32),
+    listener_campaign_character_id varchar(32),
+    say_text varchar(500),
+    heard_count int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_dialogue is '战役对话记录（一句「对话」行动一行：谁在第几回合对谁说了什么、有多少人听到；不指定对话对象即自言自语；AI 托管的对话同样落这里）';
+comment on column public.t_campaign_dialogue.dialogue_id is '对话记录ID';
+comment on column public.t_campaign_dialogue.campaign_id is '所属战役（存战役的 campaign_id；对话按战役隔离）';
+comment on column public.t_campaign_dialogue.round_no is '第几回合（与行动发生时战役的回合号一致；契约 §57.3 起回合号是战役层的）';
+comment on column public.t_campaign_dialogue.action_id is '对应的行动记录（存 T_CAMPAIGN_ACTION 的 action_id；对话与行动流水一对一）';
+comment on column public.t_campaign_dialogue.speaker_campaign_character_id is '说话者（存战役角色卡的 campaign_character_id）';
+comment on column public.t_campaign_dialogue.listener_campaign_character_id is '对话对象（存战役角色卡的 campaign_character_id；为空 = 自言自语）';
+comment on column public.t_campaign_dialogue.say_text is '对话内容（trim 后 1~500 字）';
+comment on column public.t_campaign_dialogue.heard_count is '听到这句的角色数（= 收听明细表里本句的行数）';
+comment on column public.t_campaign_dialogue.created_at is '创建时间';
+comment on column public.t_campaign_dialogue.updated_at is '最后修改时间';
+comment on column public.t_campaign_dialogue.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_dialogue.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_dialogue.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_dialogue add constraint if not exists pk_t_campaign_dialogue primary key (dialogue_id);
+
+create index if not exists idx_t_campaign_dialogue_01 on public.t_campaign_dialogue (campaign_id, round_no);
+
+create index if not exists idx_t_campaign_dialogue_02 on public.t_campaign_dialogue (action_id);
+
+create index if not exists idx_t_campaign_dialogue_03 on public.t_campaign_dialogue (speaker_campaign_character_id);
 
 -- ======== t-campaign-map-cell-snapshot.json ========
 create table if not exists public.t_campaign_map_cell_snapshot (
@@ -4255,3 +4373,13 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_c4658a0d830be34630f013eda57', 'OAUTH_CONSENT_ACTION', 'CLIENT_DISABLED', '客户端被禁用', null, 4, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'OAUTH_CONSENT_ACTION' and item_code = 'CLIENT_DISABLED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CAMPAIGN_EVENT_ROLE_ACTOR', 'CAMPAIGN_EVENT_ROLE', 'ACTOR', '发起', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_EVENT_ROLE' and item_code = 'ACTOR');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_8c5f18a2fdfb039c4e9a5db8331', 'CAMPAIGN_EVENT_ROLE', 'AFFECTED', '被波及', null, 2, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_EVENT_ROLE' and item_code = 'AFFECTED');

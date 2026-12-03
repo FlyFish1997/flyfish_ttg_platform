@@ -1,0 +1,127 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_CHARACTER_EVENT",
+  "tableDesc": "战役角色事件（角色 × 一次行动 × 角色在其中的身份：发起者或被波及者；记录角色在第几回合做了什么、被什么波及、生命值怎么变，供按角色回溯）",
+  "fields": [
+    {
+      "name": "campaign_event_id",
+      "desc": "角色事件ID",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "campaign_id",
+      "desc": "所属战役（存战役的 campaign_id；事件按战役隔离）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "round_no",
+      "desc": "第几回合（与行动发生时战役的回合号一致）",
+      "type": "整型"
+    },
+    {
+      "name": "action_id",
+      "desc": "对应的行动记录（存 T_CAMPAIGN_ACTION 的 action_id）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "action_type",
+      "desc": "行动类型（冗余自行动记录，取字典 CAMPAIGN_ACTION_TYPE）",
+      "type": "字符型",
+      "length": 64
+    },
+    {
+      "name": "character_role",
+      "desc": "角色在本次行动中的身份：发起者 / 被波及者（取字典 CAMPAIGN_EVENT_ROLE）",
+      "type": "字符型",
+      "length": 64
+    },
+    {
+      "name": "campaign_character_id",
+      "desc": "事件归属的角色（存战役角色卡的 campaign_character_id）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "counterpart_campaign_character_id",
+      "desc": "对端角色（发起者事件填被作用的目标；被波及事件填行动者；没有对端时留空）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "health_before",
+      "desc": "该角色在本次行动前的生命值（被波及事件填；发起者事件留空）",
+      "type": "整型"
+    },
+    {
+      "name": "health_after",
+      "desc": "该角色在本次行动后的生命值（被波及事件填；发起者事件留空）",
+      "type": "整型"
+    },
+    {
+      "name": "effect_text",
+      "desc": "影响说明（规则相关，先用文本描述：如 受到 5 点伤害（生命 12 → 7））",
+      "type": "字符型",
+      "length": 500
+    },
+    {
+      "name": "created_at",
+      "desc": "创建时间",
+      "type": "时间戳"
+    },
+    {
+      "name": "updated_at",
+      "desc": "最后修改时间",
+      "type": "时间戳"
+    },
+    {
+      "name": "reserve_1",
+      "desc": "备用字段1（用途待定）",
+      "type": "字符型",
+      "length": 200
+    },
+    {
+      "name": "reserve_2",
+      "desc": "备用字段2（用途待定）",
+      "type": "字符型",
+      "length": 200
+    },
+    {
+      "name": "reserve_3",
+      "desc": "备用字段3（用途待定）",
+      "type": "字符型",
+      "length": 200
+    }
+  ],
+  "pk": {
+    "fields": [
+      "campaign_event_id"
+    ]
+  },
+  "indexes": [
+    {
+      "name": "uq_t_campaign_character_event",
+      "fields": [
+        "action_id",
+        "character_role",
+        "campaign_character_id"
+      ],
+      "unique": true
+    },
+    {
+      "fields": [
+        "campaign_id",
+        "campaign_character_id"
+      ]
+    },
+    {
+      "fields": [
+        "campaign_id",
+        "round_no"
+      ]
+    }
+  ]
+}

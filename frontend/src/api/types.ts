@@ -2978,6 +2978,66 @@ export interface CampaignActionView {
   triggeredBuffs?: TriggeredBuffView[] | null
 }
 
+/**
+ * **一条对话记录**（契约 **§138.3** / 业务规则 §79，`GET /api/campaigns/{id}/dialogues`）。
+ *
+ * 一行 = 一次「对话」行动（`SAY`）落下的那句台词。`listenerCampaignCharacterId` 为 `null`
+ * 表示**自言自语**（用户 2026-12-02 拍板：对话对象最多一个，不指定 = 自言自语）。
+ *
+ * `heardCampaignCharacterIds` 是**听到这句话的人**（8 邻格 + 建筑听觉判定，口径见契约 §138.2）：
+ * 界面据此渲染「听到：A、B」或「无人听到」；`heardCount` 与它同源，方便只显示数字时不必先取数组。
+ */
+export interface CampaignDialogueView {
+  dialogueId: string
+  campaignId: string
+  /** 战役层回合号。 */
+  roundNo: number | null
+  /** 对应的那条行动流水（`T_CAMPAIGN_ACTION`）。 */
+  actionId: string
+  speakerCampaignCharacterId: string
+  /** 说话者名字（服务端已拼好，省掉前端按 id 反查）。 */
+  speakerName: string | null
+  /** 对话对象；`null` = 自言自语。 */
+  listenerCampaignCharacterId: string | null
+  listenerName: string | null
+  /** 台词原文。 */
+  sayText: string
+  /** 听清这句话的人数（= `heardCampaignCharacterIds.length`）。 */
+  heardCount: number
+  /** 听者的战役角色卡 ID（已按听觉口径判定，可直接映射成名字）。 */
+  heardCampaignCharacterIds: string[]
+  createdAt: string | null
+}
+
+/**
+ * **一条角色事件**（契约 **§138.3** / 业务规则 §79，`GET /api/campaigns/{id}/events`）。
+ *
+ * 用户 2026-12-02 拍板第 ④ 条：角色事件记录**全部行动 + 波及与影响**。所以同一次行动会落下
+ * 多行：一行 `characterRole = ACTOR`（发起者），每个被波及者再各一行 `AFFECTED`，
+ * 各自带自己的生命值前后与影响说明——「谁被谁影响、影响成什么样」都在事件里，不用回翻行动流水。
+ */
+export interface CampaignCharacterEventView {
+  campaignEventId: string
+  campaignId: string
+  roundNo: number | null
+  /** 触发它的那条行动流水。 */
+  actionId: string
+  /** 行动类型（`MOVE` / `SAY` / `SKILL_CAST` …，与行动流水同一套码值）。 */
+  actionType: string
+  /** `ACTOR` = 发起这次行动的角色；`AFFECTED` = 被这次行动波及的角色（字典 `CAMPAIGN_EVENT_ROLE`）。 */
+  characterRole: string
+  campaignCharacterId: string
+  characterName: string | null
+  /** 这次行动的对端角色（发起行的「目标」/ 波及行的「行动者」）；`null` = 没有对端。 */
+  counterpartCampaignCharacterId: string | null
+  counterpartName: string | null
+  healthBefore: number | null
+  healthAfter: number | null
+  /** 影响说明（服务端拼好的中文描述；空 = 这次行动对这个角色没有额外影响）。 */
+  effectText: string | null
+  createdAt: string | null
+}
+
 // ---------- 战役级「结算行动顺序」（契约 §2.1 / `docs/接口契约.md` §65）----------
 
 /**

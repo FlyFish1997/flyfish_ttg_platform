@@ -604,7 +604,11 @@ class SchemaInitTest {
                         // ⚠️ 加进白名单这一步不能漏：下面的 SQL 是 `dict_type in (…)` 而不是全表计数，
                         // 漏了的表现是「期望改了、实际数还是 204」。
                         + " 'OAUTH_CLIENT_STATUS', 'OAUTH_CLIENT_SOURCE', 'OAUTH_AUTHORIZATION_STATUS',"
-                        + " 'OAUTH_TOKEN_TYPE', 'OAUTH_TOKEN_STATUS', 'OAUTH_CONSENT_ACTION')",
+                        + " 'OAUTH_TOKEN_TYPE', 'OAUTH_TOKEN_STATUS', 'OAUTH_CONSENT_ACTION',"
+                        // （D150 / 批次 146，契约 §138）：角色事件身份 ACTOR / AFFECTED 两组共 2 条码值。
+                        // ⚠️ 加进白名单这一步同样不能漏——下面的 SQL 是 dict_type in (…)，漏了的表现是
+                        // 「期望 224、实际仍是 222」。
+                        + " 'CAMPAIGN_EVENT_ROLE')",
                 Integer.class);
         // ：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // ：新字典 OPERATION_ACTION +1 → 104
@@ -648,7 +652,9 @@ class SchemaInitTest {
     //          新增 GRASS / SOIL / STONE / WOOD / SWAMP，标签与顺序见上面的逐项断言）
     //          → 218 + 3 = 221（类型数仍 68）
     // （D162，契约 §132）：CHARACTER_KIND 追加 FIXED_BUILDING 1 个码值 → 221 + 1 = 222（类型数仍 68）。
-    assertThat(n).isEqualTo(222);
+    // （D150 / 批次 146，契约 §138）：新字典 CAMPAIGN_EVENT_ROLE 2 个码值（ACTOR 发起 / AFFECTED 被波及）
+    //          → 222 + 2 = 224（类型数 71 → 72，与本批 dictTypes.generated.ts 的 72 个类型一致）。
+    assertThat(n).isEqualTo(224);
     }
 
     /**
@@ -1944,6 +1950,43 @@ class SchemaInitTest {
                                 "冷却归属的战役角色卡（存战役角色卡的 campaign_character_id；冷却按角色各自计算）",
                                 "技能定义（存技能定义的 skill_id；与角色卡一起唯一确定一条冷却）",
                                 "最早可再次施放的战役回合号（含；= 施放时战役回合号 + 技能冷却时长；当前回合号 ≥ 本列即可再次施放）",
+                                "创建时间", "最后修改时间",
+                                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                        // （批次 146 / D150，契约 §138）：对话与角色事件三张表
+                        new ExpectedTable("T_CAMPAIGN_DIALOGUE",
+                                "战役对话记录（一句「对话」行动一行：谁在第几回合对谁说了什么、有多少人听到；不指定对话对象即自言自语；AI 托管的对话同样落这里）",
+                                List.of("对话记录ID",
+                                "所属战役（存战役的 campaign_id；对话按战役隔离）",
+                                "第几回合（与行动发生时战役的回合号一致；契约 §57.3 起回合号是战役层的）",
+                                "对应的行动记录（存 T_CAMPAIGN_ACTION 的 action_id；对话与行动流水一对一）",
+                                "说话者（存战役角色卡的 campaign_character_id）",
+                                "对话对象（存战役角色卡的 campaign_character_id；为空 = 自言自语）",
+                                "对话内容（trim 后 1~500 字）",
+                                "听到这句的角色数（= 收听明细表里本句的行数）",
+                                "创建时间", "最后修改时间",
+                                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                        new ExpectedTable("T_CAMPAIGN_DIALOGUE_HEARD",
+                                "对话收听明细（一句话 × 一个听者一行：8 邻格且受建筑听觉规则约束；用于「角色听到了哪些话」的按角色查询）",
+                                List.of("收听明细ID",
+                                "所属战役（存战役的 campaign_id；收听明细按战役隔离）",
+                                "哪一句（存对话记录的 dialogue_id）",
+                                "第几回合（冗余自对话记录，便于按回合快速筛选）",
+                                "听到这句的角色（存战役角色卡的 campaign_character_id；不含说话者本人）",
+                                "创建时间", "最后修改时间",
+                                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                        new ExpectedTable("T_CAMPAIGN_CHARACTER_EVENT",
+                                "战役角色事件（角色 × 一次行动 × 角色在其中的身份：发起者或被波及者；记录角色在第几回合做了什么、被什么波及、生命值怎么变，供按角色回溯）",
+                                List.of("角色事件ID",
+                                "所属战役（存战役的 campaign_id；事件按战役隔离）",
+                                "第几回合（与行动发生时战役的回合号一致）",
+                                "对应的行动记录（存 T_CAMPAIGN_ACTION 的 action_id）",
+                                "行动类型（冗余自行动记录，取字典 CAMPAIGN_ACTION_TYPE）",
+                                "角色在本次行动中的身份：发起者 / 被波及者（取字典 CAMPAIGN_EVENT_ROLE）",
+                                "事件归属的角色（存战役角色卡的 campaign_character_id）",
+                                "对端角色（发起者事件填被作用的目标；被波及事件填行动者；没有对端时留空）",
+                                "该角色在本次行动前的生命值（被波及事件填；发起者事件留空）",
+                                "该角色在本次行动后的生命值（被波及事件填；发起者事件留空）",
+                                "影响说明（规则相关，先用文本描述：如 受到 5 点伤害（生命 12 → 7））",
                                 "创建时间", "最后修改时间",
                                 "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")));
 
@@ -3294,14 +3337,18 @@ class SchemaInitTest {
     void publicTableAndFieldCountsMatchDesign() {
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.tables where table_schema = 'PUBLIC'",
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(81);
+                // （D150 / 批次 146，契约 §138）：新增 3 张表（T_CAMPAIGN_DIALOGUE 13 列 /
+                // T_CAMPAIGN_DIALOGUE_HEARD 10 列 / T_CAMPAIGN_CHARACTER_EVENT 16 列 = 39 列）
+                // → 表 81 + 3 = 84，字段 1061 + 39 = 1100。
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(84);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
                 // （D162，契约 §132）：T_BUFF.affect_building 1 列 → 1055 + 1 = 1056（表仍 81）。
                 // （D165，契约 §135）：T_CHARACTER 与 T_CAMPAIGN_CHARACTER_SNAPSHOT 各 2 列 → 1056 + 4 = 1060。
                 // （D164 追加，契约 §137）：T_CHARACTER.source_character_id 1 列 → 1060 + 1 = 1061。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1061);
+                // （D150 / 批次 146，契约 §138）：三张新表共 39 列 → 1061 + 39 = 1100。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1100);
     }
 
     /**

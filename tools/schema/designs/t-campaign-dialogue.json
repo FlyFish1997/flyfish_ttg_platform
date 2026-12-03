@@ -1,0 +1,105 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_DIALOGUE",
+  "tableDesc": "战役对话记录（一句「对话」行动一行：谁在第几回合对谁说了什么、有多少人听到；不指定对话对象即自言自语；AI 托管的对话同样落这里）",
+  "fields": [
+    {
+      "name": "dialogue_id",
+      "desc": "对话记录ID",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "campaign_id",
+      "desc": "所属战役（存战役的 campaign_id；对话按战役隔离）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "round_no",
+      "desc": "第几回合（与行动发生时战役的回合号一致；契约 §57.3 起回合号是战役层的）",
+      "type": "整型"
+    },
+    {
+      "name": "action_id",
+      "desc": "对应的行动记录（存 T_CAMPAIGN_ACTION 的 action_id；对话与行动流水一对一）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "speaker_campaign_character_id",
+      "desc": "说话者（存战役角色卡的 campaign_character_id）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "listener_campaign_character_id",
+      "desc": "对话对象（存战役角色卡的 campaign_character_id；为空 = 自言自语）",
+      "type": "字符型",
+      "length": 32
+    },
+    {
+      "name": "say_text",
+      "desc": "对话内容（trim 后 1~500 字）",
+      "type": "字符型",
+      "length": 500
+    },
+    {
+      "name": "heard_count",
+      "desc": "听到这句的角色数（= 收听明细表里本句的行数）",
+      "type": "整型"
+    },
+    {
+      "name": "created_at",
+      "desc": "创建时间",
+      "type": "时间戳"
+    },
+    {
+      "name": "updated_at",
+      "desc": "最后修改时间",
+      "type": "时间戳"
+    },
+    {
+      "name": "reserve_1",
+      "desc": "备用字段1（用途待定）",
+      "type": "字符型",
+      "length": 200
+    },
+    {
+      "name": "reserve_2",
+      "desc": "备用字段2（用途待定）",
+      "type": "字符型",
+      "length": 200
+    },
+    {
+      "name": "reserve_3",
+      "desc": "备用字段3（用途待定）",
+      "type": "字符型",
+      "length": 200
+    }
+  ],
+  "pk": {
+    "fields": [
+      "dialogue_id"
+    ]
+  },
+  "indexes": [
+    {
+      "fields": [
+        "campaign_id",
+        "round_no"
+      ]
+    },
+    {
+      "fields": [
+        "action_id"
+      ]
+    },
+    {
+      "fields": [
+        "speaker_campaign_character_id"
+      ]
+    }
+  ]
+}

@@ -20,6 +20,7 @@ import type {
   CampaignBoardParticipantView,
   CampaignBoardView,
   CampaignCharacterView,
+  CampaignDialogueView,
   CampaignSkillCooldownView,
   CharacterItemView,
   CharacterSkillView,
@@ -258,8 +259,54 @@ const mapSourceLabel = computed<string>(() => {
 
 /** 行动流水（`GET /battles/{id}/actions`，§54.4；无战斗时为空）。 */
 const actions = ref<CampaignActionView[]>([])
+/**
+ * **不带筛选**的行动流水快照（批次 146）。
+ *
+ * 为什么除了 {@link actions} 还要留这一份：行动流水的用途有两类——
+ * ① 给人看的列表（要能按回合 / 关键词筛）；
+ * ② **规则判定的依据**（{@link weaponUsedThisRound}「本回合这件武器用过没有」、
+ *    {@link roundActionCount}「本回合已行动几次」）。
+ * 第 ② 类**不能被筛选影响**：用户筛到第 2 回合时，若判定只看到第 2 回合的行，
+ * 「这回合是否已用武器」就恒为 false，玩家会点出必然被后端拒（一回合一次）的第二次攻击。
+ * 所以只有**筛选生效**时才多拉一次全量（多一次请求），判定一律读这一份。
+ */
+const actionsAll = ref<CampaignActionView[]>([])
 const actionsLoading = ref(false)
 const actionsError = ref('')
+
+// ---------- 行动记录筛选（批次 146 / D150 需求 5 / 契约 §138.3）----------
+/**
+ * 筛选条件走**服务端**（`GET /actions?roundNo=&keyword=`），不在前端过滤。
+ *
+ * 为什么必须走服务端：`actionRows` 只装本页已拉回来的那一段，前端过滤会把「第 5 回合的记录」
+ * 变成「本次返回里的第 5 回合记录」——条数会随刷新时机变化，用户看到的「N 条」就不是真值。
+ * `null` / 空串 = 没筛选（不传该参数），与「重置」同一语义。
+ */
+const actionRoundFilter = ref<number | null>(null)
+const actionKeyword = ref('')
+/**
+ * **已生效**的筛选（点「查询」那一刻的快照）。
+ *
+ * 为什么不直接读上面的输入框：刷新按钮 / 行动后重拉 `/board` 也会走 `loadActions`，
+ * 若读输入框，用户「改了回合但没点查询」时一次后台刷新就会把列表悄悄换掉——
+ * 筛选是用户显式动作，只应由「查询 / 重置」改变。
+ */
+const appliedActionQuery = ref<{ roundNo: number | null; keyword: string }>({ roundNo: null, keyword: '' })
+
+// ---------- 对话查看（批次 146 / D150 需求 4 / 契约 §138.3）----------
+const dialogueVisible = ref(false)
+const dialogues = ref<CampaignDialogueView[]>([])
+const dialogueLoading = ref(false)
+const dialogueError = ref('')
+const dialogueRoundFilter = ref<number | null>(null)
+const dialogueRoleFilter = ref('')
+const dialogueKeyword = ref('')
+/** 弹窗里「已生效」的筛选（同 {@link appliedActionQuery} 的理由）。 */
+const appliedDialogueQuery = ref<{ roundNo: number | null; characterId: string; keyword: string }>({
+  roundNo: null,
+  characterId: '',
+  keyword: ''
+})
 
 /** 当前行动者的剩余体力（可达格 BFS 用）；`null` = 读不到 / 没有位置。 */
 const actorStamina = ref<number | null>(null)
@@ -2344,10 +2391,10 @@ const actionRows = computed(() =>
 /**
  * 本回合**已经进行过武器攻击**吗（批次 121 / 用户反馈第 4 条：一回合最多一次）？
  *
- * 判据与后端逐字一致：`actionRows` 里存在
+ * 判据与后端逐字一致：行动流水里存在
  * `roundNo === 当前战役回合 && actorCampaignCharacterId === 当前行动者 && actionType === 'WEAPON_DAMAGE'`
- * 的一行。数据源就是本页**已经加载**的行动流水（`loadActions`），所以切章 / 换人 /
- * 回合推进后重拉即自动恢复，不需要额外状态。
+ * 的一行。数据源是 {@link actionsAll}（**不带筛选**的全量，`loadActions` 一并维护），所以切章 /
+ * 换人 / 回合推进后重拉即自动恢复，不需要额外状态；也不会被行动记录的筛选带偏（见那个 ref 的注释）。
  */
 const weaponUsedThisRound = computed(() => {
   const roundNo = boardRoundNo.value
@@ -2355,7 +2402,7 @@ const weaponUsedThisRound = computed(() => {
   if (roundNo === null || !actorId) {
     return false
   }
-  return actionRows.value.some(
+  return actionsAll.value.some(
     (row) =>
       row.roundNo === roundNo &&
       row.actorCampaignCharacterId === actorId &&
@@ -2588,18 +2635,110 @@ function onChapterChange(): void {
 /**
  * 行动流水（契约 §57.4）：读口已从 `/battles/{id}/actions` 迁到战役层
  * `/campaigns/{id}/actions`——**无进行中战斗时也有记录**（回合与行动都归战役层）。
+ *
+ * 批次 146（契约 §138.3）起带可选 `roundNo` / `keyword`：只读 {@link appliedActionQuery}，
+ * 不再接受临时输入（见那个 ref 的注释：后台重拉不能改用户没提交的筛选）。
  */
 async function loadActions(): Promise<void> {
   actionsLoading.value = true
   actionsError.value = ''
+  const query = appliedActionQuery.value
+  const keyword = query.keyword.trim()
   try {
-    actions.value = (await campaignApi.actions(campaignId.value)) ?? []
+    if (query.roundNo === null && !keyword) {
+      // 没有筛选 = 这一次返回就是全量，两个 ref 指向同一份（不重复请求）
+      const all = (await campaignApi.actions(campaignId.value)) ?? []
+      actions.value = all
+      actionsAll.value = all
+    } else {
+      // 有筛选：列表用筛选结果，判定用全量（见 `actionsAll` 的注释）
+      const [filtered, all] = await Promise.all([
+        campaignApi.actions(campaignId.value, {
+          roundNo: query.roundNo ?? undefined,
+          keyword: keyword || undefined
+        }),
+        campaignApi.actions(campaignId.value)
+      ])
+      actions.value = filtered ?? []
+      actionsAll.value = all ?? []
+    }
   } catch (e) {
     actions.value = []
+    actionsAll.value = []
     actionsError.value = errText(e)
   } finally {
     actionsLoading.value = false
   }
+}
+
+/** 点「查询」：把输入框抄成生效条件再重拉（空值 = 不传，回到全量）。 */
+function queryActions(): void {
+  appliedActionQuery.value = {
+    // el-select 的 `clearable` 清空后回的是 `undefined`（不是 `null`），
+    // 这里统一收敛成 `null`，否则「空态文案」的判空会把 undefined 当成「有筛选」。
+    roundNo: actionRoundFilter.value ?? null,
+    keyword: actionKeyword.value.trim()
+  }
+  void loadActions()
+}
+
+/** 点「重置」：清空输入框与生效条件，再按全量重拉。 */
+function resetActionQuery(): void {
+  actionRoundFilter.value = null
+  actionKeyword.value = ''
+  appliedActionQuery.value = { roundNo: null, keyword: '' }
+  void loadActions()
+}
+
+/**
+ * 读对话记录（契约 §138.3）。筛选口径与行动记录一致：只读生效快照，点「查询 / 重置」才变。
+ *
+ * 出错时**清空列表并保留错误文案**（与行动流水同一纪律）：宁可显示「读不到」也不留上一批残留行，
+ * 否则用户会以为「筛选后还是这些」是筛选没生效。
+ */
+async function loadDialogues(): Promise<void> {
+  dialogueLoading.value = true
+  dialogueError.value = ''
+  const query = appliedDialogueQuery.value
+  try {
+    dialogues.value =
+      (await campaignApi.dialogues(campaignId.value, {
+        roundNo: query.roundNo ?? undefined,
+        characterId: query.characterId || undefined,
+        keyword: query.keyword.trim() || undefined
+      })) ?? []
+  } catch (e) {
+    dialogues.value = []
+    dialogueError.value = errText(e)
+  } finally {
+    dialogueLoading.value = false
+  }
+}
+
+/** 打开「对话」弹窗：每次打开都按当前生效条件重拉（关闭期间可能又有新对话）。 */
+function openDialogueDialog(): void {
+  dialogueVisible.value = true
+  void loadDialogues()
+}
+
+/** 弹窗内「查询」。 */
+function queryDialogues(): void {
+  appliedDialogueQuery.value = {
+    // 同 {@link queryActions}：清空后的 `undefined` 一律收敛成 `null` / 空串。
+    roundNo: dialogueRoundFilter.value ?? null,
+    characterId: dialogueRoleFilter.value ?? '',
+    keyword: dialogueKeyword.value.trim()
+  }
+  void loadDialogues()
+}
+
+/** 弹窗内「重置」。 */
+function resetDialogueQuery(): void {
+  dialogueRoundFilter.value = null
+  dialogueRoleFilter.value = ''
+  dialogueKeyword.value = ''
+  appliedDialogueQuery.value = { roundNo: null, characterId: '', keyword: '' }
+  void loadDialogues()
 }
 
 /**
@@ -3983,6 +4122,7 @@ async function doSay(): Promise<void> {
  * 本回合**当前行动者**已执行的动作数（§55.2：不再是「每人 1 次」）。
  *
  * 只数本回合、只数这个人的普通动作；`END_TURN` 不算（它只是交棒）。
+ * 同 {@link weaponUsedThisRound}：读 {@link actionsAll}，筛选不该改变「本回合已行动几次」。
  */
 const roundActionCount = computed(() => {
   const roundNo = boardRoundNo.value
@@ -3992,7 +4132,7 @@ const roundActionCount = computed(() => {
   if (roundNo === null || !actorKey) {
     return 0
   }
-  return actions.value.filter(
+  return actionsAll.value.filter(
     (a) =>
       a.roundNo === roundNo &&
       a.actorCampaignCharacterId === actorKey &&
@@ -4241,14 +4381,78 @@ watch(
 )
 
 const actionLogEmptyText = computed(() => {
+  if (actionsError.value) {
+    return actionsError.value
+  }
+  // 批次 146：筛选后为空 ≠ 没有记录，必须把两种空态分开说
+  // （否则用户会以为记录丢了，而其实只是关键词没命中）。
+  if (appliedActionQuery.value.roundNo !== null || appliedActionQuery.value.keyword) {
+    return '没有符合筛选条件的行动记录：换个回合或关键词再查一次，或点「重置」看全部。'
+  }
   if (!battle.value) {
     // 陈述实际行为，不给状态起名字（/ 契约 ①：用户否决了自造术语）
     return '还没有行动记录：战斗内行动与「结束回合」都会记在这里。'
   }
-  if (actionsError.value) {
-    return actionsError.value
-  }
   return '这场战斗还没有行动记录。'
+})
+
+/**
+ * 回合筛选的候选值（行动记录 / 对话弹窗共用）。
+ *
+ * 为什么从**已加载的数据**里数而不是新开一个「回合清单」接口：回合号在 `T_CAMPAIGN_ROUND`
+ * 之外没有独立读口，而列表本身（不筛选时 = 全量）已经带着全部出现过的回合号；
+ * 再加上 `/board` 的当前回合，保证「刚推进到第 N 回合、还没有任何记录」时也能选到它。
+ * 升序 = 与列表时间顺序一致，用户从上往下选就是从前到后看。
+ */
+const roundFilterOptions = computed<number[]>(() => {
+  const seen = new Set<number>()
+  if (boardRoundNo.value !== null) {
+    seen.add(boardRoundNo.value)
+  }
+  // 用**全量**（`actionsAll`）而不是筛选结果：否则选了一个回合后，下拉里就只剩那一个回合，
+  // 用户想换回合还得先「重置」——筛选控件不该自己把自己锁死。
+  for (const action of actionsAll.value) {
+    if (action.roundNo !== null && action.roundNo !== undefined) {
+      seen.add(action.roundNo)
+    }
+  }
+  for (const dialogue of dialogues.value) {
+    if (dialogue.roundNo !== null && dialogue.roundNo !== undefined) {
+      seen.add(dialogue.roundNo)
+    }
+  }
+  return Array.from(seen).sort((a, b) => a - b)
+})
+
+/** 对话行（说话者 / 对象 / 听者名字都拼好，模板里不再判空）。 */
+const dialogueRows = computed(() =>
+  dialogues.value.map((dialogue) => ({
+    ...dialogue,
+    speakerLabel: dialogue.speakerName || campaignCharacterName(dialogue.speakerCampaignCharacterId),
+    // 用户口径：不指定对话对象 = 自言自语。
+    listenerLabel: dialogue.listenerCampaignCharacterId
+      ? dialogue.listenerName || campaignCharacterName(dialogue.listenerCampaignCharacterId)
+      : '自言自语',
+    // `?? []`：契约上这个字段必有，但后端若漏填成 null，这里不该让整页抛异常。
+    heardLabel:
+      (dialogue.heardCampaignCharacterIds ?? []).length > 0
+        ? (dialogue.heardCampaignCharacterIds ?? []).map((id) => campaignCharacterName(id)).join('、')
+        : '无人听到',
+    roundLabel: dialogue.roundNo === null ? '—' : String(dialogue.roundNo),
+    timeLabel: fmtTime(dialogue.createdAt)
+  }))
+)
+
+/** 对话弹窗的空态文案（同样把「筛选后为空」与「还没有对话」分开）。 */
+const dialogueEmptyText = computed(() => {
+  if (dialogueError.value) {
+    return dialogueError.value
+  }
+  const query = appliedDialogueQuery.value
+  if (query.roundNo !== null || query.characterId || query.keyword) {
+    return '没有符合筛选条件的对话：换个回合 / 角色 / 关键词再查一次，或点「重置」看全部。'
+  }
+  return '本战役还没有对话记录：行动面板点「对话」发出的台词会出现在这里。'
 })
 </script>
 
@@ -4606,14 +4810,54 @@ const actionLogEmptyText = computed(() => {
         :style="isWideLayout && logCardHeight ? { height: `${logCardHeight}px`, boxSizing: 'border-box' } : undefined"
       >
         <template #header>
+          <!--
+            批次 146（D150 需求 5 / 契约 §138.3）：行动记录**服务端**筛选。
+            为什么输入框与「生效条件」分开：刷新 / 行动后重拉也会调 `loadActions`，
+            若它读输入框，「改了但没点查询」的筛选会被一次后台刷新悄悄生效。
+          -->
           <div class="card-head">
             <span data-testid="board-action-log-title">行动记录</span>
             <div class="card-head-right">
               <el-text size="small" type="info" data-testid="board-action-count">{{ actionRows.length }} 条</el-text>
+              <el-button size="small" data-testid="board-dialogue-open" @click="openDialogueDialog">对话</el-button>
               <el-button size="small" :loading="actionsLoading" :disabled="!battle" data-testid="board-action-refresh" @click="loadActions">
                 刷新
               </el-button>
             </div>
+          </div>
+          <!--
+            筛选单独占一行：这张卡在窄栏里只有 320px 宽（`.board-grid` 右列），
+            四个控件与「条数 / 对话 / 刷新」挤同一行会把标题压成两三行、把列表挤没。
+          -->
+          <div class="log-filter" data-testid="board-action-filter">
+            <el-select
+              v-model="actionRoundFilter"
+              size="small"
+              clearable
+              class="log-filter-round"
+              placeholder="全部回合"
+              data-testid="board-action-round-filter"
+            >
+              <!-- 「全部回合」是显式选项（不只是 placeholder）：用户能主动选回全量，
+                   与「重置」同一语义。`null` = 不带 `roundNo` 参数。 -->
+              <el-option label="全部回合" :value="null" data-testid="board-action-round-all" />
+              <el-option v-for="no in roundFilterOptions" :key="no" :label="`第 ${no} 回合`" :value="no" />
+            </el-select>
+            <el-input
+              v-model="actionKeyword"
+              size="small"
+              clearable
+              class="log-filter-keyword"
+              placeholder="内容 / 角色模糊查询"
+              data-testid="board-action-keyword"
+              @keyup.enter="queryActions"
+            />
+            <el-button size="small" type="primary" :loading="actionsLoading" data-testid="board-action-query" @click="queryActions">
+              查询
+            </el-button>
+            <el-button size="small" :loading="actionsLoading" data-testid="board-action-reset" @click="resetActionQuery">
+              重置
+            </el-button>
           </div>
         </template>
 
@@ -5470,6 +5714,93 @@ const actionLogEmptyText = computed(() => {
         @changed="onManagedItemsChanged"
       />
     </el-dialog>
+
+    <!--
+      批次 146（D150 需求 4 / 契约 §138.3、§138.4 第 3 步）：对话查看弹窗。
+      默认按发生顺序展示本战役全部对话（服务端已按 created_at 升序，前端不重排）；
+      支持按回合 / 角色 / 关键词筛选——**全部走服务端**，理由同行动记录那张卡的注释。
+      角色下拉取 `board.characters`：那正是本战役在用的卡，也是对话记录里出现的那些 ID。
+    -->
+    <el-dialog
+      v-model="dialogueVisible"
+      title="对话记录"
+      width="820px"
+      data-testid="board-dialogue-dialog"
+    >
+      <div class="dialogue-filter">
+        <el-select
+          v-model="dialogueRoundFilter"
+          size="small"
+          clearable
+          class="log-filter-round"
+          placeholder="全部回合"
+          data-testid="board-dialogue-round-filter"
+        >
+          <el-option label="全部回合" :value="null" data-testid="board-dialogue-round-all" />
+          <el-option v-for="no in roundFilterOptions" :key="no" :label="`第 ${no} 回合`" :value="no" />
+        </el-select>
+        <el-select
+          v-model="dialogueRoleFilter"
+          size="small"
+          clearable
+          filterable
+          class="dialogue-filter-role"
+          placeholder="全部角色"
+          data-testid="board-dialogue-role-filter"
+        >
+          <el-option
+            v-for="char in characters"
+            :key="char.campaignCharacterId"
+            :label="char.characterName ?? char.characterId"
+            :value="char.campaignCharacterId"
+          />
+        </el-select>
+        <el-input
+          v-model="dialogueKeyword"
+          size="small"
+          clearable
+          class="log-filter-keyword"
+          placeholder="对话内容 / 角色模糊查询"
+          data-testid="board-dialogue-keyword"
+          @keyup.enter="queryDialogues"
+        />
+        <el-button size="small" type="primary" :loading="dialogueLoading" data-testid="board-dialogue-query" @click="queryDialogues">
+          查询
+        </el-button>
+        <el-button size="small" :loading="dialogueLoading" data-testid="board-dialogue-reset" @click="resetDialogueQuery">
+          重置
+        </el-button>
+      </div>
+
+      <div v-loading="dialogueLoading" class="dialogue-list" data-testid="board-dialogue-list">
+        <div v-for="row in dialogueRows" :key="row.dialogueId" class="dialogue-item" data-testid="board-dialogue-row">
+          <div class="dialogue-head">
+            <span class="log-actor" data-testid="board-dialogue-speaker">{{ row.speakerLabel }}</span>
+            <span class="dialogue-arrow">→</span>
+            <!-- 不指定对象 = 自言自语（用户 2026-12-02 拍板第 ① 条），用标签说出来而不是留空 -->
+            <el-tag v-if="!row.listenerCampaignCharacterId" size="small" type="info" data-testid="board-dialogue-monologue">
+              {{ row.listenerLabel }}
+            </el-tag>
+            <span v-else data-testid="board-dialogue-listener">{{ row.listenerLabel }}</span>
+            <el-text size="small" type="info">第 {{ row.roundLabel }} 回合</el-text>
+            <el-text size="small" type="info" class="log-time">{{ row.timeLabel }}</el-text>
+          </div>
+          <div class="log-say" data-testid="board-dialogue-say">「{{ row.sayText }}」</div>
+          <!--
+            听觉结果（契约 §138.2）：听到的人来自服务端判定（8 邻格 + 同建筑 / 都在室外），
+            前端只负责把 ID 翻成名字——不在这里重算距离或建筑，否则两处口径会分叉。
+          -->
+          <el-text size="small" type="info" class="dialogue-heard" data-testid="board-dialogue-heard">
+            听到：{{ row.heardLabel }}
+          </el-text>
+        </div>
+        <el-empty
+          v-if="dialogueRows.length === 0"
+          :description="dialogueEmptyText"
+          data-testid="board-dialogue-empty"
+        />
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -5689,6 +6020,63 @@ const actionLogEmptyText = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+/*
+ * 批次 146（D150 需求 5 / 契约 §138.3）：行动记录卡头部多了一行「回合 / 关键词 / 查询 / 重置」。
+ * 行动记录卡只有 320px 宽（`.board-grid` 右列），所以**控件必须各自封顶宽度**：
+ * 不给宽度时 Element Plus 的 el-input / el-select 默认撑满，筛选行会被挤成多行、把列表挤下去。
+ */
+.log-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.log-filter-round {
+  width: 110px;
+}
+.log-filter-keyword {
+  width: 150px;
+  flex: 1 1 120px;
+}
+/* 对话弹窗的筛选行：与卡片头同一套控件，但弹窗够宽，允许一行排开、窄屏折行。 */
+.dialogue-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.dialogue-filter-role {
+  width: 170px;
+}
+/* 对话列表：弹窗内固定可滚区域，避免几百条对话把弹窗撑出屏幕。 */
+.dialogue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 420px;
+  overflow-y: auto;
+  min-height: 120px;
+}
+.dialogue-item {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.dialogue-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dialogue-arrow {
+  color: var(--el-text-color-secondary);
+}
+.dialogue-heard {
+  display: block;
+  margin-top: 4px;
 }
 /* 战役内的「物品 / 装备」管理入口（D122 / §91.9）：按钮 + 一句说明，撑满一行 */
 .manage-bar {

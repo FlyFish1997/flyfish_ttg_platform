@@ -76,4 +76,5 @@ export const DICT_TYPE_LABELS: Record<string, string> = {
   OAUTH_TOKEN_TYPE: 'OAuth 令牌类型',
   OAUTH_TOKEN_STATUS: 'OAuth 令牌状态',
   OAUTH_CONSENT_ACTION: 'OAuth 同意与解除动作',
+  CAMPAIGN_EVENT_ROLE: '战役角色事件身份',
 }
