@@ -746,7 +746,7 @@ comment on column public.t_campaign_action.is_hit is '是否命中：0 未命中
 comment on column public.t_campaign_action.damage_value is '伤害值（技能伤害 = 技能基础伤害 + 各修正 − 目标各减免；武器伤害 = 武器 weapon_damage + 各修正 − 目标各减免；未命中或非攻击行动留空）';
 comment on column public.t_campaign_action.health_before is '目标受击前的生命值（非攻击行动留空）';
 comment on column public.t_campaign_action.health_after is '目标受击后的生命值（归零即把该角色在本战役置为「不可战斗」；非攻击行动留空）';
-comment on column public.t_campaign_action.say_text is '对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空）';
+comment on column public.t_campaign_action.say_text is '对话内容（仅「对话」行动填写；trim 后 1~100 字，其余行动留空；每角色每战役回合最多一条对话，批次 147）';
 comment on column public.t_campaign_action.created_at is '行动发生时间';
 comment on column public.t_campaign_action.updated_at is '最后修改时间';
 comment on column public.t_campaign_action.reserve_1 is '备用字段1（用途待定）';
@@ -1167,7 +1167,7 @@ comment on column public.t_campaign_dialogue.round_no is '第几回合（与行�
 comment on column public.t_campaign_dialogue.action_id is '对应的行动记录（存 T_CAMPAIGN_ACTION 的 action_id；对话与行动流水一对一）';
 comment on column public.t_campaign_dialogue.speaker_campaign_character_id is '说话者（存战役角色卡的 campaign_character_id）';
 comment on column public.t_campaign_dialogue.listener_campaign_character_id is '对话对象（存战役角色卡的 campaign_character_id；为空 = 自言自语）';
-comment on column public.t_campaign_dialogue.say_text is '对话内容（trim 后 1~500 字）';
+comment on column public.t_campaign_dialogue.say_text is '对话内容（trim 后 1~100 字）';
 comment on column public.t_campaign_dialogue.heard_count is '听到这句的角色数（= 收听明细表里本句的行数）';
 comment on column public.t_campaign_dialogue.created_at is '创建时间';
 comment on column public.t_campaign_dialogue.updated_at is '最后修改时间';

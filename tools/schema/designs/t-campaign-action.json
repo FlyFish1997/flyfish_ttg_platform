@@ -24,7 +24,7 @@
     { "name": "damage_value", "desc": "伤害值（技能伤害 = 技能基础伤害 + 各修正 − 目标各减免；武器伤害 = 武器 weapon_damage + 各修正 − 目标各减免；未命中或非攻击行动留空）", "type": "整型" },
     { "name": "health_before", "desc": "目标受击前的生命值（非攻击行动留空）", "type": "整型" },
     { "name": "health_after", "desc": "目标受击后的生命值（归零即把该角色在本战役置为「不可战斗」；非攻击行动留空）", "type": "整型" },
-    { "name": "say_text", "desc": "对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空）", "type": "字符型", "length": 500 },
+    { "name": "say_text", "desc": "对话内容（仅「对话」行动填写；trim 后 1~100 字，其余行动留空；每角色每战役回合最多一条对话，批次 147）", "type": "字符型", "length": 500 },
     { "name": "created_at", "desc": "行动发生时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
     { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },

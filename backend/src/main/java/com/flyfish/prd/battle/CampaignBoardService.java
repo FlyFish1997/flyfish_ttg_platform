@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -203,8 +204,11 @@ public class CampaignBoardService {
         // 与回合引擎的当前行动者判定（`BattleService#campaignActors`）同一口径，避免「面板写着 3、
         // 但回合永远轮不到它」这种两套真源。
         java.util.Set<String> turnParticipants = battleService.campaignTurnParticipantIds(campaignId);
+        // （批次 147 口径①②）气泡判定要「当前回合」的回合号：与写侧 `BattleService#campaignRoundNo`
+        // 同一口径（空按 1），不另起一次查询——这行本来就已经读出来了。
+        int bubbleRoundNo = campaign.roundNo() == null ? 1 : campaign.roundNo();
         List<CampaignBoardDtos.CharacterView> characters =
-                charactersOf(campaignId, map == null ? null : map.mapId(), turnParticipants);
+                charactersOf(campaignId, map == null ? null : map.mapId(), turnParticipants, bubbleRoundNo);
         // 契约 §73：格增减益是**稀疏顶层数组**（不塞进 cells[]，守住桌面画布的体积纪律）
         List<CampaignBoardDtos.CellBuffView> cellBuffs =
                 cellBuffsOf(campaignId, map == null ? null : map.mapId());
@@ -469,7 +473,8 @@ public class CampaignBoardService {
      * 所以鬼魂态与数值段不可能各算各的；读侧派生，一个字节都不回写。
      */
     private List<CampaignBoardDtos.CharacterView> charactersOf(String campaignId, String mapId,
-                                                               java.util.Set<String> turnParticipants) {
+                                                               java.util.Set<String> turnParticipants,
+                                                               int roundNo) {
         List<CharacterRow> rows = jdbc.query(
                 "select cc.campaign_character_id, cc.character_id, cc.status, cc.combat_status,"
                         + " cc.turn_order, c.character_name, c.character_kind, c.user_id,"
@@ -518,6 +523,12 @@ public class CampaignBoardService {
         if (rows.isEmpty()) {
             return List.of();
         }
+        // （批次 147 用户口径①②）气泡：**一次查询**取本回合全部行动，Java 内按时间顺序覆盖成
+        // 「每个角色的最后一条」，再据它判气泡。刻意不逐角色查一次（那是 N+1），
+        // 也不在 SQL 里写窗口函数——H2 / 生产库都要能跑，且这段逻辑要在「最后一条是不是 SAY」
+        // 这一条判断上保持可读。
+        java.util.Map<String, CampaignActionRow> lastActions =
+                lastActionsOfRound(campaignId, roundNo);
         List<CampaignBoardDtos.CharacterView> views = new ArrayList<>(rows.size());
         for (CharacterRow row : rows) {
             PositionRef position = mapId == null ? null : positionOf(row.characterId(), mapId);
@@ -578,6 +589,15 @@ public class CampaignBoardService {
             if (backgroundValue == null) {
                 backgroundValue = "";
             }
+            // （批次 147 口径①②）气泡文本 = 「本回合最后一条行动是 SAY 且写了台词」时的那句台词；
+            // 最后一条是别的行动（移动 / 攻击 / 结束回合…）或 SAY 却没台词 → 无气泡。
+            // 因此「说完话再行动，气泡自动消失」不需要任何额外的清除动作，也不落库。
+            CampaignActionRow lastAction = lastActions.get(row.campaignCharacterId());
+            boolean bubbled = lastAction != null
+                    && BattleActionTypes.SAY.equals(lastAction.actionType())
+                    && lastAction.sayText() != null && !lastAction.sayText().isBlank();
+            String speechText = bubbled ? lastAction.sayText() : null;
+            Integer speechRoundNo = bubbled ? lastAction.roundNo() : null;
             views.add(new CampaignBoardDtos.CharacterView(
                     row.campaignCharacterId(), row.characterId(),
                     // （D95 双轨）：NPC 的名字以镜像时刻为准（副本行不回实际卡刷新）
@@ -633,9 +653,44 @@ public class CampaignBoardService {
                     // （批次 86，契约 §83.3）：当前行动点（NULL 已兜底为上限；这是 §88.2 的唯一例外）
                     actionPointValue, actionPointCapValue,
                     // （批次 118）：角色介绍（生效值；空按空串）
-                    backgroundValue, row.onMapId()));
+                    backgroundValue, row.onMapId(),
+                    // （批次 147 口径①②）派生值：没有气泡时两项都是 null
+                    speechText, speechRoundNo));
         }
         return views;
+    }
+
+    /**
+     * （批次 147 用户口径①②）本回合**每个角色的最后一条行动**（`action_type` + `say_text`）。
+     *
+     * <p>一次查询取全：`campaign_id + round_no` 过滤、按 `created_at, action_id` 升序——
+     * 与写侧判定「本回合该角色最后一条行动」的顺序**完全一致**（同一时刻写下的两条也靠
+     * `action_id` 定先后，不会因为排序不稳定而出错）。随后用 `LinkedHashMap` 逐条覆盖，
+     * 同一角色后出现的行动自然顶掉前一条。
+     *
+     * <p>为什么不用 SQL 窗口函数 / `group by` 取最大：这段判断的语义是「最后一条**是不是 SAY**」，
+     * 用 Java 顺序覆盖能让它与 `CampaignBoardService` 的其余读法保持同一可读层次，
+     * 也不需要为 H2 与生产库写两份方言。查询次数与角色数无关（恒为 1 次）。
+     */
+    private Map<String, CampaignActionRow> lastActionsOfRound(String campaignId, int roundNo) {
+        List<RoundActionRow> rows = jdbc.query(
+                "select actor_campaign_character_id, action_type, say_text, round_no"
+                        + " from public.t_campaign_action"
+                        + " where campaign_id = ? and round_no = ?"
+                        + " order by created_at, action_id",
+                (rs, rowNum) -> new RoundActionRow(
+                        rs.getString("actor_campaign_character_id"),
+                        new CampaignActionRow(rs.getString("action_type"), rs.getString("say_text"),
+                                rs.getObject("round_no", Integer.class))),
+                campaignId, roundNo);
+        LinkedHashMap<String, CampaignActionRow> last = new LinkedHashMap<>();
+        for (RoundActionRow row : rows) {
+            if (row.actorCampaignCharacterId() != null) {
+                // 顺序遍历 + 覆盖 = 「每角色最后一条」；本回合没行动过的角色不会出现在这里
+                last.put(row.actorCampaignCharacterId(), row.action());
+            }
+        }
+        return last;
     }
 
     /** （D95）镜像行的种族名：立绘默认值要按「种族名 × 性别」挑图，镜像只存 race_id，回查一次名字。 */
@@ -769,6 +824,14 @@ public class CampaignBoardService {
                                 String background,
                                 // （批次 132）：角色当前所在地图（最近一条 ON_MAP 行）
                                 String onMapId) {
+    }
+
+    /** （批次 147）本回合某角色最后一条行动的判定依据：气泡只看 `actionType` 与 `sayText`。 */
+    private record CampaignActionRow(String actionType, String sayText, Integer roundNo) {
+    }
+
+    /** （批次 147）本回合行动行的读取载体：行动者 + 该行的判定依据（用于逐角色覆盖）。 */
+    private record RoundActionRow(String actorCampaignCharacterId, CampaignActionRow action) {
     }
 
     private record ParticipantRow(String participantId, String campaignCharacterId, String characterId,

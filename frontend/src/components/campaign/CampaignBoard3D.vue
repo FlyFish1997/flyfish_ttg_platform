@@ -276,6 +276,22 @@ const BASE_DISC_RADIUS = 0.3
  */
 const LABEL_CENTER_Y = 1.35
 
+/**
+ * 头顶对话气泡的高度（批次 147 / 契约 §139）：名字在 {@link LABEL_CENTER_Y}，
+ * 气泡再往上抬 0.28 个世界单位（1 格 = 1 单位）——刚好让气泡底边的小尾巴搭在名字上方，
+ * 又不至于高到相机拉远时跑出画面。
+ */
+const SPEECH_BUBBLE_LIFT = 0.28
+
+/** 气泡里最多显示多少个字（超了截断加省略号；与 2D 渲染器同一个阈值）。 */
+const SPEECH_BUBBLE_MAX_CHARS = 12
+
+/**
+ * 气泡 sprite 的世界缩放（每像素）：比名字的 {@link LABEL_BASE_SCALE} 小一圈——
+ * 气泡带内边距、又要横着排 12 个字，用名字的缩放会直接盖住三四个格子。
+ */
+const SPEECH_BUBBLE_BASE_SCALE = 0.0035
+
 /** 立绘平面相对棋子的水平偏移：0 = 与棋子同轴（正对相机时不会挡住自己）。 */
 const PORTRAIT_OFFSET_X = 0
 
@@ -827,6 +843,20 @@ function rebuildScene(): void {
     group.userData.labelBaseScaleX = typeof baseX === 'number' ? baseX : 0
     group.userData.labelBaseScaleY = typeof baseY === 'number' ? baseY : 0
 
+    /**
+     * 头顶对话气泡（批次 147 / 契约 §139）。
+     *
+     * 文本是 /board 的**派生值**：本回合该角色最后一条行动是 SAY 才有，所以「说完话又行动」
+     * 会自然变空——这里只按 token 上有没有文本决定画不画，**不缓存、不猜**。
+     * 挂到 group 上：棋子移动动画会带着气泡一起走；重建场景时 disposeObject 会释放它的贴图。
+     */
+    const bubbleText = (token.speechBubbleText ?? '').trim()
+    if (bubbleText !== '') {
+      const bubble = buildSpeechBubbleSprite(THREE_, bubbleText)
+      bubble.position.y = LABEL_CENTER_Y + SPEECH_BUBBLE_LIFT
+      group.add(bubble)
+    }
+
     // 点棋子：把 campaignCharacterId 挂到整组（射线命中子网格时向上找）
     group.userData.campaignCharacterId = token.campaignCharacterId
     baseDisc.userData.campaignCharacterId = token.campaignCharacterId
@@ -1001,6 +1031,95 @@ function buildLabelSprite(
   sprite.scale.set(baseX, baseY, 1)
   sprite.userData.baseScaleX = baseX
   sprite.userData.baseScaleY = baseY
+  return sprite
+}
+
+/**
+ * 头顶对话气泡的 sprite（批次 147 / 契约 §139）。
+ *
+ * 为什么复用 canvas 贴图这条路而不是做几何体 + 文字纹理：3D 里没有 font loader，
+ * 名字 sprite 已经证明「canvas 画字 → CanvasTexture → Sprite」这一条最省事；
+ * 气泡只是换一种画法（白底圆角矩形 + 小尾巴 + 深色字），没必要另起一套。
+ *
+ * 超过 {@link SPEECH_BUBBLE_MAX_CHARS} 个字就截断加省略号：气泡会压住整片棋盘。
+ */
+function buildSpeechBubbleSprite(
+  THREE_: typeof import('three'),
+  text: string
+): import('three').Sprite {
+  const trimmed = text.trim()
+  const shown =
+    trimmed.length > SPEECH_BUBBLE_MAX_CHARS
+      ? trimmed.slice(0, SPEECH_BUBBLE_MAX_CHARS) + '…'
+      : trimmed
+  const fontSize = 40
+  const font = `600 ${fontSize}px "Microsoft YaHei", sans-serif`
+  const padX = 20
+  const padY = 12
+  const tailH = 16
+  const corner = 12
+
+  const canvas = document.createElement('canvas')
+  // 先量文字宽度再定画布尺寸：canvas 一旦改宽高就会被清空，所以测量走第一次的 ctx
+  const probe = canvas.getContext('2d')
+  let textWidth = shown.length * fontSize
+  if (probe) {
+    probe.font = font
+    textWidth = Math.ceil(probe.measureText(shown).width)
+  }
+  const boxW = Math.max(fontSize, textWidth + padX * 2)
+  const boxH = fontSize + padY * 2
+  canvas.width = Math.ceil(boxW)
+  canvas.height = Math.ceil(boxH + tailH)
+
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    // 圆角矩形（不依赖 ctx.roundRect：老浏览器没有）
+    ctx.beginPath()
+    ctx.moveTo(corner, 0)
+    ctx.lineTo(boxW - corner, 0)
+    ctx.quadraticCurveTo(boxW, 0, boxW, corner)
+    ctx.lineTo(boxW, boxH - corner)
+    ctx.quadraticCurveTo(boxW, boxH, boxW - corner, boxH)
+    ctx.lineTo(corner, boxH)
+    ctx.quadraticCurveTo(0, boxH, 0, boxH - corner)
+    ctx.lineTo(0, corner)
+    ctx.quadraticCurveTo(0, 0, corner, 0)
+    ctx.closePath()
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)'
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)'
+    ctx.lineWidth = 4
+    ctx.stroke()
+
+    // 小尾巴：从气泡底边中点往下指，指向名字和棋子
+    ctx.beginPath()
+    ctx.moveTo(boxW / 2 - tailH * 0.6, boxH)
+    ctx.lineTo(boxW / 2 + tailH * 0.6, boxH)
+    ctx.lineTo(boxW / 2, boxH + tailH)
+    ctx.closePath()
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)'
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)'
+    ctx.lineWidth = 4
+    ctx.stroke()
+
+    ctx.font = font
+    ctx.fillStyle = '#0f172a'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(shown, boxW / 2, boxH / 2)
+  }
+
+  const texture = new THREE_.CanvasTexture(canvas)
+  texture.needsUpdate = true
+  const material = new THREE_.SpriteMaterial({ map: texture, transparent: true })
+  const sprite = new THREE_.Sprite(material)
+  sprite.scale.set(
+    canvas.width * SPEECH_BUBBLE_BASE_SCALE,
+    canvas.height * SPEECH_BUBBLE_BASE_SCALE,
+    1
+  )
   return sprite
 }
 

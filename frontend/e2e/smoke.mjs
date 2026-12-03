@@ -17660,6 +17660,11 @@ await check('批次50：一回合可做多个动作，「结束回合」才把�
   const hosting = actorIsPlayerCard ? { hosting: true } : {}
 
   // ① 同一个角色连做两次动作都该成功（回合号不变）
+  //
+  // ⚠️ 本批口径变化（批次 147 / 契约 §139）：每角色每回合只能说一次话。
+  // 所以第一句 SAY 是「能说」的正控，第二句 SAY 变成「再说一句被拒」的负控（409/40969）；
+  // 「一回合可做多个动作、行动不推进回合」（§55.2）仍由第一句 SAY + 后面的 END_TURN 证明，
+  // ③ 的换人判据不受影响。
   const sayPath = `/api/battles/${battleId}/actions`
   const first = await apiProbe(page, sayPath, 'POST', {
     actionType: 'SAY',
@@ -17671,15 +17676,16 @@ await check('批次50：一回合可做多个动作，「结束回合」才把�
     first.status === 200 && first.body?.code === 0,
     `同一角色一回合的第一个动作应成功：${first.status}/${JSON.stringify(first.body)}`
   )
-  const second = await apiProbe(page, sayPath, 'POST', {
+  // 第二句 SAY 现在必须被拒（409/40969）——顺带把本批口径钉在这里
+  const secondSay = await apiProbe(page, sayPath, 'POST', {
     actionType: 'SAY',
     actorCampaignCharacterId: actorCc.campaignCharacterId,
     sayText: `批次50冒烟第二句-${RUN}`,
     ...hosting
   })
   must(
-    second.status === 200 && second.body?.code === 0,
-    `同一角色一回合的第二个动作也应成功（§55.2）：${second.status}/${JSON.stringify(second.body)}`
+    secondSay.status === 409 && secondSay.body?.code === 40969,
+    `同回合第二句 SAY 应被拒 409/40969（批次 147 / §139）：${secondSay.status}/${JSON.stringify(secondSay.body)}`
   )
 
   // ② 回合号没变（动作不推进回合）
@@ -18236,9 +18242,28 @@ await check('批次49：点「移动」高亮可达格（按体力与地形消�
     must(panelReachable === 0, `剩余体力 0 时可达格必须为 0：实际 ${panelReachable}`)
   }
 
-  // ---------- ② 点「对话」→ 发一次 SAY（§54.6：trim 1~500、算一次行动、战斗内公开） ----------
+  // ---------- ② 点「对话」→ 发一次 SAY（§54.6：trim 1~100、每回合一次、战斗内公开） ----------
+  //
+  // ⚠️ 批次 147 / 契约 §139 起每角色每回合只能说一次话。冒烟是**线性全量**、同一演示战役会跨判据
+  // 与跨轮次累积，当前行动者很可能在本回合已经说过（按钮置灰、title 写明原因）。
+  // 这里先推进一个战役回合把额度还给它，再重新进桌面——「点对话 → 发 SAY → 记录出现」这条判据
+  // 要证明的东西不变（§54.6 的写入与回显），只是不再依赖「本回合还没说过」这个跨判据状态。
+  const sayButton = page.locator('[data-testid="board-say-button"]')
+  if (!(await sayButton.isEnabled())) {
+    const battleIdForAdvance = boardView.battle?.battleId
+    must(!!battleIdForAdvance, '推进回合需要进行中的战斗（§53.6）：' + JSON.stringify(boardView.battle))
+    const advanceResp = await apiProbe(page, `/api/battles/${battleIdForAdvance}/rounds/next`, 'POST')
+    must(
+      advanceResp.status === 200 && advanceResp.body?.code === 0,
+      '为 SAY 判据推进一个战役回合应成功（§38.4）：' + advanceResp.status + '/' + JSON.stringify(advanceResp.body)
+    )
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    await sayButton.waitFor({ state: 'visible', timeout: 20000 })
+    must(await sayButton.isEnabled(), '推进回合后「对话」按钮应恢复可用（§139 一回合一次按回合计）')
+  }
   const sayLine = `批次49冒烟台词-${RUN}`
-  await page.locator('[data-testid="board-say-button"]').click()
+  await sayButton.click()
   await page.locator('[data-testid="board-say-panel"]').waitFor({ state: 'visible', timeout: 15000 })
   // Element Plus 的 `el-input type="textarea"` 把 `data-testid` 直接落在**内部 textarea** 上
   // （不是外层 div），所以这里不能写成 `[data-testid=...] textarea`——那样会永远等不到元素。
@@ -34140,6 +34165,108 @@ await check(
     must(errs.length === 0, '对话查看链路不该有未捕获异常：' + errs.join(' | '))
   }
 )
+
+// ---------- 第 157 条（批次 147 / 契约 §139：说话气泡 + 一回合一次 + 100 字） ----------
+await check('批次147：说话后角色头顶出现气泡、该角色下一次行动后消失，且同一回合第二句被拒（§139 / 业务规则 §83）', async () => {
+  await ensureShopSession()
+  const before = pageErrors.length
+  // 本判据自造数据（与其他 check 一样用时间后缀隔离，不依赖外层变量）
+  const suffix = Date.now().toString().slice(-6)
+  {
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: 'B147气泡剧本_' + suffix,
+      chapterName: 'B147气泡章节_' + suffix,
+      campaignName: 'B147气泡战役_' + suffix,
+      mapName: 'B147气泡地图_' + suffix,
+      rowCount: 4,
+      colCount: 4
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, '本轮战役 / 4×4 图应已建好：' + JSON.stringify(fresh))
+    const campaignId = fresh.campaignId
+    const mapId = fresh.mapId
+    const npcNumbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+    const speakerNpcId = await b31CreateNpc('B147说话者_' + suffix, npcNumbers)
+    const speakerCc = await b31PlaceCard(page, campaignId, speakerNpcId, '说话者 NPC')
+    await b31Ok(page, '/api/characters/' + speakerNpcId + '/position', 'PUT', { mapId, rowNo: 1, colNo: 1 }, '说话者放到 (1,1)')
+    await b113MakeCurrent(campaignId, speakerCc, 'B147 说话者')
+
+    // ---------- ① 说话 → /board 派生气泡 ----------
+    const sayLine = 'B147气泡台词_' + suffix
+    await b31Ok(
+      page,
+      '/api/campaigns/' + campaignId + '/actions',
+      'POST',
+      { actionType: 'SAY', actorCampaignCharacterId: speakerCc, sayText: sayLine },
+      'B147：说一句'
+    )
+    const afterSay = await b49Board(campaignId)
+    const speakerRow = (afterSay.characters ?? []).find((c) => c.campaignCharacterId === speakerCc)
+    must(!!speakerRow, '桌面上应有说话者：' + JSON.stringify(afterSay.characters))
+    must(
+      speakerRow.speechBubbleText === sayLine,
+      '说话后该角色应带气泡文本（契约 §139.2）：期望「' + sayLine + '」，实际 ' + JSON.stringify(speakerRow.speechBubbleText)
+    )
+    must(
+      Number(speakerRow.speechBubbleRoundNo) === Number(afterSay.roundNo),
+      '气泡所属回合号应等于当前战役回合：气泡=' + JSON.stringify(speakerRow.speechBubbleRoundNo) + '，当前=' + JSON.stringify(afterSay.roundNo)
+    )
+
+    // ---------- ② 同回合第二句 SAY → 409/40969 ----------
+    const secondSay = await apiProbe(page, '/api/campaigns/' + campaignId + '/actions', 'POST', {
+      actionType: 'SAY',
+      actorCampaignCharacterId: speakerCc,
+      sayText: 'B147第二句_' + suffix
+    })
+    must(
+      secondSay.status === 409 && secondSay.body?.code === 40969,
+      '同回合第二句 SAY 应被拒 409/40969（契约 §139.1）：' + secondSay.status + '/' + JSON.stringify(secondSay.body)
+    )
+
+    // ---------- ③ 该角色再做任意行动（END_TURN）→ 气泡消失 ----------
+    await b31Ok(
+      page,
+      '/api/campaigns/' + campaignId + '/actions',
+      'POST',
+      { actionType: 'END_TURN', actorCampaignCharacterId: speakerCc },
+      'B147：结束回合（任意行动）'
+    )
+    const afterAction = await b49Board(campaignId)
+    const clearedRow = (afterAction.characters ?? []).find((c) => c.campaignCharacterId === speakerCc)
+    must(
+      clearedRow && (clearedRow.speechBubbleText ?? null) === null,
+      '该角色再行动后气泡必须消失（契约 §139.1 口径②）：实际 ' + JSON.stringify(clearedRow && clearedRow.speechBubbleText)
+    )
+
+    // ---------- ④ 100 字上限（接口侧负控） ----------
+    const tooLong = await apiProbe(page, '/api/campaigns/' + campaignId + '/actions', 'POST', {
+      actionType: 'SAY',
+      actorCampaignCharacterId: speakerCc,
+      sayText: '字'.repeat(101)
+    })
+    must(
+      tooLong.status === 400 && tooLong.body?.code === 40000,
+      '101 字应被拒 400/40000（契约 §139.1）：' + tooLong.status + '/' + JSON.stringify(tooLong.body)
+    )
+
+    // ---------- ⑤ 界面上有问号图标，悬浮出对话规则 ----------
+    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const rulesIcon = page.locator('[data-testid="board-say-rules"]')
+    await rulesIcon.waitFor({ state: 'visible', timeout: 20000 })
+    must((await rulesIcon.count()) === 1, '「对话」按钮旁应有问号图标（契约 §139.3）')
+    await rulesIcon.hover()
+    const tip = page.locator('[data-testid="board-say-rules-tip"]')
+    await tip.waitFor({ state: 'visible', timeout: 10000 })
+    const tipText = (await tip.innerText()).replace(/\s+/g, '')
+    must(tipText.includes('100'), '规则提示里应写清 100 字上限：实际「' + tipText + '」')
+    must(tipText.includes('一次'), '规则提示里应写清每回合一次：实际「' + tipText + '」')
+    must(tipText.includes('8邻') || tipText.includes('8格'), '规则提示里应写清 8 邻：实际「' + tipText + '」')
+
+    await page.screenshot({ path: path.join(OUT, '157-b147-speech-bubble.png') })
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '气泡 / 说话限制链路不该有未捕获异常：' + errs.join(' | '))
+  }
+})
 
 await aiStub.close()
 

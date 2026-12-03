@@ -679,12 +679,19 @@ class Batch56RulesFlowTest extends AbstractApiTest {
                 HttpStatus.CONFLICT, ErrorCode.TARGET_OUT_OF_RANGE);
 
         // ④ 入口格：入口格的建筑外邻格可对话
+        //
+        // 先推进一个战役回合：批次 147 / 契约 §139 起一回合只能说一次话，同一 actorCc
+        // 在同一回合连发第二句会先撞 40969，判据就不再指向建筑规则。推进回合是夹具手段
+        // （无战斗时没有「下一回合」入口，与 BattleWeaponDamageFlowTest 同一做法），
+        // 建筑落位与距离判据都不随回合变化。
+        bumpCampaignRound(world);
         jdbc.update("update public.t_character_position set row_no = 2, col_no = 2"
                 + " where character_id = ? and status = 'ON_MAP'", actorCard);
         assertThat(campaignAction(world, "SAY", actorCc,
                 Map.of("sayText", "在门口", "targetCampaignCharacterId", entranceNbrCc)).getStatusCode())
                 .as("入口格的建筑外邻格应可对话").isEqualTo(HttpStatus.OK);
-        // ⑤ 入口格：本建筑内仍可对话
+        // ⑤ 入口格：本建筑内仍可对话（再推进一回合，原因同上）
+        bumpCampaignRound(world);
         assertThat(campaignAction(world, "SAY", actorCc,
                 Map.of("sayText", "回头", "targetCampaignCharacterId", insideCc)).getStatusCode())
                 .as("入口格仍可对话本建筑内对象").isEqualTo(HttpStatus.OK);
@@ -777,6 +784,15 @@ class Batch56RulesFlowTest extends AbstractApiTest {
                         + " values (?, ?, ?, ?, ?, ?, ?, ?)",
                 newId("p"), characterId, mapId, rowNo, colNo, "ON_MAP",
                 LocalDateTime.now(), LocalDateTime.now());
+    }
+
+    /**
+     * 战役回合 +1（夹具手段）：无战斗时没有「下一回合」端点，与 {@code BattleWeaponDamageFlowTest}
+     * 同一做法。批次 147 起「一回合只能说一次话」需要一个跨回合的夹具入口。
+     */
+    private void bumpCampaignRound(World world) {
+        jdbc.update("update public.t_campaign set round_no = round_no + 1 where campaign_id = ?",
+                world.campaignId());
     }
 
     private void moveTargetTo(World world, Duel duel, int rowNo, int colNo) {

@@ -1174,6 +1174,14 @@ const actorOperable = computed(() => {
 const ATTACK_ONCE_HINT = '本回合已经进行过武器攻击（每回合最多一次）'
 
 /**
+ * 对话「每回合最多一次」的提示文案（批次 147 / 契约 §139）。
+ *
+ * 与后端 40969 / SAY_ONCE_PER_ROUND 的 message 同一口径；前端只是**防呆**，
+ * 真正的判定方仍是后端（战斗内 say() 与战役层 campaignSay() 两处都校验）。
+ */
+const SAY_ONCE_HINT = '本回合已经说过话了（每个角色每回合只能说一次）'
+
+/**
  * 攻击（武器伤害）：三个条件同时成立才可点——面板行动者可操作、攻击距离内有目标
  * （契约 §60.1 第 4 条；空手 = 1 格）、**本回合还没进行过武器攻击**（批次 121）。
  */
@@ -1202,14 +1210,62 @@ const attackDisabledReason = computed(() => {
 })
 
 /**
+ * 本回合这个行动者**是否已经说过话**（批次 147 / 契约 §139）。
+ *
+ * 判据与后端同构（后端 requireSayOncePerRound 与 requireWeaponAttackAvailable 同一写法）：
+ * 行动流水里存在「回合号 = 当前战役回合 + 行动者 = 当前行动者 + actionType = SAY」的行。
+ *
+ * 为什么读 actionsAll 而不是筛选后的 actions：行动记录面板上的回合 / 角色筛选一旦生效，
+ * actions 就只剩被筛出来的那几行——拿它判定等于「用户换个筛选就能再开口」。
+ * 全量表由 loadActions 一并维护，所以换章 / 换人 / 推进回合后重拉即自动恢复，不需要额外状态。
+ */
+const saidThisRound = computed(() => {
+  const roundNo = boardRoundNo.value
+  const actorId = actorCampaignCharacterId.value
+  if (roundNo === null || !actorId) {
+    return false
+  }
+  return actionsAll.value.some(
+    (row) =>
+      row.roundNo === roundNo &&
+      row.actorCampaignCharacterId === actorId &&
+      row.actionType === 'SAY'
+  )
+})
+
+/**
  * 对话（SAY）：**不再要求邻格**（修，冒烟第 85 条实测复现）。
  *
  * 后端契约 §54.6 里 `targetCampaignCharacterId` 对 `SAY` 是**可选**的——不给就只是一句独白
  * （`BattleService` 的 say 分支写明「目标可选：给了才校验」）。旧实现按「邻格有没有人」决定
  * 按钮可用性，等于把一个合法的无目标对话锁掉：演示战役两张卡走开之后「对话」就永久禁用。
  * 现在口径：**能动就能说话**；想对某个人说就选目标（选了才校验邻格）。
+ *
+ * 批次 147 追加一条：**本回合还没说过话**（契约 §139「一回合只能说一次」，后端 40969）。
  */
-const canSay = computed(() => actorOperable.value)
+const canSay = computed(() => actorOperable.value && !saidThisRound.value)
+
+/**
+ * 对话按钮不可用的原因（批次 147：悬浮提示，与攻击按钮 attackDisabledReason 同构）。
+ *
+ * 顺序有讲究：先说「根本不能动」，再说「说过了」——否则轮不到我行动时，
+ * 用户看到「本回合已经说过话了」会以为是自己说多了。
+ */
+const sayDisabledReason = computed(() => {
+  if (canSay.value) {
+    return ''
+  }
+  if (ghostActor.value) {
+    return GHOST_ONLY_END_TURN_HINT
+  }
+  if (!actorOperable.value) {
+    return panelBlockedReason.value || '当前不能行动'
+  }
+  if (saidThisRound.value) {
+    return SAY_ONCE_HINT
+  }
+  return '当前不能对话'
+})
 
 /** 结束回合（§57.7 第 3 点）：**恒可用**（当前行动者的操作者才可见）——看**面板行动者**能否由我操作。
  *  契约 §1.2：无战斗、先手未结算时面板行动者回落到我的卡，所以这里也不再恒灰。 */
@@ -1264,6 +1320,9 @@ const tokens = computed<BoardCanvasToken[]>(() => {
       // （契约 §5 / §6.3）：立绘地址由 `/board` 的 characters[] 带出来（参战者块也带一份，
       // 但角色块本来就是全量，所以只读它）。缺字段（老后端）时按 null 处理 → 3D 只画胶囊体。
       portraitUrl: char.portraitUrl ?? null,
+      // 批次 147 / 契约 §139：头顶气泡文本由 /board 派生（本回合最后一条行动是 SAY 才有），
+      // 这里只原样透传——前端不维护本地气泡状态，行动成功后 loadBoard() 一刷新自然就对了。
+      speechBubbleText: char.speechBubbleText ?? null,
       rowNo,
       colNo,
       isCurrent: !!currentParticipant.value && currentParticipant.value.campaignCharacterId === char.campaignCharacterId,
@@ -2526,7 +2585,10 @@ function detailOf(action: CampaignActionView): string {
 function hintOf(code: number): string {
   switch (code) {
     case 40000:
-      return '参数不合法（坐标 / 对话文本 1~500 字 / 目标必填）'
+      return '参数不合法（坐标 / 对话文本 1~100 字 / 目标必填）'
+    // 批次 147 / 契约 §139：每个角色每回合只能说一次（后端 409 / 40969）
+    case 40969:
+      return SAY_ONCE_HINT
     case 40009:
       return '目标格不可通行'
     case 40300:
@@ -4087,7 +4149,13 @@ async function doWeaponDamage(): Promise<void> {
   })
 }
 
-/** 对话（`SAY`，§54.6）：内容 trim 后 1~500；目标可选（给了必须是邻格）。算一次行动。 */
+/**
+ * 对话（`SAY`，§54.6）：内容 trim 后 1~100；目标可选（给了必须是邻格）。算一次行动。
+ *
+ * 批次 147 / 契约 §139 把上限从 500 收到 100（**只改这里的门槛与前端输入框**，
+ * DB 列宽仍是 500，历史台词照样读得出来）：一句话说清楚才是「对话」，不是发小作文。
+ * 「一回合只能说一次」由 {@link saidThisRound} 前置拦，后端 40969 兜底。
+ */
 async function doSay(): Promise<void> {
   const actorId = actorCampaignCharacterId.value
   if (!actorId) {
@@ -4098,8 +4166,8 @@ async function doSay(): Promise<void> {
     ElMessage.warning('请先写一句对话内容')
     return
   }
-  if (text.length > 500) {
-    ElMessage.warning('对话内容最多 500 字')
+  if (text.length > 100) {
+    ElMessage.warning('对话内容最多 100 字')
     return
   }
   await runAction(async () => {
@@ -4111,7 +4179,7 @@ async function doSay(): Promise<void> {
       // 代打（§55.5）：店家对玩家的卡发 SAY 同样要显式声明，否则 40302。
       hosting: hostingOnce.value || undefined
     })
-    panelHint.value = '已发出对话（一回合可多次行动；说完记得点「结束回合」）'
+    panelHint.value = '已发出对话（本回合该角色不能再说话；下一次行动后头顶气泡消失）'
     ElMessage.success(panelHint.value)
     resetPanel()
     await loadBoard()
@@ -5013,14 +5081,52 @@ const dialogueEmptyText = computed(() => {
           >
             攻击
           </el-button>
-          <el-button
-            :type="mode === 'say' ? 'primary' : 'default'"
-            :disabled="!canSay"
-            data-testid="board-say-button"
-            @click="setMode('say')"
-          >
-            对话
-          </el-button>
+          <!-- 批次 147 / 契约 §139：「对话」旁的问号说明入口（el-tooltip + 内联 SVG，不新增依赖）。
+               为什么和按钮包在同一个 div 里：.panel-actions 是两列网格，图标若直接当网格项
+               会白白占掉一格，把后面的「结束回合」挤到下一行去 -->
+          <div class="say-button-row">
+            <el-button
+              :type="mode === 'say' ? 'primary' : 'default'"
+              :disabled="!canSay"
+              :title="sayDisabledReason"
+              class="say-button"
+              data-testid="board-say-button"
+              @click="setMode('say')"
+            >
+              对话
+            </el-button>
+            <el-tooltip placement="top" effect="dark" :show-after="120">
+              <template #content>
+                <div class="say-rules-tip" data-testid="board-say-rules-tip">
+                  <p class="say-rules-title">对话规则</p>
+                  <p>① 每个角色每个战役回合只能说一次；</p>
+                  <p>② 内容最多 100 字；</p>
+                  <p>③ 只能说给 8 邻格（含斜向）的角色，不选对象 = 自言自语；</p>
+                  <p>④ 说话者与听者须同处一个建筑，或都在室外（入口格视为同时在内外）；</p>
+                  <p>⑤ 说完后头顶出现对话框，该角色下一次行动后消失。</p>
+                </div>
+              </template>
+              <span
+                class="say-rules-icon"
+                data-testid="board-say-rules"
+                tabindex="0"
+                role="img"
+                aria-label="对话规则"
+              >
+                <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false">
+                  <circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.4" />
+                  <path
+                    d="M6.1 6.1a1.95 1.95 0 1 1 3.1 1.6c-.7.5-.95.8-.95 1.5v.3"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    stroke-linecap="round"
+                  />
+                  <circle cx="8" cy="11.7" r="0.8" fill="currentColor" />
+                </svg>
+              </span>
+            </el-tooltip>
+          </div>
           <!-- 批次 50（§55.3）：结束回合是**唯一**能推进「轮到谁」的动作；§57.7 第 3 点：无战斗也可用 -->
           <el-button
             type="warning"
@@ -5411,9 +5517,9 @@ const dialogueEmptyText = computed(() => {
             v-model="sayText"
             type="textarea"
             :rows="3"
-            maxlength="500"
+            maxlength="100"
             show-word-limit
-            placeholder="说点什么（1~500 字；算一次行动，本场公开可见）"
+            placeholder="说点什么（1~100 字；每回合只能说一次）"
             data-testid="board-say-text"
           />
           <el-button type="primary" :loading="acting" data-testid="board-say-confirm" @click="doSay">
@@ -6133,6 +6239,40 @@ const dialogueEmptyText = computed(() => {
   line-height: 1.5;
 }
 .skill-formula-tip .formula-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+/* 批次 147 / 契约 §139：「对话」按钮 + 旁边的问号图标（悬浮出对话规则）。
+   按钮撑满网格单元，图标只占右侧一小条——这样「对话」与其他按钮宽度基本一致 */
+.say-button-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.say-button-row .say-button {
+  flex: 1;
+}
+/* 观感同批次 118 的技能伤害公式图标 */
+.say-rules-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--el-color-primary);
+  cursor: help;
+  vertical-align: middle;
+}
+.say-rules-icon:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+.say-rules-tip p {
+  margin: 0 0 4px;
+  line-height: 1.5;
+}
+.say-rules-tip .say-rules-title {
   font-weight: 600;
   margin-bottom: 6px;
 }

@@ -32,7 +32,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * | 先手未结算兼容 | §54.13：`turn_order` 全空 → 谁都能动、**不自动推进** |
  * | 自动推进 ×2 | §57.3：全员结束回合 → `round_no + 1` + 体力 / 职业点回满 + 增益递减；**同事务** |
  * | 行动流水 ×3 | §57.4：`GET /campaigns/{id}/actions` 按 `created_at` 升序、`?roundNo=` 过滤、可见性同桌面 |
- * | 对话 SAY ×4 | §54.6：`sayText` trim 1~500（否则 `40000`）、算一次行动、写 `say_text`、其余行动 `null` |
+ * | 对话 SAY ×4 | §54.6 / §139：`sayText` trim 1~100（否则 `40000`）、每角色每回合最多一次（否则 `40969`）、写 `say_text`、其余行动 `null` |
  * | 邻格 ×4 | §54.7 / §54.13 / **§60.1**：`ITEM_USE` / `SKILL_CAST` 目标**切比雪夫距离** > use_range（缺省 1）或**任一方无位置** → `40949`；斜向相邻合法；移动不受限 |
  * | 玩家操作自己的卡 ×3 | §54.8：卡主可操作、**别人的卡 `40302`**、其余写端点仍店家专属 |
  * | 战役桌面 ×3 | §54.5：进度章节 / 地图 / 格子 / 落位 / 角色位置 / 战斗与当前行动者；无图 `mapId = null` |
@@ -390,9 +390,10 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject("select action_type from public.t_campaign_action where action_id = ?",
                 String.class, action.get("actionId"))).isEqualTo("SAY");
 
-        // （契约 §55.2）：说话**不再**用掉回合——同一角色可以继续说
-        assertThat(say(world.token(), duel.battleId(), duel.actorCc(), "再说一句", null).getStatusCode())
-                .as("一回合可以多次行动（对话也不例外）").isEqualTo(HttpStatus.OK);
+        // （契约 §55.2）说话不推进回合；（批次 147 / 契约 §139）但**一回合只能说一次**：
+        // 同回合第二句 → 409 / 40969。旧口径「对话也可以在同一回合连说多次」已被用户 2026-12-03 废止。
+        assertCode(say(world.token(), duel.battleId(), duel.actorCc(), "再说一句", null),
+                HttpStatus.CONFLICT, ErrorCode.SAY_ONCE_PER_ROUND);
         assertThat(roundNoOf(duel.battleId())).as("行动不推进回合").isEqualTo(1);
 
         // 只有 END_TURN 才把回合交给下一位
@@ -402,7 +403,13 @@ class BattleTurnFlowTest extends AbstractApiTest {
                 HttpStatus.CONFLICT, ErrorCode.NOT_YOUR_TURN);
     }
 
-    /** §54.6：`sayText` 缺 / 空白 / 超 500（**trim 后**）→ `40000`；500 正好可以。 */
+    /**
+     * §54.6 + （批次 147 / 契约 §139）：`sayText` 缺 / 空白 / 超 **100**（**trim 后**）→ `40000`；100 正好可以。
+     *
+     * 旧口径是 1~500（列宽 500），用户 2026-12-03 收紧到 100；列宽仍是 500，只是上限变小。
+     * 每个角色一回合只能说一次（§139），所以「合法 / 带空白」两条各用一个**不同角色**，
+     * 否则第二条会先撞 `40969` 而不是长度判据。
+     */
     @Test
     void sayTextIsValidatedAfterTrim() {
         World world = newWorld();
@@ -412,16 +419,17 @@ class BattleTurnFlowTest extends AbstractApiTest {
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
         assertCode(say(world.token(), duel.battleId(), duel.actorCc(), "   ", null),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
-        assertCode(say(world.token(), duel.battleId(), duel.actorCc(), "字".repeat(501), null),
+        assertCode(say(world.token(), duel.battleId(), duel.actorCc(), "字".repeat(101), null),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
         assertThat(actionCount(duel.battleId())).as("被拒的对话不落库").isZero();
 
-        // 500 字正好可以；两侧空白 trim 后仍在界内也可以
-        assertThat(say(world.token(), duel.battleId(), duel.actorCc(), "字".repeat(500), null)
-                .getStatusCode()).as("trim 后 500 字合法").isEqualTo(HttpStatus.OK);
-        assertThat(say(world.token(), duel.battleId(), duel.actorCc(),
-                "  " + "字".repeat(500) + "  ", null).getStatusCode())
-                .as("先 trim 再判长度：500 字带两侧空白也合法").isEqualTo(HttpStatus.OK);
+        // 100 字正好可以（甲说）
+        assertThat(say(world.token(), duel.battleId(), duel.actorCc(), "字".repeat(100), null)
+                .getStatusCode()).as("trim 后 100 字合法").isEqualTo(HttpStatus.OK);
+        // 两侧空白 trim 后仍在界内也可以（换乙说：一回合一次）
+        assertThat(say(world.token(), duel.battleId(), duel.targetCc(),
+                "  " + "字".repeat(100) + "  ", null).getStatusCode())
+                .as("先 trim 再判长度：100 字带两侧空白也合法").isEqualTo(HttpStatus.OK);
     }
 
     /**
@@ -440,6 +448,9 @@ class BattleTurnFlowTest extends AbstractApiTest {
         assertThat(action.get("targetCampaignCharacterId"))
                 .as("给了目标就记下来").isEqualTo(duel.targetCc());
 
+        // 下面每次再发一句前都推进一个战役回合：批次 147 / 契约 §139 起一回合只能说一次话，
+        // 同一角色同回合的第二句会先撞 40969，判据就不再指向距离规则。
+        bumpCampaignRound(world);
         // ：对角 (2,2) 与 (1,1) 的切比雪夫距离 = 1 → **邻格合法**（旧曼哈顿口径这里是 2）
         jdbc.update("update public.t_character_position set row_no = 2, col_no = 2"
                 + " where character_id = ? and map_id = ?", duel.targetCharacter(), world.mapId());
@@ -1438,6 +1449,19 @@ class BattleTurnFlowTest extends AbstractApiTest {
     private Integer roundNoOf(String battleId) {
         return jdbc.queryForObject("select round_no from public.t_battle where battle_id = ?",
                 Integer.class, battleId);
+    }
+
+    /**
+     * 战役回合 +1（夹具手段）：批次 147 / 契约 §139 起「一回合只能说一次话」，
+     * 需要「跨回合再说一句」时用它。为什么不用 {@link #nextRound}：那条路会真的推进回合引擎
+     * （写 END_TURN、结算增减益），会顺带改掉本类其它判据要观察的状态；这里只改回合号。
+     */
+    private void bumpCampaignRound(World world) {
+        jdbc.update("update public.t_campaign set round_no = round_no + 1 where campaign_id = ?",
+                world.campaignId());
+        jdbc.update("update public.t_battle set round_no = round_no + 1 where battle_id in"
+                + " (select battle_id from public.t_battle where campaign_id = ?)",
+                world.campaignId());
     }
 
     private Integer itemQuantityOf(String characterItemId) {

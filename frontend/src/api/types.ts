@@ -1477,6 +1477,23 @@ export interface CampaignBoardCharacterView {
    */
   actionPointCap?: number | null
 
+  // ---------- 批次 147 / 契约 §139：角色头顶对话气泡（**派生值，不落库**）----------
+
+  /**
+   * 头顶气泡里那句话；`null` = 现在没有气泡。
+   *
+   * 后端口径（批次 147 / 契约 §139）：**本回合该角色最后一条行动是 `SAY`** 时给那句台词，
+   * 否则 `null`。所以「说了一句、接着又行动」天然变回 `null`（气泡随下一次行动消失）——
+   * 前端**不要**自己维护气泡状态、也不要缓存上一轮的文本，一律以这一次 `/board` 的返回为准。
+   */
+  speechBubbleText: string | null
+  /**
+   * 气泡对应的战役回合号（与 {@link speechBubbleText} 同生同灭）。
+   *
+   * 只在有气泡时有意义；不落库、不参与任何判定，留给界面做「这一枪是哪一回合说的」这类展示。
+   */
+  speechBubbleRoundNo: number | null
+
   // ---------- （契约 §61.1 第 1 条：`/board` 的 CharacterView 再扩两个数组）----------
   //
   // 形状与 `GET /api/characters/{id}/abilities` 的 `talents[]` / `skills[]` **完全一致**

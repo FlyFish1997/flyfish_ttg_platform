@@ -724,6 +724,19 @@ public enum ErrorCode {
     BUFF_NOT_APPLICABLE_TO_BUILDING(40968, HttpStatus.CONFLICT,
             "这个增减益不能对固定物建筑生效（增减益定义未开启「可对固定物建筑生效」）"),
 
+    /**
+     * （批次 147 用户口径③，契约 §139.1 / 业务规则 §83）：**本回合已经说过话了**——
+     * 每个角色**每回合只能说一次**。
+     *
+     * <p>为什么用独立错误码而不是复用 40000：前端要能就这一条给出「本回合已经说过话了」的提示，
+     * 与「台词内容本身不合法」（40000）区分开——内容可能完全合法，只是**时机**不对。
+     *
+     * <p>统计口径：`T_CAMPAIGN_ACTION` 上 `campaign_id + actor_campaign_character_id +
+     * round_no = 当前战役回合 + action_type = SAY` 的行数 ≥ 1 即拒。
+     * 战斗内 `say()` 与战役层 `campaignSay()` 都走同一条判定（实现只有一份）。
+     */
+    SAY_ONCE_PER_ROUND(40969, HttpStatus.CONFLICT,
+            "本回合已经说过话了：每个角色每回合只能说一次"),
 
     /**
      * （契约 §46.6 / D28）：**AI 中心不可用**（连接失败 / 地址未配置）。

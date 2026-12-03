@@ -317,15 +317,20 @@ class ActionPointFlowTest extends AbstractApiTest {
                 world.token());
         assertThat(first.getStatusCode()).as("0 点仍可行动（本批不拦截）：%s", first.getBody())
                 .isEqualTo(HttpStatus.OK);
+        // 第二个动作换成 END_TURN（而不是第二句 SAY）：批次 147 / 契约 §139 起一回合只能说一次话，
+        // 继续用 SAY 验「行动点不拦截」会先撞 40969，判据就不再指向本批要证明的性质。
+        // 为什么用 END_TURN 而不是 MOVE：本用例的夹具没有地图 / 体力，MOVE 会先撞 40000「没有可用地图」；
+        // END_TURN 同样不消耗行动点，也不会引入与本批无关的夹具依赖，判据强度不变。
         ResponseEntity<Map> second = post("/api/campaigns/" + world.campaignId() + "/actions",
-                body("actionType", "SAY", "actorCampaignCharacterId", cc, "sayText", "行动点不拦截二"),
+                body("actionType", "END_TURN", "actorCampaignCharacterId", cc),
                 world.token());
         assertThat(second.getStatusCode()).as("同一回合可多次行动：%s", second.getBody())
                 .isEqualTo(HttpStatus.OK);
         assertThat(data(first).get("actionType")).isEqualTo("SAY");
-        assertThat(data(second).get("actionType")).isEqualTo("SAY");
+        assertThat(data(second).get("actionType")).isEqualTo("END_TURN");
 
-        assertThat(campaignActionCount(world.campaignId(), "SAY")).as("两条动作都落库").isEqualTo(2);
+        assertThat(campaignActionCount(world.campaignId(), "SAY")).as("SAY 一条落库").isEqualTo(1);
+        assertThat(campaignActionCount(world.campaignId(), "END_TURN")).as("END_TURN 一条落库").isEqualTo(1);
         assertThat(snapshotColumn(cc, "action_point")).as("本批不消耗行动点，仍是 0").isZero();
     }
 

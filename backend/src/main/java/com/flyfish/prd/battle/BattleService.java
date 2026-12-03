@@ -253,8 +253,15 @@ public class BattleService {
     private static final int EXP_BASE_LOSE = 5;
     private static final int MAX_LEVEL_DIFF = 5;
 
-    /** 对话内容上限（契约 §54.2 / §54.6）：`T_BATTLE_ACTION.say_text` 是 varchar(500)，trim 后 1~500。 */
-    private static final int MAX_SAY_TEXT = 500;
+    /**
+     * 对话内容上限（契约 §54.2 / §54.6；批次 147 用户口径④由 500 收紧到 **100**）：
+     * trim 后 1~100 字。
+     *
+     * 为什么只改常量、不改列宽：`T_CAMPAIGN_ACTION.say_text` 仍是 varchar(500)——收紧的是一条
+     * **业务规则**（角色一回合只能说一句短台词，气泡才放得下），不是存储容量。
+     * 改列宽要 -Reset 重建库，代价高且对历史数据无意义；宽度大于上限只是「不再写满」，不冲突。
+     */
+    private static final int MAX_SAY_TEXT = 100;
 
     private final BattleRepository battleRepository;
     private final BattleParticipantRepository participantRepository;
@@ -1493,7 +1500,9 @@ public class BattleService {
     /**
      * 对话行动（`SAY`，契约 §54.6）：
      *
-     * 1. `sayText` 必填、**trim 后** 1~500（否则 `40000`；长度按 trim 后的字符数判，与列宽 500 对齐）；
+     * 1. `sayText` 必填、**trim 后** 1~100（否则 `40000`；批次 147 用户口径④把上限从 500 收到 100，
+     *    列宽仍是 500——理由见 {@code MAX_SAY_TEXT} 的注释）；
+     *    本回合已经说过话 → `40969`（口径③，见 {@link #requireSayAvailable}）；
      * 2. `targetCampaignCharacterId` **可选**：不给 = 自言自语（也算一次行动）；
      *    给了就必须是本战斗参战者（`40413`）且未退出（`40935`），并**在邻格**（`40949`）；
      * 3. 写 `T_BATTLE_ACTION`：`action_type = SAY` + `say_text`；其余字段全 `null`
@@ -1522,6 +1531,8 @@ public class BattleService {
             requireAdjacentTarget(battle, actor, target);                                              // 40949
             action.setTargetCampaignCharacterId(target.campaignCharacterId());
         }
+        // （批次 147 口径③）一回合一次：排在目标校验之后、写库之前——被拒的 SAY 一行都不落。
+        requireSayAvailable(battle.getCampaignId(), actor.campaignCharacterId());             // 40969
         actionRepository.save(action);
         // （D150 口径③）AI 托管与人类发起的 SAY 都走这一条：对话记录因此天然覆盖两者，
         // 不需要另写 AI 分支。NARRATE 旁白不走 SAY，也就不会进对话记录（它不是对话）。
@@ -2174,6 +2185,35 @@ public class BattleService {
         if (count != null && count >= 1) {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "本回合已经进行过武器攻击：每个角色每回合最多一次");
+        }
+    }
+
+    /**
+     * （批次 147 用户口径③）**每角色每战役回合最多一次对话**（`SAY`）。
+     *
+     * <p>与 {@link #requireWeaponAttackAvailable} 同构：统计口径同样是
+     * `campaign_id + actor_campaign_character_id + round_no = 当前战役回合 + action_type`，
+     * 只是 `action_type` 换成 `SAY`；≥ 1 → `40969`。
+     *
+     * <p>为什么一回合只能说一次：桌面立绘头顶的气泡同一时刻只显示**一句**话（气泡由
+     * 「本回合该角色最后一条行动是不是 SAY」派生，见 `CampaignBoardService#charactersOf`），
+     * 一回合里连说多次既放不下，也让「说完话再行动、气泡随即消失」这条规则失去意义。
+     * 所以这条限制是**读侧展示口径的写侧保证**，不消耗任何额外资源。
+     *
+     * <p>调用位置：战斗内 `say()` 与战役层 `campaignSay()` 都在「台词长度 / 目标参战 / 未退出 /
+     * 邻格都校验完、尚未 `actionRepository.save`」处调用——被拒的行动因此既不落行动行，
+     * 也不进对话记录与角色事件。
+     */
+    private void requireSayAvailable(String campaignId, String actorCampaignCharacterId) {
+        int roundNo = campaignRoundNo(campaignId);
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_action"
+                        + " where campaign_id = ? and actor_campaign_character_id = ?"
+                        + " and round_no = ? and action_type = ?",
+                Integer.class, campaignId, actorCampaignCharacterId, roundNo,
+                BattleActionTypes.SAY);
+        if (count != null && count >= 1) {
+            throw new BizException(ErrorCode.SAY_ONCE_PER_ROUND);   // 40969
         }
     }
 
@@ -3479,7 +3519,6 @@ public class BattleService {
         return firstView;
     }
 
-    /** 无战斗对话（§54.6 同口径）：`sayText` trim 后 1~500；给了目标就必须同战役且邻格。 */
     /**
      * （D162，契约 §132）：固定物建筑**不可被对话**——SAY 给了它作目标就拒（40967）。
      * 判在邻格 / 建筑交互之前：类别不适用比距离不合法更根本。
@@ -3490,6 +3529,10 @@ public class BattleService {
         }
     }
 
+    /**
+     * 无战斗对话（§54.6 同口径；批次 147 口径④）：`sayText` trim 后 1~100；给了目标就必须同战役且邻格；
+     * 本回合已经说过话 → `40969`（口径③，与战斗内 `say()` 同一条判定）。
+     */
     private BattleDtos.BattleActionView campaignSay(CampaignActionContext context,
                                                    CampaignCharacterRef actor,
                                                    BattleDtos.BattleActionRequest request) {
@@ -3509,6 +3552,8 @@ public class BattleService {
             requireCampaignAdjacent(context, actor, target);                                        // 40949
             action.setTargetCampaignCharacterId(target.campaignCharacterId());
         }
+        // （批次 147 口径③）与战斗内 say() 同一套判定、同一个错误码：排在目标校验之后、写库之前。
+        requireSayAvailable(context.campaignId(), actor.campaignCharacterId());              // 40969
         actionRepository.save(action);
         // （D150）与战斗内 say() 同一套记录口径：战役层 SAY 也进对话记录与角色事件。
         // mapId 取本次动作的上下文地图（= 行动者所在地图，回退进度章节图）。

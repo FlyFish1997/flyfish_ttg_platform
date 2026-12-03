@@ -1961,7 +1961,7 @@ class SchemaInitTest {
                                 "对应的行动记录（存 T_CAMPAIGN_ACTION 的 action_id；对话与行动流水一对一）",
                                 "说话者（存战役角色卡的 campaign_character_id）",
                                 "对话对象（存战役角色卡的 campaign_character_id；为空 = 自言自语）",
-                                "对话内容（trim 后 1~500 字）",
+                                "对话内容（trim 后 1~100 字）",
                                 "听到这句的角色数（= 收听明细表里本句的行数）",
                                 "创建时间", "最后修改时间",
                                 "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -3401,8 +3401,8 @@ class SchemaInitTest {
                 "select remarks from information_schema.columns"
                         + " where table_name = 'T_CAMPAIGN_ACTION' order by ordinal_position",
                 String.class))
-                .as("§57.2：say_text 的中文说明逐字落库")
-                .contains("对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空）");
+                .as("§57.2 / §139：say_text 的中文说明逐字落库")
+                .contains("对话内容（仅「对话」行动填写；trim 后 1~100 字，其余行动留空；每角色每战役回合最多一条对话，批次 147）");
     }
 
     /**
@@ -3806,7 +3806,7 @@ class SchemaInitTest {
                 "伤害值（技能伤害 = 技能基础伤害 + 各修正 − 目标各减免；武器伤害 = 武器 weapon_damage + 各修正 − 目标各减免；未命中或非攻击行动留空）",
                 "目标受击前的生命值（非攻击行动留空）",
                 "目标受击后的生命值（归零即把该角色在本战役置为「不可战斗」；非攻击行动留空）",
-                "对话内容（仅「对话」行动填写；trim 后 1~500 字，其余行动留空）",
+                "对话内容（仅「对话」行动填写；trim 后 1~100 字，其余行动留空；每角色每战役回合最多一条对话，批次 147）",
                 "行动发生时间",
                 "最后修改时间",
                 "备用字段1（用途待定）",

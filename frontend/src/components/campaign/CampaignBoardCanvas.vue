@@ -160,6 +160,17 @@ const ENTRANCE_RING_FILL = 'rgba(245, 158, 11, 0.3)'
 const ENTRANCE_RING_STROKE = 'rgba(180, 83, 9, 0.95)'
 const ENTRANCE_TEXT = '#0f172a'
 /**
+ * 头顶对话气泡（批次 147 / 契约 §139）：白底圆角矩形 + 小尾巴 + 深色文字。
+ *
+ * 颜色刻意与 3D 渲染器的 sprite 同一套观感（3D 那边是 canvas 贴图画的白底圆角 + 尾巴），
+ * 两个渲染器要一起改，别只改一边。
+ */
+const BUBBLE_FILL = 'rgba(255, 255, 255, 0.96)'
+const BUBBLE_STROKE = 'rgba(15, 23, 42, 0.55)'
+const BUBBLE_TEXT = '#0f172a'
+/** 气泡里最多显示多少个字（超了截断加省略号）：再长就会盖住整张棋盘。 */
+const BUBBLE_MAX_CHARS = 12
+/**
  * 批次 134 / D158：菱形地面贴类型图片的**性能闸**。
  *
  * 菱形贴图必须「clip 成菱形 + drawImage」，而 clip 是**逐格**的状态操作
@@ -703,6 +714,9 @@ function draw(): void {
     drawToken(ctx, token, x, y - (onBuilding ? elevation.value : 0))
   }
 
+  // ---- 8) 头顶对话气泡（批次 147 / 契约 §139）：单独一轮、按 y 排序，画在所有棋子之后 ----
+  drawSpeechBubbles(ctx, tokens, visible)
+
   ctx.setTransform(1, 0, 0, 1, 0, 0)
 }
 
@@ -887,6 +901,100 @@ function drawToken(
     ctx.strokeText(name, cx, labelY)
     ctx.fillStyle = token.isCurrent ? '#b45309' : 'rgba(15, 23, 42, 0.92)'
     ctx.fillText(name, cx, labelY)
+  }
+}
+
+/**
+ * 头顶对话气泡（批次 147 / 契约 §139）。
+ *
+ * 为什么**单独一轮循环**画在棋子之后：气泡必然压在名字与棋子上方，混在棋子循环里会被
+ * 后面画的棋子盖掉一半；而气泡之间也要按 y 排序（靠前的后画），所以它自己排序。
+ *
+ * 文本来自 `token.speechBubbleText`——**派生值**（本回合最后一条行动是 `SAY` 才有），
+ * 前端不维护本地状态：行动成功后页面 `loadBoard()`，这里自然就没有了。
+ */
+function drawSpeechBubbles(
+  ctx: CanvasRenderingContext2D,
+  list: BoardCanvasToken[],
+  inside: (cx: number, cy: number, extra: number) => boolean
+): void {
+  // halfW 太小就不画（与名字同一个阈值：这种缩放下一个气泡能盖住十几格）
+  if (halfW.value < 8) {
+    return
+  }
+  // 画家算法：按格心的屏幕 y 升序，靠前的后画
+  const items = list
+    .map((token) => ({ token, pos: tokenCenterForDraw(token) }))
+    .filter((item) => (item.token.speechBubbleText ?? '').trim() !== '')
+    .sort((a, b) => a.pos.y - b.pos.y)
+
+  for (const { token, pos } of items) {
+    const raw = (token.speechBubbleText ?? '').trim()
+    if (raw === '') {
+      continue
+    }
+    const onBuilding = buildingIndex.value.has(token.rowNo + ':' + token.colNo)
+    const x = pos.x
+    const y = pos.y - (onBuilding ? elevation.value : 0)
+    // 可视判据由调用方传进来：visible 是绘制函数里的局部闭包（绑定本帧的可视窗口），
+    // 这里没有它的作用域，自己重算一份必然与地面 / 棋子对不上。
+    if (!inside(x, y, elevation.value)) {
+      continue
+    }
+    const text =
+      raw.length > BUBBLE_MAX_CHARS ? raw.slice(0, BUBBLE_MAX_CHARS) + '…' : raw
+
+    const fontSize = Math.max(10, Math.min(13, Math.round(halfW.value * 1.05)))
+    ctx.font = `600 ${fontSize}px sans-serif`
+    const textWidth = ctx.measureText(text).width
+    const padX = Math.max(6, Math.round(fontSize * 0.5))
+    const padY = Math.max(4, Math.round(fontSize * 0.35))
+    const boxW = textWidth + padX * 2
+    const boxH = fontSize + padY * 2
+    // 气泡挂在名字上方：名字在 tokenY + radius + 2 起画，气泡再往上留一个文字行
+    const radius = Math.max(4, Math.round(halfW.value * 0.5))
+    const baseY = y - Math.round(halfH.value * 0.2)
+    const tokenY = baseY - radius * 0.9
+    const tailH = Math.max(4, Math.round(fontSize * 0.4))
+    const boxLeft = x - boxW / 2
+    const boxBottom = tokenY - radius - fontSize - tailH - 2
+    const boxTop = boxBottom - boxH
+    const r = Math.min(boxH / 2, Math.max(3, Math.round(fontSize * 0.35)))
+
+    // 圆角矩形（不依赖 ctx.roundRect：老浏览器没有）
+    ctx.beginPath()
+    ctx.moveTo(boxLeft + r, boxTop)
+    ctx.lineTo(boxLeft + boxW - r, boxTop)
+    ctx.quadraticCurveTo(boxLeft + boxW, boxTop, boxLeft + boxW, boxTop + r)
+    ctx.lineTo(boxLeft + boxW, boxBottom - r)
+    ctx.quadraticCurveTo(boxLeft + boxW, boxBottom, boxLeft + boxW - r, boxBottom)
+    ctx.lineTo(boxLeft + r, boxBottom)
+    ctx.quadraticCurveTo(boxLeft, boxBottom, boxLeft, boxBottom - r)
+    ctx.lineTo(boxLeft, boxTop + r)
+    ctx.quadraticCurveTo(boxLeft, boxTop, boxLeft + r, boxTop)
+    ctx.closePath()
+    ctx.fillStyle = BUBBLE_FILL
+    ctx.fill()
+    ctx.strokeStyle = BUBBLE_STROKE
+    ctx.lineWidth = Math.max(1, Math.round(fontSize / 10))
+    ctx.stroke()
+
+    // 小尾巴：从气泡底边指向棋子（三角形，同样先填后描）
+    ctx.beginPath()
+    ctx.moveTo(x - tailH, boxBottom)
+    ctx.lineTo(x + tailH, boxBottom)
+    ctx.lineTo(x, boxBottom + tailH)
+    ctx.closePath()
+    ctx.fillStyle = BUBBLE_FILL
+    ctx.fill()
+    ctx.strokeStyle = BUBBLE_STROKE
+    ctx.stroke()
+
+    // 文本（气泡内居中）
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = BUBBLE_TEXT
+    ctx.fillText(text, x, boxTop + boxH / 2)
   }
 }
 

@@ -47,6 +47,14 @@ export interface BoardCanvasToken {
   isCurrent: boolean
   /** 调用者名下的卡（实心亮色；否则略透明）。 */
   isMine: boolean
+  /**
+   * 头顶气泡里的那句话（批次 147 / 契约 §139）；`null` / `undefined` = 不画气泡。
+   *
+   * 为什么**可选**：这一型是画布投影，2D 渲染器与 3D 渲染器都不该被一个展示字段逼着改签名，
+   * 页面在字段缺失（老后端）时也不必编一段文本出来。判定与截断都在渲染器里做，
+   * 文本本身由页面从 `/board` 原样透传（派生值，前端不维护本地气泡状态）。
+   */
+  speechBubbleText?: string | null
 }
 
 /**

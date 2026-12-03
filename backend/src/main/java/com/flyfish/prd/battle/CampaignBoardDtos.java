@@ -336,7 +336,25 @@ public final class CampaignBoardDtos {
              * 该角色**当前所在地图**（`T_CHARACTER_POSITION` 最近一条 `ON_MAP` 行的 `map_id`；
              * 没有位置行 → `null`）。批次 132：前端据此拦截「切到别的图后仍能交互」。
              */
-            String mapId) {
+            String mapId,
+            /**
+             * 立绘头顶气泡里的台词（批次 147 用户口径①②）；没有气泡 → `null`。
+             *
+             * **派生值、不落库、不新增列**：判据 = 本回合该角色**最后一条行动**是不是 `SAY`；
+             * 是且 `say_text` 非空 → 这里是那句台词，否则 `null`（含「说完话之后又做了别的行动」——
+             * 那种情况下气泡必须消失）。回合号以 {@code T_CAMPAIGN.round_no} 为准。
+             *
+             * 唯一实现是 `CampaignBoardService#charactersOf`：一次查询把本回合全部行动按时间顺序读出来，
+             * 逐角色覆盖成「最后一条」，所以 /board 不会因为角色数变多而多查。
+             */
+            String speechBubbleText,
+            /**
+             * 气泡台词所属的战役回合号（派生值、不落库）；没有气泡 → `null`。
+             *
+             * 为什么连回合号一起给：前端要能区分「这句话是本回合说的」与「历史回合留下的残影」，
+             * 回合推进后若不刷新 /board，可据此自行判断气泡该不该画。
+             */
+            Integer speechBubbleRoundNo) {
     }
 
     /**
