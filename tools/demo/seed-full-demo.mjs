@@ -499,7 +499,7 @@ async function main() {
   }
 
   console.log('== 6/8 剧本 / 章节 / 地图 / 建筑 ==')
-  const scenarioName = PREFIX + '灰港谜案（四章演示）'
+  const scenarioName = PREFIX + '灰港谜案（八章演示）'
   let scenario = byName(await get('/api/scenarios/mine'), 'scenarioName', scenarioName)
   if (!scenario) {
     scenario = await post('/api/scenarios', {
