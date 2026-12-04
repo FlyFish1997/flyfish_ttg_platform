@@ -1,0 +1,23 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_CAMPAIGN_VISION_EXPLORED",
+  "tableDesc": "战役探索记忆（按战役 × 地图 × 格一行：玩家视野扫到过的格子；已探索 = 本表 ∪ 本次可见，全战役共享、不按玩家分，D167）",
+  "fields": [
+    { "name": "explored_id", "desc": "探索记忆行ID", "type": "字符型", "length": 32 },
+    { "name": "campaign_id", "desc": "所属战役（存战役的 campaign_id；记忆按战役隔离）", "type": "字符型", "length": 32 },
+    { "name": "map_id", "desc": "所属地图（存地图的 map_id；同一战役的不同章节地图各记各的）", "type": "字符型", "length": 32 },
+    { "name": "row_no", "desc": "行号（0 起，与地图格坐标同口径）", "type": "整型" },
+    { "name": "col_no", "desc": "列号（0 起，与地图格坐标同口径）", "type": "整型" },
+    { "name": "explored_at", "desc": "首次探索时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["explored_id"] },
+  "indexes": [
+    { "name": "uq_t_campaign_vision_explored", "fields": ["campaign_id", "map_id", "row_no", "col_no"], "unique": true },
+    { "fields": ["campaign_id"] },
+    { "fields": ["map_id"] }
+  ]
+}

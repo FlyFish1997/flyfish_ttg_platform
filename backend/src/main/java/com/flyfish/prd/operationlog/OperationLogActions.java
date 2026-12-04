@@ -82,6 +82,12 @@ public final class OperationLogActions {
      */
     public static final String SYSTEM_OPERATOR = "SYSTEM";
 
+    /**
+     * 「视野共享开关」（D167 / 契约 §140.4）：店家开 / 关某个 NPC 的视野共享时写一行。
+     * `detail` 带 `shared`（布尔）与 `campaignCharacterId`。
+     */
+    public static final String CHAR_VISION_SHARE = "CHAR_VISION_SHARE";
+
     /** 目标类型：AI 决策（`T_AI_DECISION.decision_id`）。 */
     /**
      * 代打（契约 §55.5）：店家替**别人的卡**（通常是玩家的玩家卡）行动时写一行。

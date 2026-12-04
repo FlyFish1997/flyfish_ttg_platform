@@ -816,6 +816,11 @@ onMounted(() => {
           <el-descriptions-item label="等级">
             <span data-testid="my-card-detail-level">{{ numText(detail.level) }}</span>
           </el-descriptions-item>
+          <!-- 批次 148（契约 §140.1 / 业务规则 §84 R1）：只读展示，没有编辑控件。 -->
+          <el-descriptions-item label="视野距离">
+            <span data-testid="my-card-detail-vision-range">{{ detail?.visionRange ?? 5 }}</span>
+            <el-text size="small" type="info">（不可修改）</el-text>
+          </el-descriptions-item>
           <el-descriptions-item v-if="professionVisible" label="职业等级">
             <span data-testid="my-card-detail-profession-level">{{ numText(detail.professionLevel) }}</span>
           </el-descriptions-item>

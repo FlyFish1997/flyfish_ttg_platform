@@ -1296,6 +1296,11 @@ onMounted(() => {
           <el-descriptions-item label="等级">
             <span data-testid="npc-level">{{ num(detail?.level) }}</span>
           </el-descriptions-item>
+          <!-- 批次 148（契约 §140.1 / 业务规则 §84 R1）：只读展示，没有编辑控件（建卡表单也不出现）。 -->
+          <el-descriptions-item label="视野距离">
+            <span data-testid="npc-vision-range">{{ detail?.visionRange ?? 5 }}</span>
+            <el-text size="small" type="info">（不可修改）</el-text>
+          </el-descriptions-item>
           <!-- 批次 38（§45.4）：无职业不显示职业行；有职业时职业轨同样给「经验 / 到下一级还需」 -->
           <el-descriptions-item v-if="professionVisible" label="职业等级">
             <span data-testid="npc-profession-level">{{ num(detail?.professionLevel) }}</span>

@@ -1,0 +1,446 @@
+package com.flyfish.prd.campaign;
+
+import com.flyfish.prd.building.BuildingZoneLookup;
+import com.flyfish.prd.character.CharacterKinds;
+import com.flyfish.prd.common.BizException;
+import com.flyfish.prd.common.ErrorCode;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 角色视野的**唯一实现**（D167 / 契约 §140.2；业务规则 §84）。
+ *
+ * <p>三条必须成立的口径：
+ * <ol>
+ *   <li><b>观察者集合</b>：玩家视角 = 本战役在用的**全部玩家卡** ∪ 店家开了共享的 NPC / 固定物建筑；
+ *       主持人（本战役店家）<b>不受限</b>（不计算、不画迷雾）。</li>
+ *   <li><b>可见性判定顺序固定</b>：① 建筑分区（同处一个完好建筑 / 都在室外；入口格同时在内与外）
+ *       → ② 固定物建筑遮挡（Bresenham 超覆盖视线，中间格落在遮挡格上则不可见）。</li>
+ *   <li><b>可见集合 = 全部观察者可见格的并集</b>；已探索 = 持久化记忆 ∪ 本次可见。</li>
+ * </ol>
+ *
+ * <p>为什么单独一个服务：{@code /board} 的 {@code vision} 块、探索记忆写入与未来的服务端裁剪
+ * （契约 §140.6 预留的切换点）都读同一份判定。两份实现迟早改岔。
+ */
+@Service
+public class VisionService {
+
+    /** 缺省视野距离（契约 §140.1；用户口径「默认距离为 5」）。 */
+    public static final int DEFAULT_VISION_RANGE = 5;
+
+    /** 位置行「在图中」（字典 {@code POSITION_STATUS}）。 */
+    private static final String POSITION_ON_MAP = "ON_MAP";
+
+    /** 战役角色卡「在用」（字典 {@code CAMPAIGN_CHARACTER_STATUS}）。 */
+    private static final String CAMPAIGN_CHARACTER_ACTIVE = "ACTIVE";
+
+    private final JdbcTemplate jdbc;
+    private final BuildingZoneLookup buildingZoneLookup;
+    private final CampaignService campaignService;
+
+    public VisionService(JdbcTemplate jdbc, BuildingZoneLookup buildingZoneLookup,
+                         CampaignService campaignService) {
+        this.jdbc = jdbc;
+        this.buildingZoneLookup = buildingZoneLookup;
+        this.campaignService = campaignService;
+    }
+
+    /** 视野距离归一：空 / 非正数一律按 {@link #DEFAULT_VISION_RANGE}（契约 §140.1）。 */
+    public static int rangeOf(Integer value) {
+        return value == null || value <= 0 ? DEFAULT_VISION_RANGE : value;
+    }
+
+    /** 一个观察者：位置 + 视野距离。 */
+    public record Observer(String campaignCharacterId, int rowNo, int colNo, int visionRange) {
+    }
+
+    /** 整张图的视野结果（{@code /board} 的 {@code vision} 块由它拼）。 */
+    public record VisionResult(boolean enabled, int visionRange, List<MaskRow> visibleRows,
+                               List<MaskRow> exploredRows, List<String> sharedCampaignCharacterIds) {
+    }
+
+    /** 一行位掩码：第 {@code c} 个字符对应 {@code colNo = c}，{@code '1'} = 命中。 */
+    public record MaskRow(int rowNo, String mask) {
+    }
+
+    /** 一个格坐标。 */
+    public record Cell(int rowNo, int colNo) {
+    }
+
+    // ==================== /board 的 vision 块 ====================
+
+    /**
+     * 组装 {@code /board} 的 {@code vision} 块。
+     *
+     * @param viewerIsHost 调用者是不是本战役店家（主持人看全图、不受限）
+     */
+    @Transactional(readOnly = true)
+    public VisionResult boardVision(String campaignId, String mapId, Integer rowCount, Integer colCount,
+                                    boolean viewerIsHost) {
+        if (viewerIsHost) {
+            // 主持人不受限：enabled = false，前端不画迷雾。
+            return new VisionResult(false, DEFAULT_VISION_RANGE, List.of(), List.of(), List.of());
+        }
+        if (mapId == null || rowCount == null || colCount == null || rowCount <= 0 || colCount <= 0) {
+            return new VisionResult(true, DEFAULT_VISION_RANGE, List.of(), List.of(), List.of());
+        }
+        List<Observer> observers = observers(campaignId, mapId);
+        Set<Cell> visible = visibleCells(mapId, rowCount, colCount, observers);
+        Set<Cell> explored = new HashSet<>(exploredCells(campaignId, mapId));
+        explored.addAll(visible);
+        return new VisionResult(true, DEFAULT_VISION_RANGE, toMaskRows(visible, rowCount, colCount),
+                toMaskRows(explored, rowCount, colCount), sharedCampaignCharacterIds(campaignId));
+    }
+
+    // ==================== 探索记忆写入 ====================
+
+    /**
+     * 把本次可见格写进探索记忆（契约 §140.4）：<b>幂等</b>，只插入记忆里没有的格。
+     *
+     * @return {@code newlyExplored} = 本次新写入的格数；主持人调用返回 0 且不写库
+     */
+    @Transactional
+    public VisionDtos.ExploreView explore(String campaignId, String mapId, String operatorId) {
+        CampaignEntity campaign = campaignService.requireVisibleCampaign(campaignId, operatorId);   // 40411 / 40302
+        if (mapId == null || mapId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "mapId 必填");
+        }
+        requireMapOfCampaign(campaign.getScenarioId(), mapId);                                       // 40000 / 40407
+        Integer[] size = mapSize(mapId);
+        if (size == null) {
+            throw new BizException(ErrorCode.MAP_NOT_FOUND, "这张图不存在");
+        }
+        int rowCount = size[0];
+        int colCount = size[1];
+        // 章节未推进到 → 40952（与 /board 的 ?chapterNo 同一道门）
+        Integer chapterNo = jdbc.queryForObject(
+                "select ch.chapter_no from public.t_map m join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                        + " where m.map_id = ?", Integer.class, mapId);
+        int currentChapterNo = campaign.getCurrentChapterNo() == null ? 1 : campaign.getCurrentChapterNo();
+        if (chapterNo != null && chapterNo > currentChapterNo) {
+            throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
+                    "第 " + chapterNo + " 章尚未推进到，不能探索其地图");
+        }
+        boolean host = campaign.getShopId().equals(operatorId);
+        if (host) {
+            // 主持人不受限：没有迷雾，也就没有「本次可见」可写。
+            return new VisionDtos.ExploreView(0, exploredCells(campaignId, mapId).size());
+        }
+        Set<Cell> visible = visibleCells(mapId, rowCount, colCount, observers(campaignId, mapId));
+        Set<Cell> known = new HashSet<>(exploredCells(campaignId, mapId));
+        List<Cell> missing = new ArrayList<>();
+        for (Cell cell : visible) {
+            if (!known.contains(cell)) {
+                missing.add(cell);
+            }
+        }
+        if (!missing.isEmpty()) {
+            LocalDateTime now = LocalDateTime.now();
+            jdbc.batchUpdate(
+                    "insert into public.t_campaign_vision_explored"
+                            + " (explored_id, campaign_id, map_id, row_no, col_no, explored_at)"
+                            + " values (?, ?, ?, ?, ?, ?)",
+                    missing, missing.size(), (ps, cell) -> {
+                        ps.setString(1, com.flyfish.prd.user.UserService.newId());
+                        ps.setString(2, campaignId);
+                        ps.setString(3, mapId);
+                        ps.setInt(4, cell.rowNo());
+                        ps.setInt(5, cell.colNo());
+                        ps.setObject(6, now);
+                    });
+        }
+        return new VisionDtos.ExploreView(missing.size(), known.size() + missing.size());
+    }
+
+    // ==================== 共享开关 ====================
+
+    /**
+     * 店家开 / 关某个 NPC 的视野共享（契约 §140.4）。
+     *
+     * <p>判序与 {@code FixedBuildingService} 的店家写口同形：战役可见 → 本战役店家 → 行属于本战役
+     * → 目标是 NPC / 固定物建筑 → 战役非终态。
+     */
+    @Transactional
+    public void shareVision(String campaignId, String campaignCharacterId, String operatorId, boolean shared) {
+        CampaignEntity campaign = campaignService.requireVisibleCampaign(campaignId, operatorId);   // 40411
+        if (!campaign.getShopId().equals(operatorId)) {
+            throw new BizException(ErrorCode.NOT_OWNER, "只能改自己开的战役的视野共享");               // 40302
+        }
+        List<String> kinds = jdbc.queryForList(
+                "select c.character_kind from public.t_campaign_character cc"
+                        + " join public.t_character c on c.character_id = cc.character_id"
+                        + " where cc.campaign_id = ? and cc.campaign_character_id = ?",
+                String.class, campaignId, campaignCharacterId);
+        if (kinds.isEmpty()) {
+            throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);                          // 40414
+        }
+        if (!CharacterKinds.isNpcLine(kinds.get(0))) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "玩家卡的视野不参与共享：只能对 NPC 与固定物建筑开共享");                        // 40000
+        }
+        if (CampaignStatuses.isTerminal(campaign.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已经是 " + campaign.getStatus() + "，不能改视野共享");                      // 40902
+        }
+        jdbc.update("update public.t_campaign_character set vision_shared_to_players = ?, updated_at = ?"
+                        + " where campaign_id = ? and campaign_character_id = ?",
+                shared ? 1 : 0, LocalDateTime.now(), campaignId, campaignCharacterId);
+    }
+
+    // ==================== 观察者 ====================
+
+    /** 本战役在图上的观察者（玩家卡全部 + 已开共享的 NPC / 固定物建筑）。 */
+    public List<Observer> observers(String campaignId, String mapId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "select cc.campaign_character_id, p.row_no, p.col_no, c.character_kind,"
+                        + " c.vision_range as actual_range, s.vision_range as mirror_range,"
+                        + " cc.vision_shared_to_players"
+                        + " from public.t_campaign_character cc"
+                        + " join public.t_character c on c.character_id = cc.character_id"
+                        + " join public.t_character_position p on p.character_id = cc.character_id"
+                        + "   and p.map_id = ? and p.status = ?"
+                        + " left join public.t_campaign_character_snapshot s"
+                        + "   on s.campaign_character_id = cc.campaign_character_id"
+                        + " where cc.campaign_id = ? and cc.status = ?",
+                mapId, POSITION_ON_MAP, campaignId, CAMPAIGN_CHARACTER_ACTIVE);
+        List<Observer> observers = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            String kind = stringOf(row.get("CHARACTER_KIND"));
+            boolean player = CharacterKinds.PLAYER.equals(kind);
+            boolean shared = numberOf(row.get("VISION_SHARED_TO_PLAYERS")) == 1;
+            if (!player && !shared) {
+                continue;
+            }
+            // 玩家卡读实际卡、NPC / 固定物建筑读镜像副本（照 D95 镜像原则）；缺镜像时回退实际卡。
+            Object range = row.get("MIRROR_RANGE") != null ? row.get("MIRROR_RANGE") : row.get("ACTUAL_RANGE");
+            observers.add(new Observer(stringOf(row.get("CAMPAIGN_CHARACTER_ID")),
+                    numberOf(row.get("ROW_NO")), numberOf(row.get("COL_NO")),
+                    rangeOf(range instanceof Number n ? n.intValue() : null)));
+        }
+        return observers;
+    }
+
+    /** 店家已开共享的战役角色卡（给主持区面板回显；主持人视角的 {@code vision} 块用）。 */
+    public List<String> sharedCampaignCharacterIds(String campaignId) {
+        return jdbc.queryForList(
+                "select campaign_character_id from public.t_campaign_character"
+                        + " where campaign_id = ? and status = ? and vision_shared_to_players = 1"
+                        + " order by created_at, campaign_character_id",
+                String.class, campaignId, CAMPAIGN_CHARACTER_ACTIVE);
+    }
+
+    // ==================== 可见性判定 ====================
+
+    /** 全部观察者可见格的并集。 */
+    public Set<Cell> visibleCells(String mapId, int rowCount, int colCount, List<Observer> observers) {
+        Set<Cell> blockers = blockerCells(mapId);
+        Map<Cell, BuildingZoneLookup.Zone> zones = new HashMap<>();
+        Set<Cell> visible = new LinkedHashSet<>();
+        for (Observer observer : observers) {
+            BuildingZoneLookup.Zone observerZone =
+                    zoneOf(mapId, observer.rowNo(), observer.colNo(), zones);
+            for (int row = Math.max(0, observer.rowNo() - observer.visionRange());
+                 row <= Math.min(rowCount - 1, observer.rowNo() + observer.visionRange()); row++) {
+                for (int col = Math.max(0, observer.colNo() - observer.visionRange());
+                     col <= Math.min(colCount - 1, observer.colNo() + observer.visionRange()); col++) {
+                    Cell target = new Cell(row, col);
+                    if (visible.contains(target)) {
+                        continue;
+                    }
+                    if (Math.max(Math.abs(row - observer.rowNo()), Math.abs(col - observer.colNo()))
+                            > observer.visionRange()) {
+                        continue;
+                    }
+                    if (!sameZone(observerZone, zoneOf(mapId, row, col, zones))) {
+                        continue;   // R3：建筑内外互不可见（入口格同时在内与外）
+                    }
+                    if (!lineOfSightClear(observer, target, blockers)) {
+                        continue;   // R4：固定物建筑遮挡后方视线
+                    }
+                    visible.add(target);
+                }
+            }
+        }
+        return visible;
+    }
+
+    /**
+     * 遮挡格 = 本图上 {@code ON_MAP} 的固定物建筑所在格，且<b>生效生命值 &gt; 0</b>。
+     * 生命归 0（不可战斗、格可通行）后不再遮挡（契约 §140.2 R4）。
+     */
+    private Set<Cell> blockerCells(String mapId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "select p.row_no, p.col_no, c.character_id, s.health as mirror_health,"
+                        + " c.health_point as actual_health"
+                        + " from public.t_character_position p"
+                        + " join public.t_character c on c.character_id = p.character_id"
+                        + " left join public.t_campaign_character_snapshot s"
+                        + "   on s.source_character_id = c.character_id"
+                        + " where p.map_id = ? and p.status = ? and c.character_kind = ?",
+                mapId, POSITION_ON_MAP, CharacterKinds.FIXED_BUILDING);
+        Set<Cell> blockers = new HashSet<>();
+        for (Map<String, Object> row : rows) {
+            Object health = row.get("MIRROR_HEALTH") != null ? row.get("MIRROR_HEALTH") : row.get("ACTUAL_HEALTH");
+            if (numberOf(health) > 0) {
+                blockers.add(new Cell(numberOf(row.get("ROW_NO")), numberOf(row.get("COL_NO"))));
+            }
+        }
+        return blockers;
+    }
+
+    private BuildingZoneLookup.Zone zoneOf(String mapId, int rowNo, int colNo,
+                                           Map<Cell, BuildingZoneLookup.Zone> cache) {
+        Cell key = new Cell(rowNo, colNo);
+        return cache.computeIfAbsent(key, cell -> buildingZoneLookup.zoneAt(mapId, cell.rowNo(), cell.colNo()));
+    }
+
+    /**
+     * 两个格是否同处一个分区（契约 §140.2 R3）。
+     *
+     * <p>入口格**同时在内与外**：它与同建筑内的格互通，也与室外的格互通。
+     * 所以判定不是「分区相等」，而是「两侧各自能触达同一个分区」：
+     * 都在室外 → 互通；同属一栋建筑 → 互通；一方在入口格 → 与两侧都互通。
+     */
+    private static boolean sameZone(BuildingZoneLookup.Zone a, BuildingZoneLookup.Zone b) {
+        if (a == null && b == null) {
+            return true;                 // 都在室外
+        }
+        if (a == null) {
+            return b.entrance();         // 室外 ↔ 入口格
+        }
+        if (b == null) {
+            return a.entrance();
+        }
+        if (a.mapBuildingId().equals(b.mapBuildingId())) {
+            return true;                 // 同处一个建筑（入口格也算在内）
+        }
+        return a.entrance() || b.entrance();
+    }
+
+    /**
+     * Bresenham 超覆盖视线：起点格与终点格之间（<b>不含两端</b>）没有遮挡格才算可见。
+     * 遮挡物<b>自身格可见</b>（它是终点，不参与中间格判定）；斜向同样遮挡（含对角步）。
+     */
+    private static boolean lineOfSightClear(Observer observer, Cell target, Set<Cell> blockers) {
+        if (blockers.isEmpty()) {
+            return true;
+        }
+        List<Cell> line = superCover(observer.rowNo(), observer.colNo(), target.rowNo(), target.colNo());
+        for (int i = 1; i < line.size() - 1; i++) {
+            if (blockers.contains(line.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Bresenham 超覆盖直线（supercover）：返回线段穿过的所有格（含对角步），首尾是起点与终点。 */
+    static List<Cell> superCover(int row0, int col0, int row1, int col1) {
+        List<Cell> points = new ArrayList<>();
+        int deltaRow = row1 - row0;
+        int deltaCol = col1 - col0;
+        int rowSteps = Math.abs(deltaRow);
+        int colSteps = Math.abs(deltaCol);
+        int rowStep = Integer.signum(deltaRow);
+        int colStep = Integer.signum(deltaCol);
+        int row = row0;
+        int col = col0;
+        points.add(new Cell(row, col));
+        int rowStepped = 0;
+        int colStepped = 0;
+        while (rowStepped < rowSteps || colStepped < colSteps) {
+            long decision = (1L + 2L * rowStepped) * colSteps - (1L + 2L * colStepped) * rowSteps;
+            if (decision == 0) {
+                row += rowStep;
+                col += colStep;
+                rowStepped++;
+                colStepped++;
+            } else if (decision < 0) {
+                row += rowStep;
+                rowStepped++;
+            } else {
+                col += colStep;
+                colStepped++;
+            }
+            points.add(new Cell(row, col));
+        }
+        return points;
+    }
+
+    // ==================== 探索记忆读取 ====================
+
+    /** 本战役 × 本图的已探索记忆格。 */
+    public List<Cell> exploredCells(String campaignId, String mapId) {
+        return jdbc.query(
+                "select row_no, col_no from public.t_campaign_vision_explored"
+                        + " where campaign_id = ? and map_id = ?",
+                (rs, i) -> new Cell(rs.getInt("row_no"), rs.getInt("col_no")),
+                campaignId, mapId);
+    }
+
+    // ==================== 工具 ====================
+
+    /** 格集合 → 按行位掩码（只列有命中格的行；体积纪律见契约 §140.3）。 */
+    static List<MaskRow> toMaskRows(Set<Cell> cells, int rowCount, int colCount) {
+        char[][] masks = new char[rowCount][];
+        for (Cell cell : cells) {
+            if (cell.rowNo() < 0 || cell.rowNo() >= rowCount || cell.colNo() < 0 || cell.colNo() >= colCount) {
+                continue;
+            }
+            if (masks[cell.rowNo()] == null) {
+                masks[cell.rowNo()] = new char[colCount];
+                java.util.Arrays.fill(masks[cell.rowNo()], '0');
+            }
+            masks[cell.rowNo()][cell.colNo()] = '1';
+        }
+        List<MaskRow> rows = new ArrayList<>();
+        for (int row = 0; row < rowCount; row++) {
+            if (masks[row] != null) {
+                rows.add(new MaskRow(row, new String(masks[row])));
+            }
+        }
+        return rows;
+    }
+
+    private Integer[] mapSize(String mapId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "select row_count, col_count from public.t_map where map_id = ?", mapId);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        return new Integer[]{numberOf(rows.get(0).get("ROW_COUNT")), numberOf(rows.get(0).get("COL_COUNT"))};
+    }
+
+    /** 目标图必须属于本战役所挂剧本（与 {@code FixedBuildingService} 同一口径）。 */
+    private void requireMapOfCampaign(String scenarioId, String mapId) {
+        if (scenarioId == null) {
+            throw new BizException(ErrorCode.MAP_NOT_FOUND, "这张图不在本战役所挂剧本里");
+        }
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_map m"
+                        + " join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                        + " where m.map_id = ? and ch.scenario_id = ?",
+                Integer.class, mapId, scenarioId);
+        if (count == null || count == 0) {
+            throw new BizException(ErrorCode.MAP_NOT_FOUND, "这张图不在本战役所挂剧本里");
+        }
+    }
+
+    private static String stringOf(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private static int numberOf(Object value) {
+        return value instanceof Number n ? n.intValue() : 0;
+    }
+}

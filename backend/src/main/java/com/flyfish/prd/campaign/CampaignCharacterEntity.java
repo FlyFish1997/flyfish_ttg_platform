@@ -54,6 +54,13 @@ public class CampaignCharacterEntity {
     @Column(name = "TURN_ORDER")
     private Integer turnOrder;
 
+    /**
+     * 视野是否共享给玩家（D167 / 契约 §140.1）：0 = 不共享，1 = 共享。
+     * 只对 NPC 与固定物建筑有意义，玩家卡恒 0；缺省 0。
+     */
+    @Column(name = "VISION_SHARED_TO_PLAYERS")
+    private Integer visionSharedToPlayers;
+
     @Column(name = "CREATED_AT")
     private LocalDateTime createdAt;
 
@@ -109,6 +116,15 @@ public class CampaignCharacterEntity {
 
     public void setTurnOrder(Integer turnOrder) {
         this.turnOrder = turnOrder;
+    }
+
+    /** 视野是否共享给玩家（D167 / 契约 §140.1）；空按 0 读。 */
+    public Integer getVisionSharedToPlayers() {
+        return visionSharedToPlayers;
+    }
+
+    public void setVisionSharedToPlayers(Integer visionSharedToPlayers) {
+        this.visionSharedToPlayers = visionSharedToPlayers;
     }
 
     public LocalDateTime getCreatedAt() {

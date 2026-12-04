@@ -552,6 +552,13 @@
     },
     {
       "parent": "T_CAMPAIGN",
+      "child": "T_CAMPAIGN_VISION_EXPLORED",
+      "cardinality": "1:N",
+      "via": "T_CAMPAIGN_VISION_EXPLORED.campaign_id",
+      "label": "探索记忆"
+    },
+    {
+      "parent": "T_CAMPAIGN",
       "child": "T_CAMPAIGN_DIALOGUE",
       "cardinality": "1:N",
       "via": "T_CAMPAIGN_DIALOGUE.campaign_id",

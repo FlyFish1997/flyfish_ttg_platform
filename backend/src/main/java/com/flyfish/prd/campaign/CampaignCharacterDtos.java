@@ -123,7 +123,12 @@ public final class CampaignCharacterDtos {
             String status,
             String combatStatus,
             LocalDateTime createdAt,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt,
+            /**
+             * **视野是否共享给玩家**（D167 / 契约 §140.1）：0 = 不共享，1 = 共享；空按 0。
+             * 只对 NPC 与固定物建筑有意义，玩家卡恒 0。
+             */
+            Integer visionSharedToPlayers) {
 
         public static CampaignCharacterView of(CampaignCharacterEntity entity,
                                               String characterName,
@@ -133,7 +138,8 @@ public final class CampaignCharacterDtos {
             return new CampaignCharacterView(entity.getCampaignCharacterId(), entity.getCampaignId(),
                     entity.getCharacterId(), characterName, characterKind, ownerUserId, ownerNickname,
                     entity.getStatus(), entity.getCombatStatus(),
-                    entity.getCreatedAt(), entity.getUpdatedAt());
+                    entity.getCreatedAt(), entity.getUpdatedAt(),
+                    entity.getVisionSharedToPlayers() == null ? 0 : entity.getVisionSharedToPlayers());
         }
     }
 }

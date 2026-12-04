@@ -443,6 +443,11 @@ public final class CharacterDtos {
             String status,
             LocalDateTime createdAt,
             LocalDateTime updatedAt,
+            /**
+             * **视野距离**（D167 / 契约 §140.1；业务规则 §84 R1）：缺省 5、空按 5。
+             * **只读**：建卡不填、详情页只展示不给编辑控件、MCP 不暴露。
+             */
+            Integer visionRange,
             Integer level,
             Integer professionLevel,
             Integer exp,
@@ -570,6 +575,8 @@ public final class CharacterDtos {
                     DefaultAssets.isDefaultPortrait(customDeadUrl),
                     entity.getBackground(),
                     entity.getStatus(), entity.getCreatedAt(), entity.getUpdatedAt(),
+                    // （D167 / 契约 §140.1）视野距离：空 / 非正数一律按缺省 5
+                    visionRangeOf(entity.getVisionRange()),
                     // 数值 17 项（§88.2 第 1 条）：读出 NULL 一律按 0
                     levelValue, nonNull(entity.getProfessionLevel()),
                     nonNull(entity.getExp()), nonNull(entity.getProfessionExp()),
@@ -609,6 +616,11 @@ public final class CharacterDtos {
         /** 数值空值按 0（契约 §88.2 第 1 条）。 */
         private static int nonNull(Integer value) {
             return value == null ? 0 : value;
+        }
+
+        /** 视野距离归一（D167 / 契约 §140.1）：空 / 非正数按缺省 5。 */
+        private static int visionRangeOf(Integer value) {
+            return value == null || value <= 0 ? 5 : value;
         }
     }
 }

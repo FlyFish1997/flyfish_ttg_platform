@@ -344,6 +344,12 @@ export interface NpcCharacterView {
   status: string
   createdAt: string | null
   updatedAt: string | null
+  /**
+   * **视野距离**（批次 148 / 契约 §140.1；业务规则 §84 R1）：桌面能看多远，缺省 5、空按 5。
+   * **只读**：建卡不填、详情页只展示不给编辑控件、MCP 不暴露。
+   * ⚠️ **可选**：后端字段落地前是 `undefined`，消费方一律 `?? 5`。
+   */
+  visionRange?: number | null
   // ---- 数值类 17 字段（§25.4，全部可空；批次 95 / §88.2 起读出 NULL 一律按 0）----
   /** 等级；空按 0 读（§88.2 第 3 条，原「战斗按 1 读」已废止）。 */
   level: number | null
@@ -1332,6 +1338,19 @@ export interface CampaignBoardCharacterView {
   characterId: string
   /** 该角色当前所在地图（批次 132）；没有位置行 → null。 */
   mapId?: string | null
+  /**
+   * **视野距离**（批次 148 / 契约 §140.3；业务规则 §84 R1）：桌面能看多远，缺省 5。
+   *
+   * NPC / 固定物建筑读镜像副本、玩家卡读实际卡；**空按 5**。
+   * ⚠️ **可选**：后端字段落地前是 `undefined`，消费方一律 `?? 5`。
+   */
+  visionRange?: number | null
+  /**
+   * **视野是否共享给玩家**（批次 148 / 契约 §140.3）：`1` = 店家已开共享，`0` = 未开。
+   * 只对 NPC / 固定物建筑有意义，玩家卡恒 `0`。
+   * ⚠️ **可选**：后端字段落地前是 `undefined`，消费方一律 `?? 0`。
+   */
+  visionSharedToPlayers?: number | null
   characterName: string | null
   /** 字典 `CHARACTER_KIND`：`NPC` / `PLAYER`。 */
   characterKind: string | null
@@ -1660,6 +1679,46 @@ export interface CampaignBoardView {
    * 消费方只能降级为「按前端选择模式说明」，**不要猜**服务端来源。
    */
   mapSource?: CampaignBoardMapSource
+
+  // ---------- （契约 §140 / 批次 148：视野距离 + 迷雾 + 视野共享）----------
+
+  /**
+   * **视野块**（契约 §140.3）：玩家视角给「当前可见 / 已探索」两张按行位掩码表；主持人 `enabled = false`。
+   *
+   * 为什么是掩码：200×200 的图探索记忆最多 4 万格，坐标数组会把响应打爆（§54.5 / §73.1 的体积纪律）。
+   * 解码与三态分类的**唯一实现**在 `components/campaign/visionFog.ts`（2D / 3D 共用）。
+   *
+   * ⚠️ **可选**：后端字段落地前是 `undefined`，消费方按「没有迷雾」降级，**不要猜**。
+   */
+  vision?: CampaignBoardVisionView
+}
+
+/** `/board.vision` 的一行位掩码：`mask` 第 `c` 个字符对应 `colNo = c`，`'1'` = 命中。 */
+export interface CampaignBoardVisionRowView {
+  rowNo: number
+  mask: string
+}
+
+/** 战役桌面的视野块（契约 §140.3）。 */
+export interface CampaignBoardVisionView {
+  /** 玩家 = `true`（画迷雾）；主持人 = `false`（看全图、不受限）。 */
+  enabled: boolean
+  /** 本次参与计算的视野距离（恒 5）。 */
+  visionRange: number
+  /** 当前可见格。 */
+  visibleRows: CampaignBoardVisionRowView[]
+  /** 已探索记忆（含当前可见）。 */
+  exploredRows: CampaignBoardVisionRowView[]
+  /** 店家已开共享的战役角色卡。 */
+  sharedCampaignCharacterIds: string[]
+}
+
+/** `POST /api/campaigns/{id}/vision/explore` 的回执（契约 §140.4）。 */
+export interface CampaignVisionExploreView {
+  /** 本次新写入记忆的格数（幂等：重复调用为 0）。 */
+  newlyExplored: number
+  /** 本战役 × 本图已探索的总格数。 */
+  exploredCount: number
 }
 
 // ---------- 地图 ----------

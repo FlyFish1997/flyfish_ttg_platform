@@ -123,13 +123,20 @@ public class CampaignBoardService {
      */
     private final CampaignBuffService campaignBuffService;
 
+    /**
+     * （D167 / 契约 §140.2）视野判定的**唯一实现**：`/board` 的 `vision` 块由它拼，
+     * 本类不重写任何一条可见性规则（与 §82 听觉复用 `BuildingZoneLookup` 同一条纪律）。
+     */
+    private final com.flyfish.prd.campaign.VisionService visionService;
+
     public CampaignBoardService(JdbcTemplate jdbc, BattleService battleService,
                                 CharacterStaminaStore staminaStore,
                                 CharacterAbilityService characterAbilityService,
                                 com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader,
                                 CampaignBuffService campaignBuffService,
                                 com.flyfish.prd.character.CharacterProgressService characterProgressService,
-                                com.flyfish.prd.character.CharacterCapService characterCapService) {
+                                com.flyfish.prd.character.CharacterCapService characterCapService,
+                                com.flyfish.prd.campaign.VisionService visionService) {
         this.jdbc = jdbc;
         this.battleService = battleService;
         this.staminaStore = staminaStore;
@@ -138,6 +145,7 @@ public class CampaignBoardService {
         this.campaignBuffService = campaignBuffService;
         this.characterProgressService = characterProgressService;
         this.characterCapService = characterCapService;
+        this.visionService = visionService;
     }
 
     /**
@@ -231,7 +239,30 @@ public class CampaignBoardService {
                 chaptersOf(campaign.scenarioId(), currentChapterNo),
                 cellBuffs,
                 // （批次 85 / D107）这一张图是怎么来的：ACTOR / ACTOR_FALLBACK / CHAPTER
-                mapSource);
+                mapSource,
+                // （D167 / 契约 §140.3）视野块：玩家给掩码表，主持人 enabled = false
+                visionOf(campaign, viewerId, map, cells));
+    }
+
+    /**
+     * （D167 / 契约 §140.3）视野块：判定全部委托给 {@code VisionService}。
+     *
+     * <p>主持人（本战役店家）`enabled = false`；玩家按观察者并集算可见格，
+     * 已探索 = 持久化记忆 ∪ 本次可见。
+     */
+    private CampaignBoardDtos.VisionView visionOf(CampaignRow campaign, String viewerId,
+                                                 MapRef map, List<CampaignBoardDtos.CellView> cells) {
+        boolean host = campaign.shopId().equals(viewerId);
+        Integer rowCount = map == null ? null : map.rowCount();
+        Integer colCount = map == null ? null : map.colCount();
+        com.flyfish.prd.campaign.VisionService.VisionResult result = visionService.boardVision(
+                campaign.campaignId(), map == null ? null : map.mapId(), rowCount, colCount, host);
+        return new CampaignBoardDtos.VisionView(result.enabled(), result.visionRange(),
+                result.visibleRows().stream()
+                        .map(row -> new CampaignBoardDtos.VisionRowView(row.rowNo(), row.mask())).toList(),
+                result.exploredRows().stream()
+                        .map(row -> new CampaignBoardDtos.VisionRowView(row.rowNo(), row.mask())).toList(),
+                result.sharedCampaignCharacterIds());
     }
 
     // ---------- 权限 ----------
@@ -488,7 +519,9 @@ public class CampaignBoardService {
                         // （批次 132 / 契约 §125）：角色当前所在地图——前端据此判「不在本图不可交互」。
                         + " (select p.map_id from public.t_character_position p"
                         + "    where p.character_id = cc.character_id and p.status = 'ON_MAP'"
-                        + "    order by p.updated_at desc, p.position_id limit 1) as on_map_id"
+                        + "    order by p.updated_at desc, p.position_id limit 1) as on_map_id,"
+                        // （D167 / 契约 §140.3）：视野距离（实际卡列）与共享开关（本战役行自己的列）
+                        + " c.vision_range, cc.vision_shared_to_players"
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " left join public.t_profession p on p.profession_id = c.profession_id"
@@ -518,7 +551,9 @@ public class CampaignBoardService {
                         rs.getString("portrait_url"), rs.getString("portrait_low_url"),
                         rs.getString("portrait_dead_url"),
                         rs.getString("gender"), rs.getString("race_name"),
-                        rs.getString("background"), rs.getString("on_map_id")),
+                        rs.getString("background"), rs.getString("on_map_id"),
+                        rs.getObject("vision_range", Integer.class),
+                        rs.getObject("vision_shared_to_players", Integer.class)),
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         if (rows.isEmpty()) {
             return List.of();
@@ -655,7 +690,12 @@ public class CampaignBoardService {
                     // （批次 118）：角色介绍（生效值；空按空串）
                     backgroundValue, row.onMapId(),
                     // （批次 147 口径①②）派生值：没有气泡时两项都是 null
-                    speechText, speechRoundNo));
+                    speechText, speechRoundNo,
+                    // （D167 / 契约 §140.3）视野距离：NPC / 固定物建筑读镜像、玩家卡读实际卡；空按 5
+                    com.flyfish.prd.campaign.VisionService.rangeOf(
+                            mirrored ? stats.mirror().getVisionRange() : row.visionRange()),
+                    // （D167 / 契约 §140.3）共享开关：只读本战役行自己的列，空按 0
+                    row.visionSharedToPlayers() == null ? 0 : row.visionSharedToPlayers()));
         }
         return views;
     }
@@ -823,7 +863,9 @@ public class CampaignBoardService {
                                 // ---- （批次 118）：角色介绍（玩家卡侧取 T_CHARACTER.background）----
                                 String background,
                                 // （批次 132）：角色当前所在地图（最近一条 ON_MAP 行）
-                                String onMapId) {
+                                String onMapId,
+                                // （D167 / 契约 §140.3）：视野距离（实际卡列）与共享开关（本战役行）
+                                Integer visionRange, Integer visionSharedToPlayers) {
     }
 
     /** （批次 147）本回合某角色最后一条行动的判定依据：气泡只看 `actionType` 与 `sayText`。 */

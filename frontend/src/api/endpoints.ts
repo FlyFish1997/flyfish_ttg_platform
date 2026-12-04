@@ -39,6 +39,7 @@ import type {
   CampaignSessionView,
   CampaignSkillCooldownsView,
   CampaignView,
+  CampaignVisionExploreView,
   CellSpec,
   CellTypeStaminaView,
   CellUpsert,
@@ -1054,6 +1055,15 @@ export const campaignApi = {
     ),
 
   /**
+   * **写入探索记忆**（批次 148 / 契约 §140.4）：`POST /api/campaigns/{campaignId}/vision/explore`。
+   *
+   * 幂等：只插入「本次可见但记忆里没有」的格。玩家每次 `loadBoard()` 成功后调一次；
+   * 主持人调用返回 `newlyExplored = 0` 且不写库。失败不阻断桌面。
+   */
+  exploreVision: (campaignId: string, mapId: string) =>
+    http.post<CampaignVisionExploreView>(`/api/campaigns/${campaignId}/vision/explore`, { mapId }),
+
+  /**
    * **主持人结算战役级行动顺序**（契约 §2.1）：`POST /api/campaigns/{id}/initiative`。
    *
    * 为什么需要这个入口：现行唯一写 `turn_order` 的路径是「建战斗 → 结算先手」，
@@ -1598,6 +1608,18 @@ export const campaignCharacterApi = {
     http.post<FixedBuildingHealthView>(
       `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/fixed-building-health`,
       { healthPoint }
+    ),
+
+  /**
+   * **店家开 / 关某个 NPC 的视野共享**（批次 148 / 契约 §140.4）：
+   * `POST /api/campaigns/{campaignId}/characters/{campaignCharacterId}/vision-share`。
+   *
+   * 店家 / 管理员专属；目标必须是 NPC / 固定物建筑（玩家卡 → `40000`）。
+   */
+  shareVision: (campaignId: string, campaignCharacterId: string, shared: boolean) =>
+    http.post<CampaignCharacterView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/vision-share`,
+      { shared }
     ),
 
   /** **移除固定物建筑**（D164 / 契约 §134）：置停用，行保留（不物理删除）。非固定物建筑 → 40000。 */

@@ -49,6 +49,7 @@ import type {
   BoardCanvasBuilding,
   BoardCanvasCell,
   BoardCanvasToken,
+  BoardCanvasVision,
   BoardContextTarget
 } from '../../components/campaign/boardTypes'
 import { cellKey, chebyshev, findPath, reachableCells } from './boardLogic'
@@ -1338,6 +1339,58 @@ const tokens = computed<BoardCanvasToken[]>(() => {
  */
 const canvasCells = computed<BoardCanvasCell[]>(() => board.value?.cells ?? [])
 const canvasBuildings = computed<BoardCanvasBuilding[]>(() => board.value?.buildings ?? [])
+
+/**
+ * 画布迷雾块（批次 148 / 契约 §140.3）：原样透传 `/board` 的 `vision`。
+ *
+ * 字段缺失（老后端）时给 `null`，两个渲染器都按「没有迷雾」降级——**不猜**服务端来源。
+ */
+const canvasVision = computed<BoardCanvasVision | null>(() => board.value?.vision ?? null)
+
+/**
+ * 主持区「视野共享」面板的行（批次 148 / 契约 §140.4；业务规则 §84 R2）：本战役的 NPC 与固定物建筑。
+ * 玩家卡不出现在这里（服务端对玩家卡开共享回 `40000`）。
+ */
+const visionShareRows = computed(() =>
+  (board.value?.characters ?? [])
+    .filter((char) => char.characterKind === 'NPC' || char.characterKind === 'FIXED_BUILDING')
+    .map((char) => ({
+      campaignCharacterId: char.campaignCharacterId,
+      characterName: char.characterName ?? char.characterId,
+      characterKind: char.characterKind,
+      shared: Number(char.visionSharedToPlayers ?? 0) === 1,
+      visionRange: Number(char.visionRange ?? 5)
+    }))
+)
+
+/** 正在切换共享开关的战役角色卡（防连点）。 */
+const visionShareBusy = ref<string | null>(null)
+
+/** 开 / 关某个 NPC 的视野共享；成功后重拉桌面（开关真源在服务端）。 */
+async function toggleVisionShare(
+  row: { campaignCharacterId: string },
+  shared: boolean
+): Promise<void> {
+  const id = campaignId.value
+  if (!id) {
+    return
+  }
+  visionShareBusy.value = row.campaignCharacterId
+  try {
+    await campaignCharacterApi.shareVision(id, row.campaignCharacterId, shared)
+    ElMessage.success(shared ? '已把该 NPC 的视野共享给玩家' : '已关闭该 NPC 的视野共享')
+    await loadBoard()
+  } catch (e) {
+    ElMessage.error(errText(e))
+  } finally {
+    visionShareBusy.value = null
+  }
+}
+
+/** `el-switch` 的 `change` 事件值类型是 `string | number | boolean`，这里统一收成布尔。 */
+function onVisionShareChange(row: { campaignCharacterId: string }, value: unknown): void {
+  void toggleVisionShare(row, value === true)
+}
 
 /**
  * 已死亡的固定物建筑所占的格（D162 / 契约 §132）：
@@ -2657,6 +2710,10 @@ async function loadBoard(): Promise<void> {
       return
     }
     board.value = data
+    // （批次 148 / 契约 §140.4）玩家视角：把本次可见格写进探索记忆（幂等；失败不阻断桌面）。
+    if (!shopMode.value && data.mapId) {
+      void campaignApi.exploreVision(id, data.mapId).catch(() => undefined)
+    }
     // 批次 85：**不**把 `data.chapterNo` 写回 `chapterSelection`——它是「本次展示的地图所在章节」，
     // 跟随模式下随行动者变；写回会把默认项「跟随行动者」固化成手动第 N 章。
     errorText.value = ''
@@ -4789,6 +4846,31 @@ const dialogueEmptyText = computed(() => {
         <el-tab-pane label="主持" name="host">
           <CampaignBattleHostPanel :campaign-id="campaignId" @changed="loadBoard" />
         </el-tab-pane>
+        <!-- 批次 148（契约 §140.4 / 业务规则 §84 R2）：把指定 NPC 的视野共享给玩家。 -->
+        <el-tab-pane label="视野共享" name="vision">
+          <div data-testid="board-host-vision">
+            <el-text size="small" type="info">
+              打开后，玩家能看到这个 NPC 视野内的格子；玩家之间默认共享各自全部角色的视野。
+            </el-text>
+            <el-empty
+              v-if="visionShareRows.length === 0"
+              description="本战役还没有 NPC 或固定物建筑"
+              :image-size="60"
+            />
+            <div v-for="row in visionShareRows" :key="row.campaignCharacterId" class="host-tools">
+              <span>{{ row.characterName }}</span>
+              <el-tag size="small" :type="row.characterKind === 'FIXED_BUILDING' ? 'info' : 'warning'">
+                {{ row.characterKind === 'FIXED_BUILDING' ? '固定物建筑' : 'NPC' }} · 视野 {{ row.visionRange }}
+              </el-tag>
+              <el-switch
+                :model-value="row.shared"
+                :loading="visionShareBusy === row.campaignCharacterId"
+                :data-testid="'board-vision-share-' + row.campaignCharacterId"
+                @change="onVisionShareChange(row, $event)"
+              />
+            </div>
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </el-card>
 
@@ -4830,6 +4912,7 @@ const dialogueEmptyText = computed(() => {
           :reachable-label="boardReachableLabel"
           :path="pathCells"
           :target-character-ids="targetCharacterIds"
+          :vision="canvasVision"
           :busy="acting"
           @cell-click="onBoardCellClick"
           @token-click="onTokenClick"
@@ -4849,6 +4932,7 @@ const dialogueEmptyText = computed(() => {
           :reachable-label="boardReachableLabel"
           :path="pathCells"
           :target-character-ids="targetCharacterIds"
+          :vision="canvasVision"
           :busy="acting"
           @cell-click="onBoardCellClick"
           @token-click="onTokenClick"

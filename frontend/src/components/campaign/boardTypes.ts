@@ -74,3 +74,34 @@ export interface BoardContextTarget {
   /** 命中的棋子（`campaignCharacterId`）；没命中棋子为 `null`。 */
   campaignCharacterId: string | null
 }
+
+/**
+ * 迷雾三态（批次 148 / 契约 §140.5；业务规则 §84 R4）：
+ * `2` = 当前可见（全画）／`1` = 已探索（只画地形与建筑轮廓、压暗）／`0` = 未探索（全黑）。
+ *
+ * 为什么用数字而不是字符串字面量：2D / 3D 两个渲染器都要在**绘制循环里**逐格比较，
+ * 数字比较比字符串比较快，也不给 `<script setup>` 带来联合类型的窄化负担。
+ */
+export type BoardFogState = 0 | 1 | 2
+
+/** `/board` 顶层 `vision` 块里的一行位掩码：`mask` 第 `c` 个字符对应 `colNo = c`，`'1'` = 命中。 */
+export interface BoardCanvasVisionRow {
+  rowNo: number
+  mask: string
+}
+
+/**
+ * 战役桌面的视野块（批次 148 / 契约 §140.3）。
+ *
+ * 形状刻意是**按行位掩码**而不是坐标数组：200×200 的图探索记忆最多 4 万格，
+ * 坐标数组会把响应打爆（§54.5 / §73.1 的体积纪律）。
+ *
+ * `enabled = false`（主持人视角）时**没有迷雾**，两个数组都不参与判定。
+ */
+export interface BoardCanvasVision {
+  enabled: boolean
+  visionRange: number
+  visibleRows: BoardCanvasVisionRow[]
+  exploredRows: BoardCanvasVisionRow[]
+  sharedCampaignCharacterIds: string[]
+}

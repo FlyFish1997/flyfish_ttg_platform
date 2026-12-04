@@ -34316,6 +34316,310 @@ await check('批次147：说话后角色头顶出现气泡、该角色下一次�
   }
 })
 
+// ---------- 第 158 条（批次 148 / 契约 §140：角色视野距离 + 桌面迷雾） ----------
+await check('批次148：玩家桌面有迷雾、主持人没有；可见范围 = 视野距离 5；探索记忆落库且幂等（§140.2 / §140.5）', async () => {
+  await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' }).catch(() => undefined)
+  await ensureShopSession()
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: 'B148视野剧本_' + suffix,
+    chapterName: 'B148视野章节_' + suffix,
+    campaignName: 'B148视野战役_' + suffix,
+    mapName: 'B148视野地图_' + suffix,
+    rowCount: 7,
+    colCount: 7
+  })
+  must(!!fresh.campaignId && !!fresh.mapId, '本轮战役 / 7×7 图应已建好：' + JSON.stringify(fresh))
+
+  // 主持人（店家）视角：不受限、不画迷雾
+  const hostBoard = await b49Board(fresh.campaignId)
+  must(
+    hostBoard.vision && hostBoard.vision.enabled === false,
+    '主持人视角 vision.enabled 应为 false（看全图、不受限）：' + JSON.stringify(hostBoard.vision)
+  )
+  must(
+    (hostBoard.vision.visibleRows ?? []).length === 0,
+    '主持人视角不该有可见掩码：' + JSON.stringify(hostBoard.vision.visibleRows)
+  )
+
+  // 观察者 = 「店家放开共享的 NPC」：契约 §140.2 的观察者集合本来就包含它。
+  // 为什么不用玩家自己的卡：玩家卡建卡不收数值（§80.1），初始体力 0，PUT 位置会被 40915 拦下；
+  // 而本条的判据是「玩家视角看到的迷雾」，视野来源用共享 NPC 与玩家卡等价（并集的一支）。
+  const observerNpcId = await b31CreateNpc('B148观察者_' + suffix, {
+    strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+  })
+  const observerCc = await b31PlaceCard(page, fresh.campaignId, observerNpcId, 'B148 观察者 NPC')
+  await b31Ok(
+    page,
+    `/api/characters/${observerNpcId}/position`,
+    'PUT',
+    { mapId: fresh.mapId, rowNo: 0, colNo: 0 },
+    '观察者放到 (0,0)'
+  )
+  await b31Ok(
+    page,
+    `/api/campaigns/${fresh.campaignId}/characters/${observerCc}/vision-share`,
+    'POST',
+    { shared: true },
+    '店家开观察者视野共享'
+  )
+
+  const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const playerPage = await playerContext.newPage()
+  const playerPageErrors = []
+  playerPage.on('pageerror', (e) => playerPageErrors.push(e.message))
+  try {
+    await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+    const me = await b31Ok(playerPage, '/api/users/me', 'GET', undefined, '读玩家账号')
+    await b31Ok(page, `/api/campaigns/${fresh.campaignId}/members`, 'POST', { userId: me.userId }, '把玩家拉进战役')
+
+    const maskCount = (rows) => {
+      let count = 0
+      for (const row of rows ?? []) {
+        for (const ch of String(row.mask ?? '')) if (ch === '1') count += 1
+      }
+      return count
+    }
+    const maskAt = (rows, rowNo, colNo) => {
+      const row = (rows ?? []).find((r) => Number(r.rowNo) === rowNo)
+      if (!row) return '0'
+      return String(row.mask ?? '')[colNo] ?? '0'
+    }
+
+    const playerBoardResp = await apiProbe(playerPage, `/api/campaigns/${fresh.campaignId}/board`, 'GET')
+    must(playerBoardResp.status === 200 && playerBoardResp.body?.code === 0, '玩家读 /board 应成功：' + JSON.stringify(playerBoardResp.body?.code))
+    const vision = playerBoardResp.body.data.vision
+    must(vision && vision.enabled === true, '玩家视角 vision.enabled 应为 true：' + JSON.stringify(vision))
+    must(Number(vision.visionRange) === 5, '视野距离应恒为 5：' + JSON.stringify(vision.visionRange))
+    must(
+      maskCount(vision.visibleRows) === 36,
+      '(0,0) 视野 5 应可见 6×6 = 36 格：实际 ' + maskCount(vision.visibleRows)
+    )
+    must(maskAt(vision.visibleRows, 0, 5) === '1', '第 0 行第 5 列距离 5，应可见')
+    must(maskAt(vision.visibleRows, 0, 6) === '0', '第 0 行第 6 列距离 6，应被迷雾遮住')
+
+    // 探索记忆：第一次写 36 格，第二次幂等为 0
+    const firstExplore = await b31Ok(
+      playerPage,
+      `/api/campaigns/${fresh.campaignId}/vision/explore`,
+      'POST',
+      { mapId: fresh.mapId },
+      '写入探索记忆'
+    )
+    must(Number(firstExplore.newlyExplored) === 36, '第一次探索应写入 36 格：' + JSON.stringify(firstExplore))
+    const secondExplore = await b31Ok(
+      playerPage,
+      `/api/campaigns/${fresh.campaignId}/vision/explore`,
+      'POST',
+      { mapId: fresh.mapId },
+      '再次写入探索记忆'
+    )
+    must(Number(secondExplore.newlyExplored) === 0, '探索记忆必须幂等：第二次应写 0 格：' + JSON.stringify(secondExplore))
+
+    // 画布侧证据（2D）：迷雾三态计数标尺
+    await playerPage.goto(`${BASE}/my-campaigns/${fresh.campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+    const fogCanvas = playerPage.locator('[data-testid="campaign-board-canvas"]')
+    await fogCanvas.waitFor({ state: 'visible', timeout: 25000 })
+    await playerPage
+      .waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+          return !!el && el.dataset.fogEnabled === 'true'
+        },
+        undefined,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    must(
+      (await fogCanvas.getAttribute('data-fog-enabled')) === 'true',
+      '玩家画布应公布 data-fog-enabled="true"（契约 §140.5 可验证标尺）'
+    )
+    must(
+      Number(await fogCanvas.getAttribute('data-fog-visible-count')) === 36,
+      '画布可见格计数应为 36：实际 ' + (await fogCanvas.getAttribute('data-fog-visible-count'))
+    )
+    const hiddenCount = Number(await fogCanvas.getAttribute('data-fog-hidden-count'))
+    must(hiddenCount === 49 - 36, '画布未探索格计数应为 13：实际 ' + hiddenCount)
+
+    await playerPage.screenshot({ path: path.join(OUT, '158-b148-fog-player.png') })
+    must(playerPageErrors.length === 0, '玩家迷雾链路不该有未捕获异常：' + playerPageErrors.join(' | '))
+  } finally {
+    await playerContext.close()
+  }
+  const hostErrs = pageErrors.slice(before)
+  must(hostErrs.length === 0, '迷雾链路不该有未捕获异常：' + hostErrs.join(' | '))
+})
+
+// ---------- 第 159 条（批次 148 / 契约 §140.2 / §140.4：固定物建筑遮挡 + 视野共享） ----------
+await check('批次148：固定物建筑遮挡后方视线（生命归 0 后不挡）+ 店家共享 NPC 视野（§140.2 R4 / §140.4）', async () => {
+  await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' }).catch(() => undefined)
+  await ensureShopSession()
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: 'B148遮挡剧本_' + suffix,
+    chapterName: 'B148遮挡章节_' + suffix,
+    campaignName: 'B148遮挡战役_' + suffix,
+    mapName: 'B148遮挡地图_' + suffix,
+    rowCount: 7,
+    colCount: 7
+  })
+  const maskAt = (rows, rowNo, colNo) => {
+    const row = (rows ?? []).find((r) => Number(r.rowNo) === rowNo)
+    if (!row) return '0'
+    return String(row.mask ?? '')[colNo] ?? '0'
+  }
+  const maskCount = (rows) => {
+    let count = 0
+    for (const row of rows ?? []) {
+      for (const ch of String(row.mask ?? '')) if (ch === '1') count += 1
+    }
+    return count
+  }
+
+  // 固定物建筑：建模板 → 引入本战役（得到实例 id）→ 放到 (2,3)
+  const template = await b31Ok(
+    page,
+    '/api/npc-characters',
+    'POST',
+    {
+      characterName: 'B148石墙_' + suffix,
+      characterKind: 'FIXED_BUILDING',
+      ...(await cardRequiredFields(page)),
+      level: 10,
+      strength: 2,
+      constitution: 2,
+      spirit: 2,
+      agility: 2,
+      charm: 2
+    },
+    '建固定物建筑模板'
+  )
+  await b31Ok(page, `/api/npc-characters/${template.characterId}/enable`, 'POST', undefined, '启用固定物建筑')
+  const instance = await b31Ok(
+    page,
+    `/api/campaigns/${fresh.campaignId}/characters`,
+    'POST',
+    { characterId: template.characterId },
+    '把固定物建筑引入战役'
+  )
+  await b31Ok(
+    page,
+    `/api/characters/${instance.characterId}/position`,
+    'PUT',
+    { mapId: fresh.mapId, rowNo: 2, colNo: 3 },
+    '固定物建筑放到 (2,3)'
+  )
+
+  // 观察者 NPC：放在 (2,1)——与固定物建筑 (2,3) 同一行，正好复现用户示例
+  const npcId = await b31CreateNpc('B148观察者_' + suffix, {
+    strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+  })
+  const npcCampaignCharacterId = await b31PlaceCard(page, fresh.campaignId, npcId, 'B148 观察者 NPC')
+  await b31Ok(
+    page,
+    `/api/characters/${npcId}/position`,
+    'PUT',
+    { mapId: fresh.mapId, rowNo: 2, colNo: 1 },
+    '观察者放到 (2,1)'
+  )
+
+  const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const playerPage = await playerContext.newPage()
+  try {
+    await loginOn(playerPage, PLAYER_USER, PLAYER_USER_PASSWORD)
+    const me = await b31Ok(playerPage, '/api/users/me', 'GET', undefined, '读玩家账号')
+    await b31Ok(page, `/api/campaigns/${fresh.campaignId}/members`, 'POST', { userId: me.userId }, '把玩家拉进战役')
+    const card = await b31Ok(
+      playerPage,
+      '/api/characters',
+      'POST',
+      { characterName: 'B148遮挡玩家_' + suffix, ...(await cardRequiredFields(playerPage)) },
+      '玩家建卡'
+    )
+    await b31Ok(playerPage, `/api/characters/${card.characterId}/enable`, 'POST', undefined, '启用玩家卡')
+    await b31Ok(
+      playerPage,
+      `/api/campaigns/${fresh.campaignId}/characters`,
+      'POST',
+      { characterId: card.characterId },
+      '玩家卡进团'
+    )
+    const readPlayerVision = async () => {
+      const resp = await apiProbe(playerPage, `/api/campaigns/${fresh.campaignId}/board`, 'GET')
+      must(resp.status === 200 && resp.body?.code === 0, '玩家读 /board 应成功')
+      return resp.body.data.vision
+    }
+
+    // 默认不共享：玩家没有任何观察者 → 全图未探索（可见 0 格）
+    const visionUnshared = await readPlayerVision()
+    must(
+      maskCount(visionUnshared.visibleRows) === 0,
+      '默认不共享时玩家可见格应为 0：实际 ' + maskCount(visionUnshared.visibleRows)
+    )
+
+    // 店家开共享 → 观察者（(2,1) 的 NPC）的视野并进玩家的可见集合
+    await b31Ok(
+      page,
+      `/api/campaigns/${fresh.campaignId}/characters/${npcCampaignCharacterId}/vision-share`,
+      'POST',
+      { shared: true },
+      '店家开观察者视野共享'
+    )
+
+    // 用户示例逐字：视野 5、正前方第 2 格有固定物建筑 → 第 3~5 格不可见
+    const visionBlocked = await readPlayerVision()
+    must(maskCount(visionBlocked.visibleRows) > 0, '开共享后玩家应看得到东西')
+    must(maskAt(visionBlocked.visibleRows, 2, 3) === '1', '遮挡物自身格 (2,3) 必须可见')
+    must(maskAt(visionBlocked.visibleRows, 2, 2) === '1', '遮挡物前方一格 (2,2) 必须可见')
+    must(maskAt(visionBlocked.visibleRows, 2, 4) === '0', '遮挡物后方 (2,4) 必须不可见（用户原话「两格后的视野获取不到」）')
+    must(maskAt(visionBlocked.visibleRows, 2, 5) === '0', '遮挡物后方 (2,5) 必须不可见')
+
+    // 生命归 0（不可战斗、格可通行）→ 不再遮挡，后方格恢复可见
+    await b31Ok(
+      page,
+      `/api/campaigns/${fresh.campaignId}/characters/${instance.campaignCharacterId}/fixed-building-health`,
+      'POST',
+      { healthPoint: 0 },
+      '把固定物建筑生命调到 0'
+    )
+    const visionNoBlock = await readPlayerVision()
+    must(
+      maskAt(visionNoBlock.visibleRows, 2, 4) === '1',
+      '固定物建筑生命归 0 后不再遮挡，后方 (2,4) 应恢复可见'
+    )
+
+    // 关共享 → 玩家重新回到「看不到任何东西」
+    await b31Ok(
+      page,
+      `/api/campaigns/${fresh.campaignId}/characters/${npcCampaignCharacterId}/vision-share`,
+      'POST',
+      { shared: false },
+      '店家关观察者视野共享'
+    )
+    must(
+      maskCount((await readPlayerVision()).visibleRows) === 0,
+      '关共享后玩家可见格应回到 0'
+    )
+
+    // 权限：玩家调共享端点 → 403/40300
+    const playerShare = await apiProbe(
+      playerPage,
+      `/api/campaigns/${fresh.campaignId}/characters/${npcCampaignCharacterId}/vision-share`,
+      'POST',
+      { shared: true }
+    )
+    must(playerShare.status === 403 && playerShare.body?.code === 40300, '玩家调视野共享应被拒 403/40300')
+
+    await playerPage.screenshot({ path: path.join(OUT, '159-b148-occlusion.png') })
+  } finally {
+    await playerContext.close()
+  }
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, '遮挡 / 共享链路不该有未捕获异常：' + errs.join(' | '))
+})
+
 await aiStub.close()
 
 await browser.close()

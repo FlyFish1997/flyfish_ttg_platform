@@ -599,6 +599,15 @@ public class CampaignCharacterService {
     }
 
     /**
+     * 单行视图（D167 / 契约 §140.4 的 `vision-share` 回执用）：先过战役可见性，再装配。
+     */
+    public CampaignCharacterDtos.CampaignCharacterView viewOf(String campaignId, String campaignCharacterId,
+                                                              String viewerId) {
+        campaignService.requireVisibleCampaign(campaignId, viewerId);
+        return toView(requireRowOfCampaign(campaignId, campaignCharacterId));
+    }
+
+    /**
      * 把行装配成视图，**派生字段全部批量取**：
      * 行 → 一次 `findAllById` 取卡（名字 / 类别 / 卡主）→ 一次 `findAllById` 取昵称。
      *

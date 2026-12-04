@@ -35,6 +35,7 @@
     { "name": "portrait_url", "desc": "镜像时的立绘图片地址", "type": "字符型", "length": 500 },
     { "name": "portrait_low_url", "desc": "镜像时的残血立绘图片地址（生命值低于上限 20% 时使用；空 = 用默认残血立绘）", "type": "字符型", "length": 500 },
     { "name": "portrait_dead_url", "desc": "镜像时的死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）", "type": "字符型", "length": 500 },
+    { "name": "vision_range", "desc": "镜像时的视野距离（战役桌面中能获得最远多少邻格的视野；空按 5，NPC 与固定物建筑在战役内读本列，D167）", "type": "整型" },
     { "name": "status", "desc": "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这份镜像，行保留不物理删除）", "type": "字符型", "length": 64 },
     { "name": "created_at", "desc": "镜像时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },

@@ -6,10 +6,12 @@ import type {
   BoardCanvasBuilding,
   BoardCanvasCell,
   BoardCanvasToken,
+  BoardCanvasVision,
   BoardContextTarget
 } from './boardTypes'
 import type { PathStep } from '../../views/campaign/boardLogic'
 import { wrapSpeechBubbleText } from './speechBubbleText'
+import { decodeVision } from './visionFog'
 
 /**
  * 战役桌面的 **2.5D 等距 canvas**（`docs/接口契约.md` **§54.10**）。
@@ -91,6 +93,11 @@ const props = withDefaults(
      * 渲染逻辑不读它——换章时整份 `/board` 数据都会变。
      */
     chapterNo?: number | null
+    /**
+     * **视野块**（批次 148 / 契约 §140.3）：玩家视角给「当前可见 / 已探索」两张按行位掩码表；
+     * 主持人 `enabled = false` → 不画迷雾。`null` / 不传（老后端）同样按「没有迷雾」降级。
+     */
+    vision?: BoardCanvasVision | null
   }>(),
   {
     buildings: () => [],
@@ -101,7 +108,8 @@ const props = withDefaults(
     path: () => [],
     targetCharacterIds: () => [],
     busy: false,
-    chapterNo: null
+    chapterNo: null,
+    vision: null
   }
 )
 
@@ -169,6 +177,15 @@ const ENTRANCE_TEXT = '#0f172a'
 const BUBBLE_FILL = 'rgba(255, 255, 255, 0.96)'
 const BUBBLE_STROKE = 'rgba(15, 23, 42, 0.55)'
 const BUBBLE_TEXT = '#0f172a'
+/**
+ * 迷雾配色（批次 148 / 契约 §140.5；业务规则 §84 R4）：
+ * - 未探索 = **全黑**（不透明：这一格什么都不画）；
+ * - 已探索 = 半透明压暗（保留地形与建筑轮廓）。
+ *
+ * 与 3D 渲染器同一套色值，两处一起改。
+ */
+const FOG_HIDDEN_FILL = '#0b1120'
+const FOG_EXPLORED_FILL = 'rgba(11, 17, 32, 0.52)'
 /**
  * 气泡文本折行由共享模块 {@link wrapSpeechBubbleText} 提供（2D / 3D 两个渲染器同一规则）。
  * 用户 2026-12-03 追加要求：**不截断**，显示全文；长句按每行字数上限折行，气泡高度随行数增长。
@@ -266,6 +283,14 @@ const effectKeys = computed(() => {
 /** 本次移动路径由页面算好传入（`props.path`，含起点）；绘制时逐格高亮 + 连成折线。 */
 
 const targetSet = computed(() => new Set(props.targetCharacterIds ?? []))
+
+/**
+ * 迷雾分类结果（批次 148 / 契约 §140.5）。
+ *
+ * **唯一实现**在 `visionFog.ts`：2D / 3D 两个渲染器共用同一份 `stateAt(row, col)`，
+ * 避免两边折出不同的格数（`data-fog-*` 判据会先红）。
+ */
+const fogGrid = computed(() => decodeVision(props.vision, rows.value, cols.value))
 
 /**
  * 所有气泡折行后的**总行数**，公布到 `data-speech-bubble-lines`（批次 147 追加）。
@@ -503,6 +528,10 @@ function draw(): void {
   const reachable: Array<[number, number]> = []
   const effectCells: Array<[number, number]> = []
   const costLabels: Array<[number, number, number]> = []
+  // （批次 148 / 契约 §140.5）迷雾：本帧的三态分类结果 + 两张待画的蒙层格表。
+  const fog = fogGrid.value
+  const hiddenCells: Array<[number, number]> = []
+  const exploredCells: Array<[number, number]> = []
   const terrain = terrainByKey.value
   const reachSet = reachableKeys.value
   const effectSet = effectKeys.value
@@ -512,6 +541,12 @@ function draw(): void {
     for (let colNo = 0; colNo < cols.value; colNo += 1) {
       const { x, y } = centerOf(rowNo, colNo)
       if (!visible(x, y, elevation.value)) {
+        continue
+      }
+      // （批次 148 / 契约 §140.5）未探索格：地形与一切标记都不画，只记进蒙层表。
+      const fogState = fog.stateAt(rowNo, colNo)
+      if (fogState === 0) {
+        hiddenCells.push([x, y])
         continue
       }
       const cell = terrain.get(`${rowNo}:${colNo}`)
@@ -530,17 +565,22 @@ function draw(): void {
       } else {
         typeGroups.set(cellType, { color, cells: [[x, y]] })
       }
-      if (passable !== 1) {
-        blocked.push([x, y])
-      }
-      if (reachSet.has(`${rowNo}:${colNo}`)) {
-        reachable.push([x, y])
-      }
-      if (effectSet.has(`${rowNo}:${colNo}`)) {
-        effectCells.push([x, y])
-      }
-      if (moveCost > 1 && halfW.value >= 12) {
-        costLabels.push([x, y, moveCost])
+      if (fogState === 2) {
+        // 只有**当前可见**的格才画通行叉 / 高亮 / 消耗数字（已探索格只留地形轮廓）。
+        if (passable !== 1) {
+          blocked.push([x, y])
+        }
+        if (reachSet.has(`${rowNo}:${colNo}`)) {
+          reachable.push([x, y])
+        }
+        if (effectSet.has(`${rowNo}:${colNo}`)) {
+          effectCells.push([x, y])
+        }
+        if (moveCost > 1 && halfW.value >= 12) {
+          costLabels.push([x, y, moveCost])
+        }
+      } else {
+        exploredCells.push([x, y])
       }
     }
   }
@@ -579,6 +619,16 @@ function draw(): void {
       ctx.drawImage(image, x - hw, y - hh, hw * 2, hh * 2)
       ctx.restore()
     }
+  }
+
+  // ---- 1b) 未探索格：全黑蒙层（批次 148 / 契约 §140.5；业务规则 §84 R4）----
+  if (hiddenCells.length > 0) {
+    ctx.fillStyle = FOG_HIDDEN_FILL
+    ctx.beginPath()
+    for (const [x, y] of hiddenCells) {
+      diamondPath(ctx, x, y)
+    }
+    ctx.fill()
   }
 
   // ---- 2) 菱形描边（网格）：halfW 太小就省掉（会糊成一片） ----
@@ -645,7 +695,8 @@ function draw(): void {
   }
 
   // ---- 4b) 本次移动路径高亮（§59.1 第 4 条）：整条路径连成一条折线 + 逐格菱形 ----
-  const pathCellList = props.path ?? []
+  // （批次 148）路径只画当前可见的格：超距 / 未探索的格不该透出「要走这里」。
+  const pathCellList = (props.path ?? []).filter((cell) => fog.isVisible(cell.rowNo, cell.colNo))
   if (pathCellList.length > 0) {
     const pathPoints = pathCellList.map((cell) => centerOf(cell.rowNo, cell.colNo))
     // 折线：先整条描粗底，再画逐格高亮（与 3D 的蓝色格色呼应）
@@ -691,7 +742,15 @@ function draw(): void {
 
   // ---- 6) 建筑：抬高的方块（顶面菱形 + 左右侧壁） ----
   // 画家算法：按屏幕 y 升序画，靠前的格子后画、自然盖住靠后的
-  const blocks: Array<{ x: number; y: number; building: BoardCanvasBuilding; name: boolean; entrance: boolean }> = []
+  const blocks: Array<{
+    x: number
+    y: number
+    rowNo: number
+    colNo: number
+    building: BoardCanvasBuilding
+    name: boolean
+    entrance: boolean
+  }> = []
   for (const [key, entry] of buildingIndex.value) {
     const parts = key.split(':')
     const rowNo = Number(parts[0])
@@ -704,6 +763,8 @@ function draw(): void {
     blocks.push({
       x,
       y,
+      rowNo,
+      colNo,
       building: entry.building,
       // 建筑名只在代表格上写一次（否则一栋 3×3 会把同一个名字画 9 遍）
       name: entry.representative,
@@ -712,15 +773,32 @@ function draw(): void {
   }
   blocks.sort((a, b) => a.y - b.y)
   for (const item of blocks) {
+    // （批次 148 / 契约 §140.5）未探索格上的建筑不画；已探索格照画轮廓（随后被蒙层压暗）。
+    if (fog.stateAt(item.rowNo, item.colNo) === 0) {
+      continue
+    }
     drawBuildingBlock(ctx, item.x, item.y, item.building, item.name)
     if (item.entrance) {
       drawEntranceMark(ctx, item.x, item.y - elevation.value)
     }
   }
 
+  // ---- 6b) 已探索格压暗（批次 148 / 契约 §140.5）：保留地形与建筑轮廓，不画角色与增减益 ----
+  if (exploredCells.length > 0) {
+    ctx.fillStyle = FOG_EXPLORED_FILL
+    ctx.beginPath()
+    for (const [x, y] of exploredCells) {
+      diamondPath(ctx, x, y)
+    }
+    ctx.fill()
+  }
+
   // ---- 7) 棋子（按 y 升序，靠前的后画） ----
   // 批次 123：站在建筑格上的棋子按建筑顶面高度上移，别让方块把它压住（与 3D 同一口径）。
-  const tokens = [...(props.tokens ?? [])].sort((a, b) => a.rowNo + a.colNo - (b.rowNo + b.colNo))
+  // （批次 148 / 契约 §140.5）棋子与气泡**只在当前可见格上画**：已探索格不显示「记忆里的位置」。
+  const tokens = [...(props.tokens ?? [])]
+    .filter((token) => fog.isVisible(token.rowNo, token.colNo))
+    .sort((a, b) => a.rowNo + a.colNo - (b.rowNo + b.colNo))
   for (const token of tokens) {
     // 移动动画中的棋子按插值坐标画（；其余棋子仍在自己的格心）
     const { x, y } = tokenCenterForDraw(token)
@@ -1288,7 +1366,8 @@ watch(
       props.reachable,
       props.effectCells,
       props.path,
-      props.targetCharacterIds
+      props.targetCharacterIds,
+      props.vision
     ] as const,
   () => {
     // 真值到位（`tokens` 换了引用）→ 清掉「已播完动画的终帧保留」，让棋子落到新位置
@@ -1407,6 +1486,10 @@ defineExpose({
         :data-path-count="(path ?? []).length"
         :data-target-count="targetSet.size"
         :data-speech-bubble-lines="speechBubbleLineCount"
+        :data-fog-enabled="fogGrid.enabled ? 'true' : 'false'"
+        :data-fog-visible-count="fogGrid.visibleCount"
+        :data-fog-explored-count="fogGrid.exploredCount"
+        :data-fog-hidden-count="fogGrid.hiddenCount"
         :data-entrance-count="entranceCount"
         :data-scale="Math.round(layoutScale * 1e6) / 1e6"
         :data-busy="busy ? '1' : '0'"
@@ -1434,6 +1517,18 @@ defineExpose({
       <span class="legend-item"><i class="swatch swatch-npc" />● NPC</span>
       <span class="legend-item"><i class="swatch swatch-player" />■ 玩家角色</span>
       <span class="legend-item"><i class="swatch swatch-current" />◯ 当前行动者</span>
+      <!-- 批次 148（契约 §140.5）：迷雾三态图例；主持人视角（enabled = false）不显示。 -->
+      <template v-if="fogGrid.enabled">
+        <span class="legend-item" data-testid="campaign-board-legend-fog-visible">
+          <i class="swatch swatch-fog-visible" />■ 视野内（{{ fogGrid.visibleCount }} 格）
+        </span>
+        <span class="legend-item" data-testid="campaign-board-legend-fog-explored">
+          <i class="swatch swatch-fog-explored" />■ 已探索、视野外（{{ fogGrid.exploredCount }} 格）
+        </span>
+        <span class="legend-item" data-testid="campaign-board-legend-fog-hidden">
+          <i class="swatch swatch-fog-hidden" />■ 未探索（{{ fogGrid.hiddenCount }} 格）
+        </span>
+      </template>
     </div>
   </div>
 </template>
@@ -1522,5 +1617,15 @@ defineExpose({
   background: #22d3ee;
   border-color: #b45309;
   transform: rotate(45deg);
+}
+/* 批次 148（契约 §140.5）：迷雾三态图例，与画布里的蒙层同一套色值。 */
+.swatch-fog-visible {
+  background: #e9edf2;
+}
+.swatch-fog-explored {
+  background: rgba(11, 17, 32, 0.52);
+}
+.swatch-fog-hidden {
+  background: #0b1120;
 }
 </style>

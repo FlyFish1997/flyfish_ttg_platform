@@ -83,9 +83,11 @@ class CampaignCharacterFlowTest extends AbstractApiTest {
         World world = newWorld("fields");
         Map<String, Object> view = addCardOk(world.token(), world.campaignId(), newNpcCard(world.token(), "字段卡"));
 
+        // （D167 / 契约 §140.1）：加 visionSharedToPlayers 一项 → 12 个字段
         assertThat(view.keySet()).containsExactlyInAnyOrder(
                 "campaignCharacterId", "campaignId", "characterId", "characterName", "characterKind",
-                "ownerUserId", "ownerNickname", "status", "combatStatus", "createdAt", "updatedAt");
+                "ownerUserId", "ownerNickname", "status", "combatStatus", "createdAt", "updatedAt",
+                "visionSharedToPlayers");
 
         // 读口子与写口子是同一个形状（§18.2 明写）
         assertThat(listCards(world.token(), world.campaignId()).get(0).keySet())

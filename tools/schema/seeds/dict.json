@@ -1056,6 +1056,12 @@
           "itemLabel": "属性点加点",
           "sortNo": 10,
           "colorValue": "#409EFF"
+        },
+        {
+          "itemCode": "CHAR_VISION_SHARE",
+          "itemLabel": "视野共享开关",
+          "sortNo": 11,
+          "colorValue": "#909399"
         }
       ]
     },

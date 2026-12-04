@@ -182,6 +182,13 @@ public class CharacterEntity {
     @Column(name = "PERSONA_ID", length = 128)
     private String personaId;
 
+    /**
+     * 视野距离（D167 / 契约 §140.1）：战役桌面中能获得最远多少邻格的视野；缺省 5、空按 5。
+     * **只读**：建卡不填、角色详情只展示不给编辑控件、MCP 不暴露。
+     */
+    @Column(name = "VISION_RANGE")
+    private Integer visionRange;
+
     /** 状态，取字典 {@code CHARACTER_STATUS}：{@code DRAFT} / {@code ACTIVE} / {@code DISABLED}。 */
     @Column(name = "STATUS", length = 64, nullable = false)
     private String status;
@@ -387,6 +394,15 @@ public class CharacterEntity {
 
     public void setAgility(Integer agility) {
         this.agility = agility;
+    }
+
+    /** 视野距离（D167 / 契约 §140.1）；空按 5 读（消费方用 {@code VisionService} 归一）。 */
+    public Integer getVisionRange() {
+        return visionRange;
+    }
+
+    public void setVisionRange(Integer visionRange) {
+        this.visionRange = visionRange;
     }
 
     public Integer getCharm() {

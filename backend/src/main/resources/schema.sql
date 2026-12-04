@@ -948,6 +948,7 @@ create table if not exists public.t_campaign_character_snapshot (
     portrait_url varchar(500),
     portrait_low_url varchar(500),
     portrait_dead_url varchar(500),
+    vision_range int,
     status varchar(64),
     created_at timestamp,
     updated_at timestamp,
@@ -988,6 +989,7 @@ comment on column public.t_campaign_character_snapshot.background is '镜像时�
 comment on column public.t_campaign_character_snapshot.portrait_url is '镜像时的立绘图片地址';
 comment on column public.t_campaign_character_snapshot.portrait_low_url is '镜像时的残血立绘图片地址（生命值低于上限 20% 时使用；空 = 用默认残血立绘）';
 comment on column public.t_campaign_character_snapshot.portrait_dead_url is '镜像时的死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）';
+comment on column public.t_campaign_character_snapshot.vision_range is '镜像时的视野距离（战役桌面中能获得最远多少邻格的视野；空按 5，NPC 与固定物建筑在战役内读本列，D167）';
 comment on column public.t_campaign_character_snapshot.status is '镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这份镜像，行保留不物理删除）';
 comment on column public.t_campaign_character_snapshot.created_at is '镜像时间';
 comment on column public.t_campaign_character_snapshot.updated_at is '最后修改时间';
@@ -1085,6 +1087,7 @@ create table if not exists public.t_campaign_character (
     status varchar(64),
     combat_status varchar(64),
     turn_order int,
+    vision_shared_to_players int,
     created_at timestamp,
     updated_at timestamp,
     reserve_1 varchar(200),
@@ -1099,6 +1102,7 @@ comment on column public.t_campaign_character.character_id is '角色卡（存�
 comment on column public.t_campaign_character.status is '状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）';
 comment on column public.t_campaign_character.combat_status is '战斗状态：可战斗 / 不可战斗（取字典 CAMPAIGN_COMBAT_STATUS）。生命值归零 → 不可战斗，可由物品 / 技能恢复；刻意不引入阵亡 / 退役';
 comment on column public.t_campaign_character.turn_order is '战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。契约 §57.2 起回合上移到战役层，与 T_BATTLE_PARTICIPANT.initiative_order 同语义，结算先手时同步写入）';
+comment on column public.t_campaign_character.vision_shared_to_players is '视野是否共享给玩家（0 = 不共享，1 = 共享；只对 NPC 与固定物建筑有意义，玩家卡恒 0；缺省 0，D167）';
 comment on column public.t_campaign_character.created_at is '加入本战役的时间';
 comment on column public.t_campaign_character.updated_at is '最后修改时间';
 comment on column public.t_campaign_character.reserve_1 is '备用字段1（用途待定）';
@@ -1368,6 +1372,38 @@ create unique index if not exists uq_t_campaign_skill_cooldown on public.t_campa
 create index if not exists idx_t_campaign_skill_cooldown_02 on public.t_campaign_skill_cooldown (campaign_id);
 
 create index if not exists idx_t_campaign_skill_cooldown_03 on public.t_campaign_skill_cooldown (skill_id);
+
+-- ======== t-campaign-vision-explored.json ========
+create table if not exists public.t_campaign_vision_explored (
+    explored_id varchar(32) not null,
+    campaign_id varchar(32),
+    map_id varchar(32),
+    row_no int,
+    col_no int,
+    explored_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_vision_explored is '战役探索记忆（按战役 × 地图 × 格一行：玩家视野扫到过的格子；已探索 = 本表 ∪ 本次可见，全战役共享、不按玩家分，D167）';
+comment on column public.t_campaign_vision_explored.explored_id is '探索记忆行ID';
+comment on column public.t_campaign_vision_explored.campaign_id is '所属战役（存战役的 campaign_id；记忆按战役隔离）';
+comment on column public.t_campaign_vision_explored.map_id is '所属地图（存地图的 map_id；同一战役的不同章节地图各记各的）';
+comment on column public.t_campaign_vision_explored.row_no is '行号（0 起，与地图格坐标同口径）';
+comment on column public.t_campaign_vision_explored.col_no is '列号（0 起，与地图格坐标同口径）';
+comment on column public.t_campaign_vision_explored.explored_at is '首次探索时间';
+comment on column public.t_campaign_vision_explored.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_vision_explored.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_vision_explored.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_vision_explored add constraint if not exists pk_t_campaign_vision_explored primary key (explored_id);
+
+create unique index if not exists uq_t_campaign_vision_explored on public.t_campaign_vision_explored (campaign_id, map_id, row_no, col_no);
+
+create index if not exists idx_t_campaign_vision_explored_02 on public.t_campaign_vision_explored (campaign_id);
+
+create index if not exists idx_t_campaign_vision_explored_03 on public.t_campaign_vision_explored (map_id);
 
 -- ======== t-campaign.json ========
 create table if not exists public.t_campaign (
@@ -1718,6 +1754,7 @@ create table if not exists public.t_character (
     portrait_url varchar(500),
     portrait_low_url varchar(500),
     portrait_dead_url varchar(500),
+    vision_range int,
     persona_id varchar(128),
     status varchar(64),
     created_at timestamp,
@@ -1759,6 +1796,7 @@ comment on column public.t_character.background is '角色介绍';
 comment on column public.t_character.portrait_url is '立绘图片地址';
 comment on column public.t_character.portrait_low_url is '残血立绘图片地址（生命值低于上限 20% 时使用；空 = 用默认残血立绘）';
 comment on column public.t_character.portrait_dead_url is '死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）';
+comment on column public.t_character.vision_range is '视野距离（战役桌面中能获得最远多少邻格的视野；缺省 5，空按 5；角色详情只读展示、不可修改，D167）';
 comment on column public.t_character.persona_id is 'AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，见待办 D28）';
 comment on column public.t_character.status is '状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）';
 comment on column public.t_character.created_at is '创建时间';
@@ -3893,6 +3931,11 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_e045887a86ff60cb3cc20ccf4bd', 'OPERATION_ACTION', 'CHAR_ATTR_ALLOCATE', '属性点加点', null, 10, 1, '#409EFF', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'CHAR_ATTR_ALLOCATE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_4760bd8f468e33653a24835bff6', 'OPERATION_ACTION', 'CHAR_VISION_SHARE', '视野共享开关', null, 11, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'CHAR_VISION_SHARE');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

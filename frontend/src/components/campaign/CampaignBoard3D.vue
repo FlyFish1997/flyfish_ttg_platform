@@ -4,12 +4,14 @@ import type {
   BoardCanvasBuilding,
   BoardCanvasCell,
   BoardCanvasToken,
+  BoardCanvasVision,
   BoardContextTarget
 } from './boardTypes'
 import type { PathStep } from '../../views/campaign/boardLogic'
 import { dict } from '../../stores/dict'
 import { wrapSpeechBubbleText } from './speechBubbleText'
 import { cellImages } from '../../stores/cellImages'
+import { decodeVision } from './visionFog'
 
 /**
  * 战役桌面的 **3D 渲染层**（契约 §56.2）。
@@ -133,6 +135,11 @@ const props = withDefaults(
      * 渲染逻辑**不读它**——换章时整份 `/board` 数据都会变，这里不需要按章做任何特殊处理。
      */
     chapterNo?: number | null
+    /**
+     * **视野块**（批次 148 / 契约 §140.3）：玩家视角给「当前可见 / 已探索」两张按行位掩码表；
+     * 主持人 `enabled = false` → 不画迷雾。`null` / 不传（老后端）同样按「没有迷雾」降级。
+     */
+    vision?: BoardCanvasVision | null
   }>(),
   {
     buildings: () => [],
@@ -143,7 +150,8 @@ const props = withDefaults(
     path: () => [],
     targetCharacterIds: () => [],
     busy: false,
-    chapterNo: null
+    chapterNo: null,
+    vision: null
   }
 )
 
@@ -335,6 +343,14 @@ const entranceCells = computed<Array<{ rowNo: number; colNo: number }>>(() => {
 /** 入口格数量（模板公布到 `data-entrance-count`；冒烟据此断言 3D 真画了入口）。 */
 const entranceCount = computed(() => entranceCells.value.length)
 
+/**
+ * 迷雾分类结果（批次 148 / 契约 §140.5）。
+ *
+ * **唯一实现**在 `visionFog.ts`：2D / 3D 两个渲染器共用同一份 `stateAt(row, col)`，
+ * 避免两边折出不同的格数（`data-fog-*` 判据会先红）。
+ */
+const fogGrid = computed(() => decodeVision(props.vision, props.rowCount, props.colCount))
+
 // ---------- 坐标换算（与 2D 版本一致） ----------
 
 /** 行列 → 世界坐标（格中心；第 0 行在 -Z 远端）。 */
@@ -374,6 +390,16 @@ const COLOR_TOKEN_PLAYER = 0x3b82f6
 const COLOR_TOKEN_BUILDING = 0x78716c
 const COLOR_TOKEN_CURRENT = 0xf59e0b
 const COLOR_BG = 0xf4f6fa
+/**
+ * 迷雾配色（批次 148 / 契约 §140.5；业务规则 §84 R4）：与 2D 渲染器同一套色值，两处一起改。
+ * - 未探索 = **全黑**（不透明薄板，盖住这一格的地面）；
+ * - 已探索 = 半透明压暗（保留地形与建筑轮廓）。
+ */
+const COLOR_FOG_HIDDEN = 0x0b1120
+const COLOR_FOG_EXPLORED = 0x0b1120
+const FOG_EXPLORED_OPACITY = 0.52
+/** 迷雾薄板的高度：略高于地面顶面（0.04）与拾取平面（0.07），低于建筑顶面（0.56）。 */
+const FOG_PLANE_Y = 0.09
 
 // ---------- 建筑入口标记（批次 121 / 用户反馈第 2 条）----------
 
@@ -560,6 +586,9 @@ function rebuildScene(): void {
 
   const THREE_ = THREE
 
+  // （批次 148 / 契约 §140.5）迷雾分类结果：整场重建共用这一份（地面 / 拾取面 / 建筑 / 棋子都读它）。
+  const fog = fogGrid.value
+
   // 光照：一盏环境光 + 一盏方向光（不投阴影）
   scene.add(new THREE_.AmbientLight(0xffffff, 0.85))
   const dir = new THREE_.DirectionalLight(0xffffff, 0.7)
@@ -607,14 +636,27 @@ function rebuildScene(): void {
       return null
     }
 
-    // ① 先数一遍：每个格类型各几格、被高亮的共几格（InstancedMesh 的 count 建时就要定死）
+    // ① 先数一遍：每个格类型各几格、被高亮的共几格、两张迷雾蒙层各几格
+    //    （InstancedMesh 的 count 建时就要定死）。
     const typeCounts = new Map<string, number>()
     let highlightCount = 0
+    let hiddenCount = 0
+    let exploredCount = 0
     for (let rowNo = 0; rowNo < props.rowCount; rowNo++) {
       for (let colNo = 0; colNo < props.colCount; colNo++) {
+        // （批次 148 / 契约 §140.5）未探索格：地面与高亮都不建，只进黑幕蒙层。
+        const fogState = fog.stateAt(rowNo, colNo)
+        if (fogState === 0) {
+          hiddenCount += 1
+          continue
+        }
+        if (fogState === 1) {
+          exploredCount += 1
+        }
         const key = `${rowNo}:${colNo}`
         const cell = cellMap.get(key)
-        if (highlightColorOf(key, cell?.passable ?? 1) !== null) {
+        // 已探索格不做高亮（可达格 / 路径 / 作用范围只对当前可见格有意义）。
+        if (fogState === 2 && highlightColorOf(key, cell?.passable ?? 1) !== null) {
           highlightCount += 1
           continue
         }
@@ -657,14 +699,52 @@ function rebuildScene(): void {
     }
     let highlightCursor = 0
 
-    // ④ 填矩阵 / 颜色：每格只 set 一次 matrix（实例数 = 格数，没有额外开销）
+    // ④ 两张迷雾蒙层（批次 148 / 契约 §140.5）：未探索 = 不透明黑幕，已探索 = 半透明压暗。
+    //    两者都是「一格一个实例」的 InstancedMesh，4 万格也只有各 1 次 draw call。
+    let hiddenMesh: import('three').InstancedMesh | null = null
+    if (hiddenCount > 0) {
+      hiddenMesh = new THREE_.InstancedMesh(
+        cellGeo,
+        new THREE_.MeshBasicMaterial({ color: COLOR_FOG_HIDDEN }),
+        hiddenCount
+      )
+      scene.add(hiddenMesh)
+    }
+    let exploredMesh: import('three').InstancedMesh | null = null
+    if (exploredCount > 0) {
+      exploredMesh = new THREE_.InstancedMesh(
+        cellGeo,
+        new THREE_.MeshBasicMaterial({
+          color: COLOR_FOG_EXPLORED,
+          transparent: true,
+          opacity: FOG_EXPLORED_OPACITY,
+          depthWrite: false
+        }),
+        exploredCount
+      )
+      scene.add(exploredMesh)
+    }
+    let hiddenCursor = 0
+    let exploredCursor = 0
+
+    // ⑤ 填矩阵 / 颜色：每格只 set 一次 matrix（实例数 = 格数，没有额外开销）
     for (let rowNo = 0; rowNo < props.rowCount; rowNo++) {
       for (let colNo = 0; colNo < props.colCount; colNo++) {
+        const fogState = fog.stateAt(rowNo, colNo)
+        if (fogState === 0) {
+          if (hiddenMesh) {
+            dummy.position.set(worldX(colNo), FOG_PLANE_Y, worldZ(rowNo))
+            dummy.updateMatrix()
+            hiddenMesh.setMatrixAt(hiddenCursor, dummy.matrix)
+            hiddenCursor += 1
+          }
+          continue
+        }
         dummy.position.set(worldX(colNo), 0, worldZ(rowNo))
         dummy.updateMatrix()
         const key = `${rowNo}:${colNo}`
         const cell = cellMap.get(key)
-        const highlight = highlightColorOf(key, cell?.passable ?? 1)
+        const highlight = fogState === 2 ? highlightColorOf(key, cell?.passable ?? 1) : null
         if (highlight !== null) {
           if (highlightMesh) {
             highlightMesh.setMatrixAt(highlightCursor, dummy.matrix)
@@ -685,6 +765,13 @@ function rebuildScene(): void {
         mesh.setMatrixAt(index, dummy.matrix)
         color.setHex((rowNo + colNo) % 2 === 0 ? shadeEven : shadeOdd)
         mesh.setColorAt(index, color)
+        if (fogState === 1 && exploredMesh) {
+          // 压暗层单独一块薄板，位置与地面错开（避免共面闪烁）。
+          dummy.position.set(worldX(colNo), FOG_PLANE_Y, worldZ(rowNo))
+          dummy.updateMatrix()
+          exploredMesh.setMatrixAt(exploredCursor, dummy.matrix)
+          exploredCursor += 1
+        }
       }
     }
 
@@ -700,6 +787,12 @@ function rebuildScene(): void {
         highlightMesh.instanceColor.needsUpdate = true
       }
     }
+    if (hiddenMesh) {
+      hiddenMesh.instanceMatrix.needsUpdate = true
+    }
+    if (exploredMesh) {
+      exploredMesh.instanceMatrix.needsUpdate = true
+    }
 
     // ⑤ 贴图：缓存命中就地贴、没缓存就异步拉（**不重建场景**，见文件头「更新路径」）
     syncCellTextures()
@@ -710,6 +803,10 @@ function rebuildScene(): void {
   const pickMat = new THREE_.MeshBasicMaterial({ visible: false })
   for (let rowNo = 0; rowNo < props.rowCount; rowNo++) {
     for (let colNo = 0; colNo < props.colCount; colNo++) {
+      // （批次 148）不可见 / 未探索的格**没有拾取面**：点了不触发移动与右键详情。
+      if (!fog.isVisible(rowNo, colNo)) {
+        continue
+      }
       const picker = new THREE_.Mesh(pickGeo, pickMat)
       picker.rotation.x = -Math.PI / 2
       picker.position.set(worldX(colNo), 0.07, worldZ(rowNo))
@@ -734,6 +831,10 @@ function rebuildScene(): void {
       building.status === 'DESTROYED' ? COLOR_BUILDING_DESTROYED : COLOR_BUILDING
     const mat = new THREE_.MeshLambertMaterial({ color: baseColor })
     for (const cell of building.cells) {
+      // （批次 148 / 契约 §140.5）未探索格上的建筑不画；已探索格照画轮廓（被压暗层压暗）。
+      if (fog.stateAt(cell.rowNo, cell.colNo) === 0) {
+        continue
+      }
       const geo = new THREE_.BoxGeometry(0.9, 0.5, 0.9)
       const mesh = new THREE_.Mesh(geo, mat)
       mesh.position.set(worldX(cell.colNo), 0.31, worldZ(cell.rowNo))
@@ -745,6 +846,10 @@ function rebuildScene(): void {
   // 画在建筑块顶面之上（顶面 y ≈ 0.56），所以 y 都抬到 0.6 以上，不会被块盖住；
   // 每个入口的几何 / 材质各自释放（在下面循环里创建），重建结束时由 `disposeObject` 统一回收。
   for (const cell of entranceCells.value) {
+    // （批次 148 / 契约 §140.5）入口标记与建筑同口径：未探索格不画。
+    if (fog.stateAt(cell.rowNo, cell.colNo) === 0) {
+      continue
+    }
     // 每个入口各自一份几何 / 材质：入口格很少，重建时由 `disposeObject` 逐个释放，不会漏
     const entranceMat = new THREE_.MeshBasicMaterial({
       color: COLOR_ENTRANCE_DIAMOND,
@@ -790,6 +895,10 @@ function rebuildScene(): void {
   //   用户口径（2026-11-01）：「立绘下面不需要这种模型，直接把立绘放在地图上即可」——
   //   所以这里不再画胶囊体与头部，只留一块很薄的底座片（拾取兜底 + 图例颜色落点）。
   for (const token of props.tokens) {
+    // （批次 148 / 契约 §140.5）棋子与气泡**只在当前可见格上画**：已探索格不显示「记忆里的位置」。
+    if (!fog.isVisible(token.rowNo, token.colNo)) {
+      continue
+    }
     const group = new THREE_.Group()
     // 略高于地面，避免底座与地面格共面产生 z-fighting；
     // 站在建筑格上的棋子再抬一个建筑顶面的高度（批次 123：别让方块挡住角色）。
@@ -1727,7 +1836,8 @@ watch(
     props.reachable,
     props.effectCells,
     props.path,
-    props.targetCharacterIds
+    props.targetCharacterIds,
+    props.vision
   ],
   () => {
     rebuildScene()
@@ -1815,6 +1925,10 @@ defineExpose({
       :data-entrance-count="entranceCount"
       :data-cell-centers="cellCenters.join(',')"
       :data-speech-bubble-lines="speechBubbleLineCount"
+      :data-fog-enabled="fogGrid.enabled ? 'true' : 'false'"
+      :data-fog-visible-count="fogGrid.visibleCount"
+      :data-fog-explored-count="fogGrid.exploredCount"
+      :data-fog-hidden-count="fogGrid.hiddenCount"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
@@ -1838,6 +1952,18 @@ defineExpose({
       <span v-if="entranceCount > 0" class="legend-item" data-testid="campaign-board-legend-entrance">
         <span class="dot entrance" /> 入口
       </span>
+      <!-- 批次 148（契约 §140.5）：迷雾三态图例；主持人视角（enabled = false）不显示。 -->
+      <template v-if="fogGrid.enabled">
+        <span class="legend-item" data-testid="campaign-board-legend-fog-visible">
+          <span class="dot fog-visible" /> 视野内（{{ fogGrid.visibleCount }} 格）
+        </span>
+        <span class="legend-item" data-testid="campaign-board-legend-fog-explored">
+          <span class="dot fog-explored" /> 已探索、视野外（{{ fogGrid.exploredCount }} 格）
+        </span>
+        <span class="legend-item" data-testid="campaign-board-legend-fog-hidden">
+          <span class="dot fog-hidden" /> 未探索（{{ fogGrid.hiddenCount }} 格）
+        </span>
+      </template>
       <span class="hint">地面按地形贴图（缺图用字典色）· 拖拽旋转 · 滚轮缩放 · 点格移动 · 右键看详情</span>
     </div>
   </div>
@@ -1921,6 +2047,16 @@ defineExpose({
   border: 1px solid #b45309;
   border-radius: 2px;
   transform: rotate(45deg);
+}
+/* 批次 148（契约 §140.5）：迷雾三态图例，与场景里的蒙层同一套色值。 */
+.dot.fog-visible {
+  background: #e9edf2;
+}
+.dot.fog-explored {
+  background: rgba(11, 17, 32, 0.52);
+}
+.dot.fog-hidden {
+  background: #0b1120;
 }
 .hint {
   margin-left: 6px;

@@ -61,6 +61,10 @@ public class CampaignCharacterSnapshotEntity {
     @Column(name = "EXP")
     private Integer exp;
 
+    /** 镜像时的视野距离（D167 / 契约 §140.1）：空按 5；战役内 NPC 与固定物建筑读本列。 */
+    @Column(name = "VISION_RANGE")
+    private Integer visionRange;
+
     @Column(name = "PROFESSION_ID", length = 32)
     private String professionId;
 
@@ -303,6 +307,11 @@ public class CampaignCharacterSnapshotEntity {
         return status;
     }
 
+    /** 镜像时的视野距离（D167 / 契约 §140.1）；空按 5 读。 */
+    public Integer getVisionRange() {
+        return visionRange;
+    }
+
     public LocalDateTime getCreatedAt() {
         return createdAt;
     }
@@ -343,6 +352,8 @@ public class CampaignCharacterSnapshotEntity {
         // （D165 / 契约 §135）：三态立绘按同一时刻镜像——战役内换血只换"用哪张"，不改镜像来源。
         this.portraitLowUrl = source.getPortraitLowUrl();
         this.portraitDeadUrl = source.getPortraitDeadUrl();
+        // （D167 / 契约 §140.1）：视野距离随镜像复制——战役内读副本，与数值段同源。
+        this.visionRange = source.getVisionRange();
         this.status = "ENABLED";
     }
 

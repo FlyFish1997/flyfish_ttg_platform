@@ -446,10 +446,11 @@ class SchemaInitTest {
         // （D53，契约 §39.2）：追加「物品使用（战斗外）/ 技能施放（战斗外）」→ 7 个码值
         // （D28，契约 §46.9）：追加「AI 决策处置」→ 8 个码值
         // （批次 84，契约 §81.2）：追加「角色升级 / 属性点加点」→ 10 个码值
+        // （D167 / 契约 §140.4）：追加「视野共享开关」→ 11 个码值
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'OPERATION_ACTION' order by sort_no",
                 String.class)).containsExactly("整栋复原", "仓库容量调整", "战斗经验结算", "角色经验调整", "恢复可战斗",
-                "物品使用（战斗外）", "技能施放（战斗外）", "AI 决策处置", "角色升级", "属性点加点");
+                "物品使用（战斗外）", "技能施放（战斗外）", "AI 决策处置", "角色升级", "属性点加点", "视野共享开关");
 
         // （D41，契约 §32.2）：交易三组字典——类型 3 / 状态 3 / 明细方向 2
         // 契约 §68.2（技能 / 天赋可上架商城）：TRADE_TYPE 追加「购买技能」「购买天赋」两条 → 3 + 2 = 5
@@ -654,7 +655,8 @@ class SchemaInitTest {
     // （D162，契约 §132）：CHARACTER_KIND 追加 FIXED_BUILDING 1 个码值 → 221 + 1 = 222（类型数仍 68）。
     // （D150 / 批次 146，契约 §138）：新字典 CAMPAIGN_EVENT_ROLE 2 个码值（ACTOR 发起 / AFFECTED 被波及）
     //          → 222 + 2 = 224（类型数 71 → 72，与本批 dictTypes.generated.ts 的 72 个类型一致）。
-    assertThat(n).isEqualTo(224);
+    // （D167 / 批次 148，契约 §140.4）：OPERATION_ACTION 追加 CHAR_VISION_SHARE 1 个码值 → 224 + 1 = 225。
+    assertThat(n).isEqualTo(225);
     }
 
     /**
@@ -1409,6 +1411,8 @@ class SchemaInitTest {
                 "立绘图片地址",
                 "残血立绘图片地址（生命值低于上限 20% 时使用；空 = 用默认残血立绘）",
                 "死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）",
+                // （D167 / 契约 §140.1）：视野距离列（设计源 desc 逐字；列序在 portrait_dead_url 之后、persona_id 之前）
+                "视野距离（战役桌面中能获得最远多少邻格的视野；缺省 5，空按 5；角色详情只读展示、不可修改，D167）",
                 "AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，见待办 D28）",
                 "状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）",
                 "创建时间",
@@ -1541,6 +1545,17 @@ class SchemaInitTest {
         record ExpectedTable(String table, String tableRemark, List<String> columnRemarks) {}
 
         List<ExpectedTable> expected = List.of(
+                // （D167 / 契约 §140.1）：探索记忆表（9 列）
+                new ExpectedTable("T_CAMPAIGN_VISION_EXPLORED",
+                        "战役探索记忆（按战役 × 地图 × 格一行：玩家视野扫到过的格子；已探索 = 本表 ∪ 本次可见，全战役共享、不按玩家分，D167）",
+                        List.of(
+                        "探索记忆行ID",
+                        "所属战役（存战役的 campaign_id；记忆按战役隔离）",
+                        "所属地图（存地图的 map_id；同一战役的不同章节地图各记各的）",
+                        "行号（0 起，与地图格坐标同口径）",
+                        "列号（0 起，与地图格坐标同口径）",
+                        "首次探索时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_RACE", "种族（角色卡可选的种族定义）", List.of(
                         "种族ID", "种族名", "种族说明",
                         "状态：启用 / 停用（取字典 ENABLE_STATUS）",
@@ -1679,6 +1694,8 @@ class SchemaInitTest {
                         // 2026-10-13 ：「不可战斗」按战役记（生命值归零 → 不可战斗，不新增阵亡 / 退役）
                         "战斗状态：可战斗 / 不可战斗（取字典 CAMPAIGN_COMBAT_STATUS）。生命值归零 → 不可战斗，可由物品 / 技能恢复；刻意不引入阵亡 / 退役",
                         "战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。契约 §57.2 起回合上移到战役层，与 T_BATTLE_PARTICIPANT.initiative_order 同语义，结算先手时同步写入）",
+                        // （D167 / 契约 §140.1）：视野共享开关列（设计源 desc 逐字）
+                        "视野是否共享给玩家（0 = 不共享，1 = 共享；只对 NPC 与固定物建筑有意义，玩家卡恒 0；缺省 0，D167）",
                         "加入本战役的时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_PROFESSION_LEVEL_EXP",
@@ -1869,6 +1886,8 @@ class SchemaInitTest {
                         "镜像时的立绘图片地址",
                         "镜像时的残血立绘图片地址（生命值低于上限 20% 时使用；空 = 用默认残血立绘）",
                         "镜像时的死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）",
+                        // （D167 / 契约 §140.1）：镜像视野距离列（设计源 desc 逐字）
+                        "镜像时的视野距离（战役桌面中能获得最远多少邻格的视野；空按 5，NPC 与固定物建筑在战役内读本列，D167）",
                         "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这份镜像，行保留不物理删除）",
                         "镜像时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
@@ -3340,7 +3359,8 @@ class SchemaInitTest {
                 // （D150 / 批次 146，契约 §138）：新增 3 张表（T_CAMPAIGN_DIALOGUE 13 列 /
                 // T_CAMPAIGN_DIALOGUE_HEARD 10 列 / T_CAMPAIGN_CHARACTER_EVENT 16 列 = 39 列）
                 // → 表 81 + 3 = 84，字段 1061 + 39 = 1100。
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(84);
+                // （D167 / 批次 148，契约 §140）：新增 1 张表 T_CAMPAIGN_VISION_EXPLORED（9 列）→ 表 84 + 1 = 85。
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(85);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
@@ -3348,7 +3368,10 @@ class SchemaInitTest {
                 // （D165，契约 §135）：T_CHARACTER 与 T_CAMPAIGN_CHARACTER_SNAPSHOT 各 2 列 → 1056 + 4 = 1060。
                 // （D164 追加，契约 §137）：T_CHARACTER.source_character_id 1 列 → 1060 + 1 = 1061。
                 // （D150 / 批次 146，契约 §138）：三张新表共 39 列 → 1061 + 39 = 1100。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1100);
+                // （D167 / 批次 148，契约 §140）：T_CAMPAIGN_VISION_EXPLORED 9 列 +
+                // T_CHARACTER.vision_range 1 列 + T_CAMPAIGN_CHARACTER_SNAPSHOT.vision_range 1 列 +
+                // T_CAMPAIGN_CHARACTER.vision_shared_to_players 1 列 = 12 列 → 1100 + 12 = 1112。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1112);
     }
 
     /**

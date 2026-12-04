@@ -57,7 +57,9 @@ class PlayerCharacterFlowTest extends AbstractApiTest {
             "staminaPoint", "maxStaminaPoint", "mindPoint", "professionPoint",
             "attrCap", "expToNextLevel", "professionExpToNextLevel",
             "actionPoint", "actionPointCap", "maxMindPoint", "maxProfessionPoint",
-            "campaignLocked", "attrPoint", "roleLevelUpAvailable");
+            "campaignLocked", "attrPoint", "roleLevelUpAvailable",
+            // （D167 / 契约 §140.1）：只读属性「视野距离」，恒缺省 5
+            "visionRange");
 
     // ---------- 建卡 ----------
 

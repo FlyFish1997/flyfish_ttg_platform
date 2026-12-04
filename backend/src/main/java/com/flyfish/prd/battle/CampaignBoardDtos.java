@@ -97,7 +97,29 @@ public final class CampaignBoardDtos {
              *
              * **恒有值**（服务端永远填；`null` 只可能出现在尚未升级的旧客户端缓存里）。
              */
-            String mapSource) {
+            String mapSource,
+            /**
+             * **视野块**（D167 / 契约 §140.3）：玩家视角给「当前可见 / 已探索」两张按行位掩码表；
+             * 主持人 `enabled = false`（看全图、不受限）。
+             *
+             * 判定唯一实现在 {@code VisionService}。`cells[]` / `characters[]` / `buildings[]` /
+             * `cellBuffs[]` 的形状**全部不变**——本批只做前端滤镜（契约 §140.6）。
+             */
+            VisionView vision) {
+    }
+
+    /** `/board.vision` 的一行位掩码：第 `c` 个字符对应 `colNo = c`，`'1'` = 命中。 */
+    public record VisionRowView(int rowNo, String mask) {
+    }
+
+    /**
+     * 战役桌面的视野块（契约 §140.3）。
+     *
+     * <p>为什么用按行位掩码而不是坐标数组：200×200 的图探索记忆最多 4 万格，
+     * 坐标数组会把响应打爆（§54.5 / §73.1 的体积纪律）。
+     */
+    public record VisionView(boolean enabled, int visionRange, List<VisionRowView> visibleRows,
+                             List<VisionRowView> exploredRows, List<String> sharedCampaignCharacterIds) {
     }
 
     /**
@@ -354,7 +376,11 @@ public final class CampaignBoardDtos {
              * 为什么连回合号一起给：前端要能区分「这句话是本回合说的」与「历史回合留下的残影」，
              * 回合推进后若不刷新 /board，可据此自行判断气泡该不该画。
              */
-            Integer speechBubbleRoundNo) {
+            Integer speechBubbleRoundNo,
+            /** 视野距离（D167 / 契约 §140.3）：NPC / 固定物建筑读镜像、玩家卡读实际卡；空按 5。 */
+            Integer visionRange,
+            /** 视野是否共享给玩家（D167 / 契约 §140.3）：0 / 1，空按 0。 */
+            Integer visionSharedToPlayers) {
     }
 
     /**
