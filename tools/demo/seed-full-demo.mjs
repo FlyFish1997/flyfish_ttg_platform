@@ -914,10 +914,14 @@ async function main() {
   }
 
   // NPC 站位：分布在 8 张图上
+  // 站位是「移动」：重跑会扣体力，体力耗尽后 40915。所以已在目标图上的角色直接跳过。
+  const onMap = async (mapId, characterId) =>
+    (await get('/api/maps/' + mapId + '/characters')).some((c) => c.characterId === characterId)
   const takenSpots = new Set()
   for (let i = 0; i < npcIds.length; i++) {
     const mapId = mapIds[i % mapIds.length]
     try {
+      if (await onMap(mapId, npcIds[i])) continue
       const spot = await freeSpot(mapId, takenSpots)
       await put('/api/characters/' + npcIds[i] + '/position', { mapId, ...spot })
     } catch (e) {
@@ -1057,6 +1061,7 @@ async function main() {
     const arena = mapIds[0]
     const fighters = [npcIds[0], npcIds[1]]
     for (const id of fighters) {
+      if (await onMap(arena, id)) continue
       const spot = await freeSpot(arena, takenSpots)
       await put('/api/characters/' + id + '/position', { mapId: arena, ...spot })
     }
