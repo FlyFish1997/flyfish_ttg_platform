@@ -424,13 +424,6 @@ class SchemaInitTest {
                         + "where dict_type = 'CAMPAIGN_COMBAT_STATUS' order by sort_no",
                 String.class)).containsExactly("可战斗", "不可战斗");
 
-        assertThat(jdbc.queryForList(
-                "select item_label from public.t_dict_item where dict_type = 'BATTLE_STATUS' order by sort_no",
-                String.class)).containsExactly("进行中", "已结束");
-
-        assertThat(jdbc.queryForList(
-                "select item_label from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' order by sort_no",
-                String.class)).containsExactly("移动", "技能伤害", "武器伤害", "使用物品", "施放技能", "对话", "结束回合");
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'BUILDING_STATUS' order by sort_no",
@@ -449,7 +442,7 @@ class SchemaInitTest {
         // （D167 / 契约 §140.4）：追加「视野共享开关」→ 11 个码值
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'OPERATION_ACTION' order by sort_no",
-                String.class)).containsExactly("整栋复原", "仓库容量调整", "战斗经验结算", "角色经验调整", "恢复可战斗",
+                String.class)).containsExactly("整栋复原", "仓库容量调整", "角色经验调整", "恢复可战斗",
                 "物品使用（战斗外）", "技能施放（战斗外）", "AI 决策处置", "角色升级", "属性点加点", "视野共享开关");
 
         // （D41，契约 §32.2）：交易三组字典——类型 3 / 状态 3 / 明细方向 2
@@ -549,16 +542,10 @@ class SchemaInitTest {
                         + "where dict_type = 'ABILITY_SOURCE' and num_value is null",
                 Integer.class)).as("能力来源只是码值，没有等级上限语义，num_value 必须为空").isEqualTo(3);
 
-        // （D42，契约 §38.2）：战斗结果 4 / 增益来源 2 / 参战状态 2（共 8 条新码值）
-        assertThat(jdbc.queryForList(
-                "select item_label from public.t_dict_item where dict_type = 'BATTLE_RESULT' order by sort_no",
-                String.class)).containsExactly("NPC 方胜", "玩家方胜", "平", "中止");
+        // （D168 / 批次 151）：战斗结果 / 参战状态两个字典已删；增益来源字典保留（角色状态 source_type 仍用 SKILL / ITEM）。
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'BATTLE_BUFF_SOURCE' order by sort_no",
                 String.class)).containsExactly("技能", "物品");
-        assertThat(jdbc.queryForList(
-                "select item_label from public.t_dict_item where dict_type = 'BATTLE_PARTICIPANT_STATUS' order by sort_no",
-                String.class)).containsExactly("在战", "已退出");
         // （D56，契约 §41.2）：角色状态行的两态；只是码值，num_value 必须为空
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'CHARACTER_STATE_STATUS' order by sort_no",
@@ -568,10 +555,9 @@ class SchemaInitTest {
                         + " and num_value is null",
                 Integer.class)).as("角色状态状态只是码值，num_value 必须为空").isEqualTo(2);
         assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_dict_item where dict_type in "
-                        + "('BATTLE_RESULT', 'BATTLE_BUFF_SOURCE', 'BATTLE_PARTICIPANT_STATUS') "
+                "select count(*) from public.t_dict_item where dict_type = 'BATTLE_BUFF_SOURCE' "
                         + "and num_value is null",
-                Integer.class)).as("战斗结果 / 增益来源 / 参战状态只是码值，num_value 必须为空").isEqualTo(8);
+                Integer.class)).as("增益来源只是码值，num_value 必须为空").isEqualTo(2);
 
         Integer n = jdbc.queryForObject(
                 "select count(*) from public.t_dict_item where dict_type in "
@@ -583,11 +569,11 @@ class SchemaInitTest {
                         + " 'TALENT_HOLD_STATUS', 'SKILL_HOLD_STATUS', 'CAMPAIGN_CHARACTER_STATUS',"
                         + " 'MAP_TYPE', 'MAP_CELL_TYPE', 'MAP_BUILDING_STATUS', 'ATTR_OWNER_TYPE', 'MAP_ATTR',"
                         + " 'BUILDING_STATUS', 'POSITION_STATUS', 'CAMPAIGN_COMBAT_STATUS',"
-                        + " 'BATTLE_STATUS', 'BATTLE_ACTION_TYPE', 'CHAR_ATTR', 'OPERATION_ACTION',"
+                        + " 'CHAR_ATTR', 'OPERATION_ACTION',"
                         + " 'TRADE_TYPE', 'TRADE_STATUS', 'TRADE_DIRECTION',"
                         + " 'TALENT_TYPE', 'SKILL_TYPE', 'POINT_TYPE', 'ABILITY_TYPE',"
-                        + " 'ABILITY_SOURCE', 'BATTLE_RESULT', 'BATTLE_BUFF_SOURCE',"
-                        + " 'BATTLE_PARTICIPANT_STATUS', 'CHARACTER_STATE_STATUS', 'WORLDVIEW_STATUS',"
+                        + " 'ABILITY_SOURCE', 'BATTLE_BUFF_SOURCE',"
+                        + " 'CHARACTER_STATE_STATUS', 'WORLDVIEW_STATUS',"
                         + " 'CHARACTER_SHARE_STATUS',"
                         + " 'AI_DECISION_STATUS', 'AI_ACTION_TYPE', 'AI_REVIEW_SCOPE', 'AI_NARRATIVE_STATUS',"
                         + " 'HAND_HOLD_MODE', 'CAMPAIGN_ACTION_TYPE', 'ABILITY_GRANT_STATUS',"
@@ -656,7 +642,8 @@ class SchemaInitTest {
     // （D150 / 批次 146，契约 §138）：新字典 CAMPAIGN_EVENT_ROLE 2 个码值（ACTOR 发起 / AFFECTED 被波及）
     //          → 222 + 2 = 224（类型数 71 → 72，与本批 dictTypes.generated.ts 的 72 个类型一致）。
     // （D167 / 批次 148，契约 §140.4）：OPERATION_ACTION 追加 CHAR_VISION_SHARE 1 个码值 → 224 + 1 = 225。
-    assertThat(n).isEqualTo(225);
+    // （D168 / 批次 151）：删 4 个战斗字典类型 15 个码值 + OPERATION_ACTION 的 BATTLE_EXP_GRANT 1 个码值 → 225 - 16 = 209。
+    assertThat(n).isEqualTo(209);
     }
 
     /**

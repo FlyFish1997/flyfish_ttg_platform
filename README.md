@@ -2,7 +2,7 @@
 
 前后端分离系统。后端 Spring Boot + Maven + H2（文件模式）；前端 Vue 3 + Vite。
 
-> **当前状态：批次 151**：**战斗表与残留代码彻底删除 + 覆盖重写**（D168 / D169 清零）——契约 §143。落成：① 删 `T_BATTLE` / `T_BATTLE_PARTICIPANT` / `T_BATTLE_BUFF` 三表与 9 个实体 / Repository / 状态类，公开表 85 → 82、字段 1112 → 1070；② 删 `T_CAMPAIGN_ACTION.battle_id` 与 `T_AI_DECISION.battle_id`；③ `BattleService` 5257 → 3366 行，只余战役层动作引擎；AI 合法动作只剩 `SAY` / `NARRATE` / `END_TURN`，自动轮转只做叙事；④ 补回被删测试覆盖：新增 11 个测试文件 / 46 条战役层用例；⑤ 后端 **1275 条全绿**、schema `--check` 3 条通过、前端 build 0、冒烟 126 条 0 失败、演示库 seed/verify 0。
+> **当前状态：批次 151**：**战斗表与残留代码彻底删除 + 覆盖重写**（D168 / D169 清零）——契约 §143。落成：① 删 `T_BATTLE` / `T_BATTLE_PARTICIPANT` / `T_BATTLE_BUFF` 三表与 9 个实体 / Repository / 状态类，公开表 85 → 82、字段 1112 → 1070；② 删 `T_CAMPAIGN_ACTION.battle_id` 与 `T_AI_DECISION.battle_id`；③ `BattleService` 5257 → 3366 行，只余战役层动作引擎；AI 合法动作只剩 `SAY` / `NARRATE` / `END_TURN`，自动轮转只做叙事；④ 补回被删测试覆盖：新增 11 个测试文件 / 46 条战役层用例；⑤ 死码清理：删 4 个战斗字典类型 15 个码值、2 个死审计码、6 个死 ErrorCode（字典种子 235 → 219、类型 72 → 68）；⑥ 后端 **1275 条全绿**、schema `--check` 3 条通过、前端 build 0、冒烟 126 条 0 失败（全新建冒烟库）、演示库 seed/verify 0。
 >
 > **历史基线：批次 150**：**删除战斗功能**（用户 2026-12-05 裁定：「整个删除，并且删除所谓的战斗接口和测试」）——契约 §142。落成：① 桌面「主持」页签与 `CampaignBattleHostPanel.vue` 删除；② `BattleController` 全部战斗端点下线（`/api/campaigns/{id}/battles`、`/api/battles/**`），`/board` 不再有 `battle` 字段；③ 动作一律按战役层结算，前端不再按「有无战斗」分支（行动者/回合/提示只看战役层）；④ 需战斗夹具的 23 个测试文件删除（测试数 1662 → 1233），冒烟由 155 条裁到 126 条（最终 126 条全绿）；⑤ 战斗数据表与内部引擎暂留，删表与测试改写记为欠账（契约 §142.2）。
 >

@@ -3682,51 +3682,6 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_C
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_BATTLE_STATUS_ONGOING', 'BATTLE_STATUS', 'ONGOING', '进行中', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_STATUS' and item_code = 'ONGOING');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_BATTLE_STATUS_FINISHED', 'BATTLE_STATUS', 'FINISHED', '已结束', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_STATUS' and item_code = 'FINISHED');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_BATTLE_ACTION_TYPE_MOVE', 'BATTLE_ACTION_TYPE', 'MOVE', '移动', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'MOVE');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_9a75c8c9e1b6aba029e3d94f91c', 'BATTLE_ACTION_TYPE', 'SKILL_DAMAGE', '技能伤害', null, 2, 1, '#F56C6C', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'SKILL_DAMAGE');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_9709aa2aca74d1383da006f9e31', 'BATTLE_ACTION_TYPE', 'WEAPON_DAMAGE', '武器伤害', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'WEAPON_DAMAGE');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_BATTLE_ACTION_TYPE_ITEM_USE', 'BATTLE_ACTION_TYPE', 'ITEM_USE', '使用物品', null, 4, 1, '#67C23A', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'ITEM_USE');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_2e8ce936a159a44e5ff9bcb5457', 'BATTLE_ACTION_TYPE', 'SKILL_CAST', '施放技能', null, 5, 1, '#16A085', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'SKILL_CAST');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_BATTLE_ACTION_TYPE_SAY', 'BATTLE_ACTION_TYPE', 'SAY', '对话', null, 6, 1, '#909399', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'SAY');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_BATTLE_ACTION_TYPE_END_TURN', 'BATTLE_ACTION_TYPE', 'END_TURN', '结束回合', null, 7, 1, '#606266', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_ACTION_TYPE' and item_code = 'END_TURN');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_CAMPAIGN_ACTION_TYPE_MOVE', 'CAMPAIGN_ACTION_TYPE', 'MOVE', '移动', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_ACTION_TYPE' and item_code = 'MOVE');
 
@@ -3769,11 +3724,6 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_931349217ae2593c056a506ad35', 'OPERATION_ACTION', 'WAREHOUSE_CAPACITY_ADJUST', '仓库容量调整', null, 2, 1, '#E6A23C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'WAREHOUSE_CAPACITY_ADJUST');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_7f48bfad98fd9ea655e42550db4', 'OPERATION_ACTION', 'BATTLE_EXP_GRANT', '战斗经验结算', null, 3, 1, '#409EFF', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'BATTLE_EXP_GRANT');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
@@ -3982,26 +3932,6 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'ABILITY_SO
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_BATTLE_RESULT_NPC_WIN', 'BATTLE_RESULT', 'NPC_WIN', 'NPC 方胜', null, 1, 1, '#F56C6C', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_RESULT' and item_code = 'NPC_WIN');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_BATTLE_RESULT_PLAYER_WIN', 'BATTLE_RESULT', 'PLAYER_WIN', '玩家方胜', null, 2, 1, '#67C23A', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_RESULT' and item_code = 'PLAYER_WIN');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_BATTLE_RESULT_DRAW', 'BATTLE_RESULT', 'DRAW', '平', null, 3, 1, '#909399', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_RESULT' and item_code = 'DRAW');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_BATTLE_RESULT_ABORTED', 'BATTLE_RESULT', 'ABORTED', '中止', null, 4, 1, '#E6A23C', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_RESULT' and item_code = 'ABORTED');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_BATTLE_BUFF_SOURCE_SKILL', 'BATTLE_BUFF_SOURCE', 'SKILL', '技能', null, 1, 1, '#16A085', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_BUFF_SOURCE' and item_code = 'SKILL');
 
@@ -4009,16 +3939,6 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_BATTLE_BUFF_SOURCE_ITEM', 'BATTLE_BUFF_SOURCE', 'ITEM', '物品', null, 2, 1, '#409EFF', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_BUFF_SOURCE' and item_code = 'ITEM');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_15c53dfd70416e73c74b6a780e4', 'BATTLE_PARTICIPANT_STATUS', 'ACTIVE', '在战', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_PARTICIPANT_STATUS' and item_code = 'ACTIVE');
-
-insert into public.t_dict_item
-    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_9da58c6435a7a42f282997d4d0c', 'BATTLE_PARTICIPANT_STATUS', 'LEFT', '已退出', null, 2, 1, '#909399', null, current_timestamp, current_timestamp
-where not exists (select 1 from public.t_dict_item where dict_type = 'BATTLE_PARTICIPANT_STATUS' and item_code = 'LEFT');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)

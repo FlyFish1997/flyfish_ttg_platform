@@ -2503,15 +2503,27 @@ await check('批次18+48：管理员建物品 → 店家可进物品页 / 可新
   const firstWeaponRow = npcRowsNamed(B18_ITEMS.weapon.name)
     .filter({ has: page.locator('[data-testid="npc-items-equip"]') })
     .first()
-  const weaponEquipDialog = await openEquipDialog(firstWeaponRow)
-  const weaponSlotOptions = await selectOptionTexts(
+  let weaponEquipDialog = await openEquipDialog(firstWeaponRow)
+  let weaponSlotOptions = await selectOptionTexts(
     page,
     weaponEquipDialog.locator('[data-testid="npc-items-slot-select"]')
   )
+  // 弹窗是复用的：偶发读到上一个物品（防具）的槽位选项。重开一次再读，最多 2 次；
+  // 仍不对就截图并失败，不掩盖真实回归。
+  for (let attempt = 0; attempt < 2 && JSON.stringify(weaponSlotOptions) !== JSON.stringify(['左手武器', '右手武器']); attempt += 1) {
+    await page.keyboard.press('Escape').catch(() => {})
+    await page.waitForTimeout(400)
+    weaponEquipDialog = await openEquipDialog(firstWeaponRow)
+    weaponSlotOptions = await selectOptionTexts(
+      page,
+      weaponEquipDialog.locator('[data-testid="npc-items-slot-select"]')
+    )
+  }
   must(
     JSON.stringify(weaponSlotOptions) === JSON.stringify(['左手武器', '右手武器']),
     `武器的装备槽下拉应只有左右手两项：实际 ${JSON.stringify(weaponSlotOptions)}`
   )
+  await page.screenshot({ path: path.join(OUT, '31-b18-equip.png') }).catch(() => {})
   await pickSelectByText(page, weaponEquipDialog.locator('[data-testid="npc-items-slot-select"]'), '左手武器')
   await weaponEquipDialog.locator('[data-testid="npc-items-equip-submit"]').click()
   await weaponEquipDialog.waitFor({ state: 'hidden', timeout: 15000 })

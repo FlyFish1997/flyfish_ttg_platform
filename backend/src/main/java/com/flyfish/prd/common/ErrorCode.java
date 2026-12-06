@@ -144,10 +144,6 @@ public enum ErrorCode {
     PLACEMENT_NOT_FOUND(40409, HttpStatus.NOT_FOUND, "建筑落位不存在"),
     POSITION_NOT_FOUND(40410, HttpStatus.NOT_FOUND, "角色在这张地图上没有位置记录"),
     CAMPAIGN_NOT_FOUND(40411, HttpStatus.NOT_FOUND, "战役不存在（或不可见）"),
-    /** （契约 §16）：战斗（不可见也走这一条，不承认它存在）。 */
-    BATTLE_NOT_FOUND(40412, HttpStatus.NOT_FOUND, "战斗不存在（或不可见）"),
-    /** （契约 §16）：参战者不存在，或不属于这场战斗。 */
-    BATTLE_PARTICIPANT_NOT_FOUND(40413, HttpStatus.NOT_FOUND, "参战者不存在（或不属于这场战斗）"),
     /** （契约 §18）：战役角色卡（`T_CAMPAIGN_CHARACTER` 的一行）不存在，或不属于这个战役（§18.5）。 */
     CAMPAIGN_CHARACTER_NOT_FOUND(40414, HttpStatus.NOT_FOUND, "战役角色卡不存在（或不属于这个战役）"),
     /** （契约 §26.4）：物品定义（`T_ITEM`）不存在。 */
@@ -205,10 +201,6 @@ public enum ErrorCode {
     STAMINA_NOT_ENOUGH(40915, HttpStatus.CONFLICT, "体力点不足，走不进这一格"),
     /** （契约 §16）：生命值归零 → 本场战役「不可战斗」，不得再发起战斗行动（应用层校验第 39 条）。 */
     CHARACTER_NOT_FIGHTABLE(40916, HttpStatus.CONFLICT, "这个角色已进入「不可战斗」，不能发起战斗行动"),
-    /** （契约 §16）：已结束的战斗不能再行动。 */
-    BATTLE_ENDED(40917, HttpStatus.CONFLICT, "这场战斗已经结束"),
-    /** （契约 §16）：同一角色在同一场战斗里只参战一次（唯一约束 (battle_id,campaign_character_id) 的业务码）。 */
-    BATTLE_PARTICIPANT_EXISTS(40918, HttpStatus.CONFLICT, "这张角色卡已经在这场战斗的参战名单里"),
     /** （契约 §18）（校验 14）：这张玩家卡已在**另一个未结束的战役**里在用（§18.5）。 */
     CARD_IN_OTHER_OPEN_CAMPAIGN(40919, HttpStatus.CONFLICT, "这张玩家卡已在另一个未结束的战役里在用"),
     /** （契约 §18）（R5）：这张卡已经在这个战役里了（唯一约束 uq_t_campaign_character 的业务码）。 */
@@ -321,17 +313,6 @@ public enum ErrorCode {
      */
     ABILITY_ALREADY_GRANTED(40934, HttpStatus.CONFLICT, "该角色已经拥有这个天赋 / 技能"),
 
-    /**
-     * （契约 §38.5 / D42）：**参战者已退出这场战斗**——退出后不能行动、不能作为目标、不能挂增益；
-     * 已退出的行保留（约定 2），所以必须与「参战者不存在」（40413）分开：前端才能提示「该角色已离场」。
-     */
-    BATTLE_PARTICIPANT_LEFT(40935, HttpStatus.CONFLICT, "这个参战者已退出这场战斗"),
-
-    /**
-     * （契约 §38.5 / D42）：**中途加入的参战者要到下一回合才能行动**——
-     * 口径 Q-72：新参战者从下一回合起可行动；同一回合内发起行动必须被拒，不能等到下一回合才发现越权。
-     */
-    BATTLE_PARTICIPANT_NOT_YET_ACTABLE(40936, HttpStatus.CONFLICT, "这个参战者要到下一回合才能行动"),
 
     /**
      * （契约 §39.5 / D53）：**点数不足**——施放技能要扣职业点 / 心灵点，剩余不足时拒绝。

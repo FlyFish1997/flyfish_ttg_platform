@@ -25,12 +25,6 @@ public final class OperationLogActions {
      */
     public static final String WAREHOUSE_CAPACITY_ADJUST = "WAREHOUSE_CAPACITY_ADJUST";
 
-    /**
-     * 「战斗经验结算」（D42，契约 §38.7）：一场战斗结束时**每人一行**——
-     * 自动判定与店家手动 `finish` 都走这一条，`ABORTED` 不写。
-     */
-    public static final String BATTLE_EXP_GRANT = "BATTLE_EXP_GRANT";
-
     /** 「角色经验调整」（契约 §38.3 第 5 行）：店家手动补发 / 修正。 */
     public static final String CHAR_EXP_ADJUST = "CHAR_EXP_ADJUST";
 
@@ -40,7 +34,7 @@ public final class OperationLogActions {
     /**
      * 「角色升级」（批次 84，契约 §81.3 / 业务规则 §37 R1）：**手动升级端点**写一行。
      *
-     * 与 {@link #BATTLE_EXP_GRANT} / {@link #CHAR_EXP_ADJUST} 分开：那两个是**经验到账**，
+     * 与 {@link #CHAR_EXP_ADJUST} 分开：经验到账不升级，
      * 批次 84 起到账不再升级；等级的每一次变化只能由本动作解释（可连点 = 可多行）。
      */
     public static final String CHAR_LEVEL_UP = "CHAR_LEVEL_UP";
@@ -97,9 +91,6 @@ public final class OperationLogActions {
      * `actorOwnerUserId`，用于事后回答「这一步是谁的操作」。
      * 字典 `OPERATION_ACTION` 本批**不加码值**（与 §51.3 同一条纪律：动作细分走 `detail`）。
      */
-    /** 代打审计的目标是**这场战斗**（target_type = BATTLE、target_id = battle_id）。 */
-    public static final String TARGET_BATTLE = "BATTLE";
-
     public static final String BATTLE_HOST_ACTION = "BATTLE_HOST_ACTION";
 
     public static final String TARGET_AI_DECISION = "AI_DECISION";
