@@ -3,12 +3,11 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '../../../api/client'
-import { aiApi, battleApi, campaignApi, campaignCharacterApi } from '../../../api/endpoints'
+import { aiApi, campaignApi, campaignCharacterApi } from '../../../api/endpoints'
 import type {
   AiConfigView,
   AiDecisionDetailView,
   AiDecisionView,
-  BattleView,
   CampaignCharacterView,
   CampaignView
 } from '../../../api/types'
@@ -46,7 +45,6 @@ const isShop = computed(() => auth.isShop.value)
 const campaign = ref<CampaignView | null>(null)
 const decisions = ref<AiDecisionView[]>([])
 const campaignCharacters = ref<CampaignCharacterView[]>([])
-const battles = ref<BattleView[]>([])
 
 const loading = ref(false)
 const acting = ref(false)
@@ -56,7 +54,6 @@ const errorText = ref('')
 /** 默认「待审」：列表页是**待审队列**，不是全量历史（全量可以切状态筛）。 */
 const statusFilter = ref('PENDING_REVIEW')
 const npcFilter = ref('')
-const battleFilter = ref('')
 
 const statusItems = computed(() => dict.items('AI_DECISION_STATUS'))
 const actionItems = computed(() => dict.items('AI_ACTION_TYPE'))
@@ -102,16 +99,14 @@ const canRollback = computed(() => decision.value?.status === 'EXECUTED')
 
 // ---------- 发起决策（主持人显式触发；没有自动轮转）----------
 const triggerVisible = ref(false)
-const triggerForm = reactive<{ characterId: string; battleId: string; roundNo?: number }>({
+const triggerForm = reactive<{ characterId: string; roundNo?: number }>({
   characterId: '',
-  battleId: '',
   roundNo: undefined
 })
 const triggerError = ref('')
 
 /** 只有本战役里、店家名下的 NPC 卡能发起决策；人格未绑定时后端 `40000`。 */
 const npcOptions = computed(() => campaignCharacters.value.filter((c) => c.characterKind === 'NPC'))
-const battleOptions = computed(() => battles.value.filter((b) => b.status === 'ONGOING'))
 
 // ---------- 代打 ----------
 const overrideVisible = ref(false)
@@ -201,15 +196,14 @@ function statusTagType(status: string | null | undefined): 'primary' | 'success'
   }
 }
 
-/** 读列表：状态 / NPC / 战斗三个过滤直接交给后端（`status` 缺省 = 全部）。 */
+/** 读列表：状态 / NPC 两个过滤直接交给后端（`status` 缺省 = 全部）。 */
 async function loadList(): Promise<void> {
   loading.value = true
   errorText.value = ''
   try {
     decisions.value = await aiApi.decisions(campaignId.value, {
       status: statusFilter.value || undefined,
-      characterId: npcFilter.value || undefined,
-      battleId: battleFilter.value || undefined
+      characterId: npcFilter.value || undefined
     })
   } catch (e) {
     decisions.value = []
@@ -219,14 +213,13 @@ async function loadList(): Promise<void> {
   }
 }
 
-/** 读过滤下拉的选项（本战役角色卡 / 战斗）：失败只影响下拉，不把整页打成错误。 */
+/** 读过滤下拉的选项（本战役角色卡）：失败只影响下拉，不把整页打成错误。 */
 async function loadOptions(): Promise<void> {
-  const [chars, battleList] = await Promise.allSettled([
-    campaignCharacterApi.list(campaignId.value),
-    battleApi.list(campaignId.value)
-  ] as const)
-  campaignCharacters.value = chars.status === 'fulfilled' ? (chars.value ?? []) : []
-  battles.value = battleList.status === 'fulfilled' ? (battleList.value ?? []) : []
+  try {
+    campaignCharacters.value = (await campaignCharacterApi.list(campaignId.value)) ?? []
+  } catch {
+    campaignCharacters.value = []
+  }
 }
 
 async function loadAll(): Promise<void> {
@@ -444,7 +437,6 @@ async function submitOverride(): Promise<void> {
 function openTrigger(): void {
   triggerError.value = ''
   triggerForm.characterId = npcOptions.value[0]?.characterId ?? ''
-  triggerForm.battleId = ''
   triggerForm.roundNo = undefined
   triggerVisible.value = true
 }
@@ -459,7 +451,6 @@ async function submitTrigger(): Promise<void> {
   try {
     const detailView = await aiApi.trigger(campaignId.value, {
       characterId: triggerForm.characterId,
-      battleId: triggerForm.battleId || undefined,
       roundNo: triggerForm.roundNo
     })
     triggerVisible.value = false
@@ -700,21 +691,6 @@ function prettyJson(raw: string | null): string {
             :value="c.characterId"
           />
         </el-select>
-        <el-select
-          v-model="battleFilter"
-          clearable
-          placeholder="全部战斗"
-          class="w240"
-          data-testid="ai-review-battle-filter"
-          @change="loadList"
-        >
-          <el-option
-            v-for="b in battles"
-            :key="b.battleId"
-            :label="`第 ${b.roundNo ?? '—'} 回合 · ${b.status}`"
-            :value="b.battleId"
-          />
-        </el-select>
       </div>
 
       <el-table v-loading="loading" :data="decisions" border data-testid="ai-review-table">
@@ -782,8 +758,8 @@ function prettyJson(raw: string | null): string {
           <el-descriptions-item label="自动通过">
             {{ decision.autoApproved ? '是（命中审核规则）' : '否' }}
           </el-descriptions-item>
-          <el-descriptions-item label="战斗 / 回合">
-            {{ decision.battleId ?? '（战斗外）' }} / {{ decision.roundNo ?? '—' }}
+          <el-descriptions-item label="回合">
+            {{ decision.roundNo ?? '—' }}
           </el-descriptions-item>
           <el-descriptions-item label="待审截止">{{ fmtDateTime(decision.reviewDeadlineAt) }}</el-descriptions-item>
           <el-descriptions-item label="决策ID" :span="2">
@@ -904,16 +880,6 @@ function prettyJson(raw: string | null): string {
               :key="c.characterId"
               :label="`${c.characterName ?? c.characterId}（${c.status}）`"
               :value="c.characterId"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="战斗">
-          <el-select v-model="triggerForm.battleId" clearable placeholder="战斗外（叙事类）" data-testid="ai-review-trigger-battle">
-            <el-option
-              v-for="b in battleOptions"
-              :key="b.battleId"
-              :label="`第 ${b.roundNo ?? '—'} 回合`"
-              :value="b.battleId"
             />
           </el-select>
         </el-form-item>

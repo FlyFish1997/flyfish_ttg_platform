@@ -101,6 +101,26 @@ public class CharacterAbilityService {
      */
     private final JdbcTemplate jdbc;
 
+    /**
+     * **战役内 NPC 能力行只读**（D161 / 契约 §130.5）：该实际卡在某战役里有启用中的镜像副本时，
+     * 禁止从这个上下文里授予 / 解除能力——面板读的是副本，改实际卡既不会体现在副本里，
+     * 也违背「镜像卡不可调整」。战役外（不带 `campaignId`）的调整照旧放行。
+     */
+    private void requireNotCampaignMirror(String characterId, String campaignId) {
+        if (campaignId == null || campaignId.isBlank()) {
+            return;
+        }
+        Integer mirrors = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_character_snapshot s"
+                        + " join public.t_campaign_character cc on cc.campaign_character_id = s.campaign_character_id"
+                        + " where cc.campaign_id = ? and cc.character_id = ? and s.status = ?",
+                Integer.class, campaignId, characterId, "ENABLED");
+        if (mirrors != null && mirrors > 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "战役内 NPC 的天赋 / 技能读镜像副本，不可在战役内授予或解除；请到角色卡详情页（战役外）调整");
+        }
+    }
+
     public CharacterAbilityService(CharacterService characterService,
                                    CharacterTalentRepository characterTalentRepository,
                                    CharacterSkillRepository characterSkillRepository,
@@ -214,7 +234,8 @@ public class CharacterAbilityService {
     @Transactional
     public CharacterAbilityDtos.CharacterTalentView grantTalentByCardOwner(
             String characterId, String userId, boolean admin,
-            CharacterAbilityDtos.GrantTalentRequest request) {
+            CharacterAbilityDtos.GrantTalentRequest request, String campaignId) {
+        requireNotCampaignMirror(characterId, campaignId);
         CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         assertObtainable(character, admin);
         return grantTalent(characterId, userId, request);
@@ -277,7 +298,8 @@ public class CharacterAbilityService {
      */
     @Transactional
     public CharacterAbilityDtos.CharacterTalentView revokeTalent(
-            String characterId, String userId, String characterTalentId) {
+            String characterId, String userId, String characterTalentId, String campaignId) {
+        requireNotCampaignMirror(characterId, campaignId);
         CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         CharacterTalentEntity row = requireTalentRow(characterId, characterTalentId);
         // 幂等：已解除就原样返回（也不刷新 updatedAt，重复调用没有副作用）
@@ -300,7 +322,8 @@ public class CharacterAbilityService {
     @Transactional
     public CharacterAbilityDtos.CharacterSkillView grantSkillByCardOwner(
             String characterId, String userId, boolean admin,
-            CharacterAbilityDtos.GrantSkillRequest request) {
+            CharacterAbilityDtos.GrantSkillRequest request, String campaignId) {
+        requireNotCampaignMirror(characterId, campaignId);
         CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         assertObtainable(character, admin);
         return grantSkill(characterId, userId, request);
@@ -362,7 +385,8 @@ public class CharacterAbilityService {
      */
     @Transactional
     public CharacterAbilityDtos.CharacterSkillView revokeSkill(
-            String characterId, String userId, String characterSkillId) {
+            String characterId, String userId, String characterSkillId, String campaignId) {
+        requireNotCampaignMirror(characterId, campaignId);
         CharacterEntity character = characterService.requireOwnedByAnyKind(characterId, userId);
         CharacterSkillEntity row = requireSkillRow(characterId, characterSkillId);
         // 幂等：已解除就原样返回（也不刷新 updatedAt）

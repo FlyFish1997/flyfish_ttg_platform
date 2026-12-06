@@ -193,7 +193,17 @@ const slotFull = computed(() => grantedCount.value >= slotLimit.value)
  * 能否在本面板**直接授予**（业务规则 §26 R8）：只有 NPC 卡可以。
  * 玩家卡不渲染授予控件——渲染出来只会 40309（`ABILITY_NOT_OBTAINED`）。
  */
-const canDirectGrant = computed(() => (props.characterKind ?? 'NPC') !== 'PLAYER')
+/**
+ * **战役内 NPC 卡读的是镜像副本**（批次 137 / D161）：镜像行只读、不可授予 / 解除。
+ * 判据 = 有战役上下文（`campaignId` + `campaignCharacterId`）且不是玩家卡。
+ */
+const campaignNpcMirror = computed(
+  () => !!props.campaignId && !!props.campaignCharacterId && (props.characterKind ?? 'NPC') !== 'PLAYER'
+)
+
+const canDirectGrant = computed(
+  () => (props.characterKind ?? 'NPC') !== 'PLAYER' && !campaignNpcMirror.value
+)
 
 /**
  * **战役中的玩家卡：不允许解除天赋 / 技能**（批次 110 / 契约 §102 / 业务规则 §43 R2 + §54）。
@@ -204,7 +214,9 @@ const canDirectGrant = computed(() => (props.characterKind ?? 'NPC') !== 'PLAYER
  *
  * 不自己查战役表：服务端仍是唯一判据（`CharacterCampaignLockService#assertAdjustableIgnoringCampaign`）。
  */
-const revokeLocked = computed(() => (props.characterKind ?? 'NPC') === 'PLAYER' && !!props.campaignId)
+const revokeLocked = computed(
+  () => (((props.characterKind ?? 'NPC') === 'PLAYER' && !!props.campaignId) || campaignNpcMirror.value)
+)
 
 /** 技能槽已满提示的文案：战役中「解除授予」不可用，不能再叫人「先解除腾名额」。 */
 const slotFullTitle = computed(() =>
@@ -458,6 +470,9 @@ onMounted(() => {
     <!-- ================= 天赋 ================= -->
     <div class="section-head">
       <span class="section-title">天赋（{{ talents.length }}）</span>
+      <el-text v-if="campaignNpcMirror" type="info" class="grant-row" data-testid="ability-mirror-readonly">
+        战役内 NPC 的天赋 / 技能读镜像副本，只读；请到「角色卡详情页」（战役外）调整。
+      </el-text>
       <div v-if="canDirectGrant" class="grant-row">
         <el-select
           v-model="talentGrantId"

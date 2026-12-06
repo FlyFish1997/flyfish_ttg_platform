@@ -119,18 +119,20 @@ public class CharacterAbilityController {
     @PostMapping("/{characterId}/talents")
     public ApiResponse<CharacterAbilityDtos.CharacterTalentView> grantTalent(
             @PathVariable String characterId,
+            @RequestParam(value = "campaignId", required = false) String campaignId,
             @RequestBody CharacterAbilityDtos.GrantTalentRequest request) {
         return ApiResponse.ok(characterAbilityService.grantTalentByCardOwner(
-                characterId, CurrentUser.id(), isAdmin(), request));
+                characterId, CurrentUser.id(), isAdmin(), request, campaignId));
     }
 
     /** **解除授予**天赋（幂等，契约 §94.2 第 2 条）：行 → 失效；行不存在 / 不属于该卡 → `40424`。 */
     @PostMapping("/{characterId}/talents/{characterTalentId}/revoke")
     public ApiResponse<CharacterAbilityDtos.CharacterTalentView> revokeTalent(
             @PathVariable String characterId,
-            @PathVariable String characterTalentId) {
+            @PathVariable String characterTalentId,
+            @RequestParam(value = "campaignId", required = false) String campaignId) {
         return ApiResponse.ok(characterAbilityService.revokeTalent(
-                characterId, CurrentUser.id(), characterTalentId));
+                characterId, CurrentUser.id(), characterTalentId, campaignId));
     }
 
     /**
@@ -142,18 +144,20 @@ public class CharacterAbilityController {
     @PostMapping("/{characterId}/skills")
     public ApiResponse<CharacterAbilityDtos.CharacterSkillView> grantSkill(
             @PathVariable String characterId,
+            @RequestParam(value = "campaignId", required = false) String campaignId,
             @RequestBody CharacterAbilityDtos.GrantSkillRequest request) {
         return ApiResponse.ok(characterAbilityService.grantSkillByCardOwner(
-                characterId, CurrentUser.id(), isAdmin(), request));
+                characterId, CurrentUser.id(), isAdmin(), request, campaignId));
     }
 
     /** **解除授予**技能（幂等，契约 §94.2 第 1 条）：腾出槽位；行不存在 / 不属于该卡 → `40424`。 */
     @PostMapping("/{characterId}/skills/{characterSkillId}/revoke")
     public ApiResponse<CharacterAbilityDtos.CharacterSkillView> revokeSkill(
             @PathVariable String characterId,
-            @PathVariable String characterSkillId) {
+            @PathVariable String characterSkillId,
+            @RequestParam(value = "campaignId", required = false) String campaignId) {
         return ApiResponse.ok(characterAbilityService.revokeSkill(
-                characterId, CurrentUser.id(), characterSkillId));
+                characterId, CurrentUser.id(), characterSkillId, campaignId));
     }
 
     /**

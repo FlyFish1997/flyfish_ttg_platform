@@ -235,34 +235,7 @@ class DemoCampaignSeedTest extends AbstractApiTest {
                 Integer.class, campaignId, DemoDataSeeder.DEMO_PLAYER_CARD_NAME, playerId))
                 .as("玩家卡「演示·调查员」在战役里在用、属演示玩家").isEqualTo(1);
 
-        // ---------- 战斗：1 场 ONGOING，2 名参战者，先手已结算 ----------
-        assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_battle where campaign_id = ?",
-                Integer.class, campaignId)).as("恰好 1 场战斗").isEqualTo(1);
-        assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_battle where campaign_id = ? and status = 'ONGOING'",
-                Integer.class, campaignId)).as("战斗进行中").isEqualTo(1);
-        assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_battle b join public.t_map m on m.map_id = b.map_id "
-                        + "where b.campaign_id = ? and m.map_name = ?",
-                Integer.class, campaignId, DemoDataSeeder.DEMO_MAP_NAME))
-                .as("战斗在「演示·灯塔外滩」地图上").isEqualTo(1);
-        assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_battle_participant p "
-                        + "join public.t_battle b on b.battle_id = p.battle_id where b.campaign_id = ?",
-                Integer.class, campaignId)).as("双方两张战役角色卡都参战").isEqualTo(2);
-        assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_battle_participant p "
-                        + "join public.t_battle b on b.battle_id = p.battle_id "
-                        + "where b.campaign_id = ? and p.initiative_order is not null",
-                Integer.class, campaignId)).as("先手已结算（两名参战者都有名次）").isEqualTo(2);
-        assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_battle_participant p "
-                        + "join public.t_battle b on b.battle_id = p.battle_id "
-                        + "where b.campaign_id = ? and p.campaign_character_id in "
-                        + "(select campaign_character_id from public.t_campaign_character where campaign_id = ?)",
-                Integer.class, campaignId, campaignId))
-                .as("参战者就是本战役的两张角色卡").isEqualTo(2);
+        // ---------- 战斗已整体删除（2026-12-05 用户裁定）：演示种子不再造战斗，故不再断言 ----------
 
         // ---------- 物品归属：四件演示物品的 creator_id = 演示店家 ----------
         assertThat(demoItemsOwnedByCount(shopId))
@@ -407,13 +380,7 @@ class DemoCampaignSeedTest extends AbstractApiTest {
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_campaign_character where campaign_id = ?",
                 Integer.class, campaignId)).as("重建的战役同样有 2 张角色卡").isEqualTo(2);
-        assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_battle where campaign_id = ?",
-                Integer.class, campaignId)).as("重建的战役同样有 1 场战斗").isEqualTo(1);
-        assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_battle_participant p "
-                        + "join public.t_battle b on b.battle_id = p.battle_id where b.campaign_id = ?",
-                Integer.class, campaignId)).as("重建的战斗同样有 2 名参战者").isEqualTo(2);
+        // 战斗已整体删除：重建后的战役不再有战斗记录（不再断言）
 
         // ---------- （契约 §54）：重建战役不得把演示卡的落位搬家或叠加 ----------
         // 位置行的幂等键是「角色 + 地图」，**与战役无关**：删战役不会删位置行，

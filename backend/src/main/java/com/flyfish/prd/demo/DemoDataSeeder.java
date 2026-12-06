@@ -956,7 +956,14 @@ public class DemoDataSeeder implements ApplicationRunner {
             // 排在这里由 `seedDemoPositions` 自己 `staminaStore.refill` 补回来（2026-11-16 起
             // 「加入战斗时回满」已废止，再也没有第二个回满点会替它补）。
             seedDemoPositions(shop, player);
-            seedDemoBattle(campaignId, shopId, map.getMapId(), npcRowId, playerRowId);
+            // 2026-12-06：战斗功能删除后演示战役没有战斗记录，但「回合条 / 当前行动者」依赖
+            // 战役层行动顺序（契约 §117）；这里直接排一次顺序（等价界面「开始战役」）。
+            try {
+                battleService.settleCampaignInitiative(campaignId, shopId);
+            } catch (RuntimeException ex) {
+                log.warn("演示战役行动顺序结算跳过：{}", ex.getMessage());
+            }
+            // 2026-12-05 用户裁定：战斗功能整体删除（接口与测试一并删），演示库不再造战斗记录。
 
             log.info("演示在途战役已创建：{}", DEMO_CAMPAIGN_NAME);
         } catch (RuntimeException ex) {
@@ -1162,26 +1169,6 @@ public class DemoDataSeeder implements ApplicationRunner {
         campaignService.createSession(campaignId, shopId,
                 new CampaignDtos.CreateSessionRequest(
                         thirdPlannedStart, thirdPlannedStart.plusHours(3)));
-    }
-
-    /**
-     * 1 场进行中战斗（契约 §53.6）：地图 = 演示地图；双方两张**战役角色卡**都参战，并结算一次先手。
-     *
-     * 两张卡里只要有一张没能在用，就只 warn 跳过（场次与战役已经造好，不为了战斗整块回滚）。
-     */
-    private void seedDemoBattle(String campaignId, String shopId, String mapId,
-                                String npcRowId, String playerRowId) {
-        if (npcRowId == null || playerRowId == null) {
-            log.warn("演示战斗跳过：两张战役角色卡没有都在用");
-            return;
-        }
-        String battleId = battleService.create(campaignId, shopId,
-                new BattleDtos.CreateBattleRequest(mapId, null)).battleId();
-        battleService.addParticipant(battleId, shopId,
-                new BattleDtos.AddParticipantRequest(npcRowId));
-        battleService.addParticipant(battleId, shopId,
-                new BattleDtos.AddParticipantRequest(playerRowId));
-        battleService.resolveInitiative(battleId, shopId);
     }
 
     /**

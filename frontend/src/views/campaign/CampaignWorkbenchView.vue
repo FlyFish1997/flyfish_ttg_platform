@@ -17,7 +17,6 @@ import type {
   CampaignActionView,
   CampaignBoardBuildingView,
   CampaignBoardCharacterView,
-  CampaignBoardParticipantView,
   CampaignBoardView,
   CampaignCharacterView,
   CampaignDialogueView,
@@ -29,8 +28,6 @@ import type {
 import { dict } from '../../stores/dict'
 import { auth } from '../../stores/auth'
 import CampaignBoardCanvas from '../../components/campaign/CampaignBoardCanvas.vue'
-// （§57.7）：战斗台独立页已删，主持动作搬进桌面的「主持」区。
-import CampaignBattleHostPanel from '../../components/campaign/CampaignBattleHostPanel.vue'
 // （契约 §56.3）：当前行动者的背包 / 状态 / 装备三块（桌面下方）。
 import CampaignBagPanel from '../../components/campaign/CampaignBagPanel.vue'
 import CampaignStatePanel from '../../components/campaign/CampaignStatePanel.vue'
@@ -101,12 +98,12 @@ import { PERMANENT_ROUNDS, skillCostRowLabel } from '../../components/ability/ab
  * 能行动（「按行动规则，非角色回合时角色不可行动」，NPC 侧同样受限）。
  * 旧口径「未结算 = 谁都能动」已废止（原待办 D85 的兜底一并删除）。
  *
- * 实现：面板行动者 `panelActor` = 有战斗 → 严格回合的当前行动者；无战斗 → 战役层当前行动者
+ * 实现：面板行动者 `panelActor` = 战役层当前行动者
  * （没有就是 null，**不再回落到任何卡**）。六类动作
  * （移动 / 物品 / 技能 / 攻击 / 对话 / 结束回合）的可用性都按它判。
  * 「状态 / 背包 / 装备」三块的**只读绑定**另有兜底（`inspectCharacter`）：那不是行动，不受回合限制。
  * **批次 77 起**「移动」**统一**走战役层 `POST /api/campaigns/{id}/actions`（`actionType = MOVE`）；
- * 有战斗只是把 `battleId` 当上下文带上。批次 65 局部 §1.6 的「无战斗走 `PUT position`」例外**已废止**。
+ * 批次 65 局部 §1.6 的「无战斗走 `PUT position`」例外**已废止**。
  *
  * ## 玩家模式为什么仍然画全部棋子
  *
@@ -258,7 +255,7 @@ const mapSourceLabel = computed<string>(() => {
   return selectedChapterNo.value !== null && no !== null ? `手动查看第 ${no} 章` : ''
 })
 
-/** 行动流水（`GET /battles/{id}/actions`，§54.4；无战斗时为空）。 */
+/** 行动流水（`GET /api/campaigns/{id}/actions`，§57.4）。 */
 const actions = ref<CampaignActionView[]>([])
 /**
  * **不带筛选**的行动流水快照（批次 146）。
@@ -333,7 +330,7 @@ const board3dRef = ref<unknown>(null)
 /** 2D 渲染器句柄（：移动动画也要在两套渲染器上都能播）。 */
 const board2dRef = ref<unknown>(null)
 /** 下方四面板的页签（§56.3：行动 / 背包 / 状态 / 装备；批次 99 第二部分给玩家加「技能 / 天赋」）。 */
-const panelTab = ref<'action' | 'bag' | 'state' | 'equip' | 'abilities' | 'battle'>('action')
+const panelTab = ref<'action' | 'bag' | 'state' | 'equip' | 'abilities'>('action')
 
 /**
  * **战役内的「物品 / 装备」管理入口**（批次 99 第二部分 / D122 / 契约 §91.9）。
@@ -679,7 +676,6 @@ const viewedNpcCampaignCharacterId = computed<string | null>(() => {
 
 // ---------- 派生 ----------
 
-const battle = computed(() => board.value?.battle ?? null)
 /** **战役层回合号**（§57.6）：无论有没有进行中战斗都有值。 */
 const boardRoundNo = computed(() => board.value?.roundNo ?? null)
 const mapId = computed(() => board.value?.mapId ?? '')
@@ -702,67 +698,6 @@ const charactersOnMap = computed(() =>
 function mine(char: { ownerUserId: string | null }): boolean {
   return !!char.ownerUserId && char.ownerUserId === myUserId.value
 }
-
-/**
- * 「先手未结算」：本场**没有任何**参战者有先手值（`initiative_order` 全空）。
- *
- * （§55.2）之后这条状态有明确语义：后端 `requireCurrentActor` 在这种状态下
- * **直接放行**（谁都能动），因为「还没决定行动顺序」不该成为「一条动作都发不出去」的理由。
- * 桌面的面板必须跟这个口径一致，否则玩家在先手未结算的战斗里就被锁死了。
- */
-const initiativeUnresolved = computed(() => {
-  const b = battle.value
-  if (!b) {
-    return false
-  }
-  return !(b.participants ?? []).some((p) => p.initiativeOrder !== null)
-})
-
-/**
- * 战斗内的「行动者」。
- *
- * 正常口径 = `battle.currentActorParticipantId`（回合引擎的唯一实现，§54.3 / §54.7）。
- *
- * **先手未结算的兜底**（§54.13）：`currentActorParticipantId` 为 `null` 有**两种**含义——
- * ①「先手未结算」；②「本回合全员都已 END_TURN」。
- * 第 ① 种情况下后端**直接放行**（谁都能动），所以这里回落到**一张我能操作的卡**
- * （判据与后端 `requireActionPermission` 逐字对齐）：
- * - 玩家模式 → 自己的卡；
- * - 店家模式 → 自己名下的 **NPC** 卡（店家对玩家卡没有操作权，§55.4；
- *   想代打必须走显式「代打」入口 → `hosting: true`，§55.5）。
- * 第 ② 种情况不回落（那确实该等下一回合）。
- */
-const currentParticipant = computed<CampaignBoardParticipantView | null>(() => {
-  const b = battle.value
-  if (!b) {
-    return null
-  }
-  if (b.currentActorParticipantId) {
-    return b.participants.find((p) => p.participantId === b.currentActorParticipantId) ?? null
-  }
-  if (!initiativeUnresolved.value) {
-    return null   // 本回合全员已行动：等自动进入下一回合
-  }
-  const participants = (b.participants ?? []).filter((p) => p.participantStatus !== 'LEFT')
-  if (isPlayerMode.value) {
-    return participants.find((p) => !!p.ownerUserId && p.ownerUserId === myUserId.value) ?? null
-  }
-  // 店家：只回落到自己名下的 NPC 卡（玩家卡要显式代打）
-  return (
-    participants.find(
-      (p) => p.characterKind === 'NPC' && !!p.ownerUserId && p.ownerUserId === myUserId.value
-    ) ?? null
-  )
-})
-
-/** 当前行动者对应的**战役角色卡**（拿 `characterId` 去读体力 / 物品 / 技能）。 */
-const currentCharacter = computed<CampaignBoardCharacterView | null>(() => {
-  const participant = currentParticipant.value
-  if (!participant) {
-    return null
-  }
-  return characters.value.find((c) => c.campaignCharacterId === participant.campaignCharacterId) ?? null
-})
 
 /**
  * **战役层当前行动者**（契约 **§57.3 / §57.6**）：`board.currentActorCampaignCharacterId`
@@ -802,7 +737,7 @@ const turnStripHint = computed(() => {
   if (anyTurnOrderSettled.value) {
     return '本回合已全部行动'
   }
-  return battle.value ? '先手未结算' : '行动顺序未排（点「开始战役」）'
+  return '行动顺序未排（点「开始战役」）'
 })
 
 /** 我能操作**某一战役角色卡**的判据（§55.4 与后端 `requireActionPermission` 逐字对齐）。 */
@@ -819,11 +754,6 @@ function canOperateChar(char: CampaignBoardCharacterView | null | undefined): bo
 }
 
 /** 战斗内的行动者：位置以参战者为准（board 的参战者块自带行列）。 */
-const currentPosition = computed<{ rowNo: number | null; colNo: number | null }>(() => ({
-  rowNo: currentParticipant.value?.rowNo ?? null,
-  colNo: currentParticipant.value?.colNo ?? null
-}))
-
 /**
  * 「状态 / 背包 / 装备」三块**只读绑定**的兜底角色（批次 113）。
  *
@@ -838,15 +768,12 @@ const inspectCharacter = computed<CampaignBoardCharacterView | null>(
 /**
  * **面板 / 动作的行动者**（契约 §1.1，批次 112 / 113 收严）：面板的所有读点统一看它。
  *
- * - 有战斗 → 严格回合的当前行动者 {@link currentCharacter}（既有逻辑一行不动）；
- * - 无战斗 → 战役层当前行动者 {@link campaignActor}；**没有就是 null**（行动顺序未排 / 本回合已全部行动）。
+ * = 战役层当前行动者 {@link campaignActor}；**没有就是 null**（行动顺序未排 / 本回合已全部行动）。
  *
  * 用户口径「按行动规则，非角色回合时角色不可行动」——**玩家与 NPC 同一条**：
  * 先由主持人「开始战役」（排行动顺序），再按当前行动者放行。旧实现回落到「我能操作的第一张卡」（谁都能动），已删除。
  */
-const panelActor = computed<CampaignBoardCharacterView | null>(() =>
-  battle.value ? currentCharacter.value : campaignActor.value
-)
+const panelActor = computed<CampaignBoardCharacterView | null>(() => campaignActor.value)
 
 // ---------- （2026-11-24 用户反馈）：店家「查看角色」 ----------
 //
@@ -943,20 +870,16 @@ const ghostActor = computed(() => {
  * 无战斗时也不再走 `PUT /characters/{id}/position`。
  */
 const moverCharacter = computed<CampaignBoardCharacterView | null>(() => {
-  if (battle.value) {
-    return currentCharacter.value
-  }
+  // 2026-12-05 用户口径：回合与行动者判定**只看战役层**，不得再按「有无进行中的战斗」分支。
   const actor = panelActor.value
   return actor && actor.rowNo !== null && actor.colNo !== null ? actor : null
 })
 
 /** 移动的起点（战斗内以参战者块为准；没有进行中的战斗以**移动者**的角色块位置为准）。 */
-const moverPosition = computed<{ rowNo: number | null; colNo: number | null }>(() => {
-  if (battle.value) {
-    return currentPosition.value
-  }
-  return { rowNo: moverCharacter.value?.rowNo ?? null, colNo: moverCharacter.value?.colNo ?? null }
-})
+const moverPosition = computed<{ rowNo: number | null; colNo: number | null }>(() => ({
+  rowNo: moverCharacter.value?.rowNo ?? null,
+  colNo: moverCharacter.value?.colNo ?? null
+}))
 
 /**
  * 行动面板的**行动者位置**（§57.7 第 3 点）：物品 / 技能 / 攻击 / 对话的距离都从这里算。
@@ -964,24 +887,10 @@ const moverPosition = computed<{ rowNo: number | null; colNo: number | null }>((
  * 契约 §1.2：无战斗时按**面板行动者** {@link panelActor}（先手未结算时它有值）；
  * 有战斗时保持契约 §57.7 的战役层口径不动（战斗内距离判定不在本批范围）。
  */
-const panelActorPosition = computed<{ rowNo: number | null; colNo: number | null }>(() => {
-  if (battle.value) {
-    // 战斗内位置以**参战者块**为准（与 moverPosition 同口径）：角色块可能没有坐标，
-    // 参战者块才带本场地图上的行列。
-    const pc = currentPosition.value
-    if (typeof pc.rowNo === 'number' && typeof pc.colNo === 'number') {
-      return { rowNo: pc.rowNo, colNo: pc.colNo }
-    }
-    return {
-      rowNo: campaignActor.value?.rowNo ?? null,
-      colNo: campaignActor.value?.colNo ?? null
-    }
-  }
-  return {
-    rowNo: panelActor.value?.rowNo ?? null,
-    colNo: panelActor.value?.colNo ?? null
-  }
-})
+const panelActorPosition = computed<{ rowNo: number | null; colNo: number | null }>(() => ({
+  rowNo: panelActor.value?.rowNo ?? null,
+  colNo: panelActor.value?.colNo ?? null
+}))
 
 /**
  * 「能不能由我来操作当前行动者」（**§55.4 收紧后的口径**）。
@@ -997,72 +906,32 @@ const panelActorPosition = computed<{ rowNo: number | null; colNo: number | null
  * ⚠️ 与差别会在**演示战役**上直接显形：当前行动者是玩家卡时，店家视角的面板
  * **不再可用**，只给「代打」入口（§55.5）。这正是本批要修的行为。
  */
-const canOperateActor = computed(() => {
-  const participant = currentParticipant.value
-  if (!participant) {
-    return false
-  }
-  // 1. 卡主本人（NPC / 玩家卡同一条）
-  if (!!participant.ownerUserId && participant.ownerUserId === myUserId.value) {
-    return true
-  }
-  // 2. 店家 / 管理员：只操作自己名下的 NPC 卡
-  return (
-    shopMode.value &&
-    participant.characterKind === 'NPC' &&
-    !!participant.ownerUserId &&
-    participant.ownerUserId === myUserId.value
-  )
-})
-
 /**
  * 面板**不可用**的原因（一句话，显示在面板顶部的 info 条里）。空串 = 可用。
  *
  * 注意这里只放"挡住操作的原因"：没有战斗时的说明走 {@link exploreHint}，
  * 否则「可用」与「被挡住」两种状态会在同一条 info 条里混着显示。
  */
+/**
+ * 面板不可用的原因（一句话）。**只按战役层当前行动者判**：
+ * 2026-12-05 用户再次强调「战役回合不存在战斗与非战斗的差异」，因此这里不再读取
+ * `board.battle` 的状态，也不再有「这场战斗已结束只能查看」这类按战斗分支的提示。
+ */
 const panelBlockedReason = computed(() => {
-  const b = battle.value
-  if (!b) {
-    // 契约 §1.2：无战斗时分**三种**情况——不能一律返回空串，
-    // 否则「`turn_order` 已结算、当前是别人的卡」时按钮会弹兜底「当前不能行动」，
-    // 而提示条还写着「任何一张你能操作的卡都可以行动」。
-    const actor = panelActor.value
-    if (!actor) {
-      const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
-      if (!anyTurnOrder) {
-        return '战役还没有开始：请主持人先点「开始战役」；开始后只有当前行动者能行动。'
-      }
-      return '本回合所有角色都已行动（或当前没有可行动的卡）。'
+  const actor = panelActor.value
+  if (!actor) {
+    const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
+    if (!anyTurnOrder) {
+      return '战役还没有开始：请主持人先点「开始战役」；开始后只有当前行动者能行动。'
     }
-    if (!canOperatePanelActor.value) {
-      const who = actor.characterName ?? actor.campaignCharacterId
-      return `还没轮到你（当前行动者：${who}）。`
-    }
-    return ''
+    return '本回合所有角色都已行动（下一回合自动开始）。'
   }
-  if (b.status !== 'ONGOING') {
-    // 用「只能查看」而不是「桌面只读」：2026-11-01 用户明确否掉了"只读"这个自造说法（契约 §64.1），
-    // 这里陈述实际行为——战斗结束后点格子 / 面板按钮都不发请求，只能看。
-    return '这场战斗已经结束：桌面只能查看，不能再发行动。'
-  }
-  if (!currentParticipant.value) {
-    if (initiativeUnresolved.value) {
-      // 先手未结算 → 后端不强制顺序（§54.13），但**我名下没有可操作的参战卡**才真的动不了
-      return shopMode.value
-        ? '先手未结算：还没决定行动顺序。你名下没有可操作的 NPC 卡（代打玩家卡请用「代打」入口）。'
-        : '先手未结算：还没决定行动顺序。你在这个战役里没有在用的角色卡。'
-    }
-    return '本回合所有角色都已行动（下一次行动会自动进入下一回合）。'
-  }
-  if (!canOperateActor.value) {
-    const who = currentParticipant.value.characterName ?? currentParticipant.value.campaignCharacterId
-    // 代打已开启（§55.5）→ 面板**可用**，不再回「不能操作」（否则提示条与按钮状态自相矛盾，验证者 P3-2）
+  if (!canOperatePanelActor.value) {
+    const who = actor.characterName ?? actor.campaignCharacterId
     if (hostingOnce.value && canHostForCurrent.value) {
       return ''
     }
-    // 店家 / 管理员面前，当前行动者是**玩家的卡** → §55.4：不能直接操作，只能走「代打」入口。
-    if (shopMode.value && auth.isShop.value) {
+    if (shopMode.value && auth.isShop.value && !!actor.ownerUserId && actor.ownerUserId !== myUserId.value) {
       return `当前行动者是玩家的卡（${who}）：主持人不能直接替玩家操作——要代打请点「代打（会记日志）」。`
     }
     return `还没轮到你（当前行动者：${who}）。`
@@ -1086,14 +955,11 @@ const panelBlockedReason = computed(() => {
  * 战役层没有战斗可结算时该说「行动顺序」；其余行为不变。
  */
 const exploreHint = computed(() => {
-  if (battle.value) {
-    return ''
-  }
   const round = boardRoundNo.value === null ? '—' : String(boardRoundNo.value)
   const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
   const canMove = '点地面格子可移动当前行动者（走战役层「移动」，途经格的增减益会触发），绿色是可达格。'
   if (!campaignActor.value && !anyTurnOrder) {
-    return `第 ${round} 回合 · 行动顺序未排：这个战役没有进行中的战斗；请先点「开始战役」，开始后只有当前行动者能行动（非角色回合时角色不可行动）。${canMove}`
+    return `第 ${round} 回合 · 行动顺序未排：请先点「开始战役」，开始后只有当前行动者能行动（非角色回合时角色不可行动）。${canMove}`
   }
   if (!campaignActor.value) {
     return `第 ${round} 回合 · 本回合已全部行动：等下一回合开始后再行动。${canMove}`
@@ -1139,30 +1005,17 @@ const canOperatePanelActor = computed(
  * 就是合法的。所以「代打已开启」时面板同样可用——否则「代打」入口会变成一个按下去什么也做不了的
  * 死按钮。真正的闸门仍在后端（`hosting: true` → 放行 + 写审计）。
  */
-const panelEnabled = computed(() => {
-  if (!battle.value) {
-    return !!panelActor.value
-  }
-  if (battle.value.status !== 'ONGOING' || !currentParticipant.value) {
-    return false
-  }
-  return canOperateActor.value || (hostingOnce.value && canHostForCurrent.value)
-})
-
 /**
- * **统一「面板行动者可操作」**（§57.7 第 3 点）：去掉「与 battle 的与运算」——
- * 有战斗按既有严格回合 / 代打判；无战斗按**面板行动者** {@link panelActor} 是否可由我操作判
+ * **统一「面板行动者可操作」**（§57.7 第 3 点）：一律按**面板行动者** {@link panelActor} 是否可由我操作判
  * （`canOperateChar` 与后端 `requireActionPermission` 逐字对齐；先手未结算时它回落到我的卡，
  * 契约 §1.2）。
  */
 const actorOperable = computed(() => {
   // 契约 §75.4 第 2 条：鬼魂态优先——面板行动者生命值 ≤ 0 时**只可结束回合**，
   // 移动 / 使用物品 / 使用技能 / 攻击 / 对话五个入口一律不可用（后端同样回 409 / 40916）。
+  // 2026-12-05：不再按有无战斗分支，统一按战役层行动者判。
   if (ghostActor.value) {
     return false
-  }
-  if (battle.value) {
-    return panelEnabled.value
   }
   return canOperatePanelActor.value
 })
@@ -1238,7 +1091,7 @@ const saidThisRound = computed(() => {
  * 对话（SAY）：**不再要求邻格**（修，冒烟第 85 条实测复现）。
  *
  * 后端契约 §54.6 里 `targetCampaignCharacterId` 对 `SAY` 是**可选**的——不给就只是一句独白
- * （`BattleService` 的 say 分支写明「目标可选：给了才校验」）。旧实现按「邻格有没有人」决定
+ * （战役层 say 分支写明「目标可选：给了才校验」）。旧实现按「邻格有没有人」决定
  * 按钮可用性，等于把一个合法的无目标对话锁掉：演示战役两张卡走开之后「对话」就永久禁用。
  * 现在口径：**能动就能说话**；想对某个人说就选目标（选了才校验邻格）。
  *
@@ -1299,15 +1152,10 @@ const isMyTurn = computed(() => {
 /** 画布棋子：**全部角色都画**（用户原话「NPC 与玩家角色都应该在地图上」）。 */
 const tokens = computed<BoardCanvasToken[]>(() => {
   const out: BoardCanvasToken[] = []
-  const battleMap = new Map<string, CampaignBoardParticipantView>()
-  for (const participant of battle.value?.participants ?? []) {
-    battleMap.set(participant.campaignCharacterId, participant)
-  }
   for (const char of characters.value) {
-    // 位置：战斗中优先用参战者块（它才是本场地图上的真值），否则用角色块的字段
-    const participant = battleMap.get(char.campaignCharacterId)
-    const rowNo = participant ? participant.rowNo : char.rowNo
-    const colNo = participant ? participant.colNo : char.colNo
+    // 位置一律取 /board 的角色块（战役层没有「参战者块」这一层了）
+    const rowNo = char.rowNo
+    const colNo = char.colNo
     if (rowNo === null || colNo === null) {
       continue
     }
@@ -1317,7 +1165,7 @@ const tokens = computed<BoardCanvasToken[]>(() => {
       characterName: char.characterName,
       characterKind: char.characterKind,
       ownerUserId: char.ownerUserId,
-      combatStatus: participant?.combatStatus ?? char.combatStatus,
+      combatStatus: char.combatStatus,
       // （契约 §5 / §6.3）：立绘地址由 `/board` 的 characters[] 带出来（参战者块也带一份，
       // 但角色块本来就是全量，所以只读它）。缺字段（老后端）时按 null 处理 → 3D 只画胶囊体。
       portraitUrl: char.portraitUrl ?? null,
@@ -1326,7 +1174,7 @@ const tokens = computed<BoardCanvasToken[]>(() => {
       speechBubbleText: char.speechBubbleText ?? null,
       rowNo,
       colNo,
-      isCurrent: !!currentParticipant.value && currentParticipant.value.campaignCharacterId === char.campaignCharacterId,
+      isCurrent: campaignActor.value?.campaignCharacterId === char.campaignCharacterId,
       isMine: mine(char)
     })
   }
@@ -1543,10 +1391,7 @@ interface TargetCandidate {
 
 /** 行动者（施放者）的战役角色卡 ID：目标 = 自己时跳过距离判定。
  *  契约 §1.2：无战斗按**面板行动者**（先手未结算时它有值）；有战斗保持战役层口径不动。 */
-const selfCampaignCharacterId = computed(() => {
-  const actor = battle.value ? campaignActor.value : panelActor.value
-  return actor?.campaignCharacterId ?? ''
-})
+const selfCampaignCharacterId = computed(() => panelActor.value?.campaignCharacterId ?? '')
 
 /** 本战役全部角色卡（物品 / 技能 / 对话候选来源；是否含自己由各入口决定）。 */
 const targetPool = computed<TargetCandidate[]>(() =>
@@ -1972,17 +1817,6 @@ const sayTargetCandidates = computed<TargetCandidate[]>(() => {
  * 战斗内位置以**参战者块**为准（那是本场地图上的真值，§54.5），无战斗时用角色块。
  */
 const attackPool = computed<TargetCandidate[]>(() => {
-  const b = battle.value
-  if (b) {
-    return (b.participants ?? [])
-      .filter((p) => p.participantStatus !== 'LEFT')
-      .map((p) => ({
-        campaignCharacterId: p.campaignCharacterId,
-        characterName: p.characterName,
-        rowNo: p.rowNo,
-        colNo: p.colNo
-      }))
-  }
   return characters.value
     .filter((c) => c.status === 'ACTIVE')
     .map((c) => ({
@@ -2179,23 +2013,14 @@ const effectTargets = computed<TargetCandidate[]>(() => {
     return []
   }
   // 战斗内分支 = 本场未退出的参战者；战役层分支 = 本战役在用角色卡（与后端同一口径）。
-  const pool: TargetCandidate[] = battle.value
-    ? (battle.value.participants ?? [])
-        .filter((p) => p.participantStatus !== 'LEFT')
-        .map((p) => ({
-          campaignCharacterId: p.campaignCharacterId,
-          characterName: p.characterName,
-          rowNo: p.rowNo,
-          colNo: p.colNo
-        }))
-    : characters.value
-        .filter((char) => char.status === 'ACTIVE')
-        .map((char) => ({
-          campaignCharacterId: char.campaignCharacterId,
-          characterName: char.characterName,
-          rowNo: char.rowNo,
-          colNo: char.colNo
-        }))
+  const pool: TargetCandidate[] = characters.value
+    .filter((char) => char.status === 'ACTIVE')
+    .map((char) => ({
+      campaignCharacterId: char.campaignCharacterId,
+      characterName: char.characterName,
+      rowNo: char.rowNo,
+      colNo: char.colNo
+    }))
   return pool
     .filter((char) => {
       const distance = chebyshev(char, point)
@@ -2468,7 +2293,7 @@ watch(
  * **内部流水类型**的界面文案。
  *
  * 为什么放在前端、不进字典：`TRANSFER_CHAPTER` 是「主持人换章落位」这条链路的**内部流水标记**，
- * 它不是可配置的业务码值（不进 `BattleActionTypes.ALL`、通用动作端点也不接受它），
+ * 它不是可配置的业务码值（不进 `CAMPAIGN_ACTION_TYPE`、通用动作端点也不接受它），
  * 放进字典反而会让「字典里有 = 能当动作发」这个误解成真。这里只解决**别给用户看英文**。
  */
 const INTERNAL_ACTION_LABELS: Record<string, string> = {
@@ -2484,7 +2309,6 @@ const actionRows = computed(() =>
       ...action,
       typeLabel:
         dict.label('CAMPAIGN_ACTION_TYPE', action.actionType) ||
-        dict.label('BATTLE_ACTION_TYPE', action.actionType) ||
         INTERNAL_ACTION_LABELS[action.actionType] ||
         action.actionType,
       actorLabel: campaignCharacterName(action.actorCampaignCharacterId),
@@ -2525,9 +2349,6 @@ const weaponUsedThisRound = computed(() => {
 /** 角色状态行（位置 / 战斗状态 / 是否我的）。 */
 const characterRows = computed(() =>
   characters.value.map((char) => {
-    const participant = (battle.value?.participants ?? []).find(
-      (p) => p.campaignCharacterId === char.campaignCharacterId
-    )
     return {
       ...char,
       isMine: mine(char),
@@ -2535,10 +2356,10 @@ const characterRows = computed(() =>
       combatLabel: char.combatStatus ? dict.label('CAMPAIGN_COMBAT_STATUS', char.combatStatus) : '—',
       statusLabel: dict.label('CAMPAIGN_CHARACTER_STATUS', char.status) || char.status,
       coordLabel: char.rowNo === null || char.colNo === null ? '未放位' : `(${char.rowNo}, ${char.colNo})`,
-      initiativeLabel: participant?.initiativeOrder === null || participant?.initiativeOrder === undefined
+      initiativeLabel: char.turnOrder === null || char.turnOrder === undefined
         ? '—'
-        : String(participant.initiativeOrder),
-      isCurrent: !!currentParticipant.value && currentParticipant.value.campaignCharacterId === char.campaignCharacterId
+        : String(char.turnOrder),
+      isCurrent: campaignActor.value?.campaignCharacterId === char.campaignCharacterId
     }
   })
 )
@@ -2752,7 +2573,7 @@ function onChapterChange(): void {
 }
 
 /**
- * 行动流水（契约 §57.4）：读口已从 `/battles/{id}/actions` 迁到战役层
+ * 行动流水（契约 §57.4）：读口在战役层
  * `/campaigns/{id}/actions`——**无进行中战斗时也有记录**（回合与行动都归战役层）。
  *
  * 批次 146（契约 §138.3）起带可选 `roundNo` / `keyword`：只读 {@link appliedActionQuery}，
@@ -2871,12 +2692,6 @@ function resetDialogueQuery(): void {
  * 返回 `null` = 字段在但值为空（没有该卡的体力列）→ 同样兜底。
  */
 function boardStaminaOf(campaignCharacterId: string): number | null | undefined {
-  const participant = (battle.value?.participants ?? []).find(
-    (p) => p.campaignCharacterId === campaignCharacterId
-  )
-  if (participant && participant.staminaPoint !== undefined) {
-    return participant.staminaPoint
-  }
   const char = characters.value.find((c) => c.campaignCharacterId === campaignCharacterId)
   if (char && char.staminaPoint !== undefined) {
     return char.staminaPoint
@@ -2892,12 +2707,6 @@ function boardStaminaOf(campaignCharacterId: string): number | null | undefined 
  * 战斗内先取参战者块，否则取角色块。
  */
 function boardMaxStaminaOf(campaignCharacterId: string): number | null | undefined {
-  const participant = (battle.value?.participants ?? []).find(
-    (p) => p.campaignCharacterId === campaignCharacterId
-  )
-  if (participant && participant.maxStaminaPoint !== undefined) {
-    return participant.maxStaminaPoint
-  }
   const char = characters.value.find((c) => c.campaignCharacterId === campaignCharacterId)
   if (char && char.maxStaminaPoint !== undefined) {
     return char.maxStaminaPoint
@@ -3229,11 +3038,7 @@ function setMode(next: PanelMode): void {
     if (next === 'move') {
       const pos = moverPosition.value
       if (pos.rowNo === null || pos.colNo === null) {
-        ElMessage.warning(
-          battle.value
-            ? '这个行动者在这张图上没有位置记录：不能移动（战斗内位置以参战者块为准）。'
-            : '这张卡还没放到图上：等主持人安排站位（换章落位）后再移动'
-        )
+        ElMessage.warning('这张卡还没放到图上：等主持人安排站位（换章落位）后再移动')
         return
       }
     }
@@ -3292,8 +3097,7 @@ async function runAction(fn: () => Promise<void>): Promise<void> {
 
 /**
  * 发一次回合动作（契约 §58）：动作唯一入口在战役层，战斗只作为上下文
- * （有战斗时把 `battleId` 一并带上，由服务端校验它确实是本战役进行中的那一场）。
- * 请求体共用 `BattleActionRequest` 形状（`actorCampaignCharacterId` 等字段名不变）。
+ * 请求体字段见 {@link campaignApi.act}（`actorCampaignCharacterId` 等字段名不变）。
  *
  * 批次 77 / 契约 §2：`pathCells` = **途经格**（不含起点、含终点，顺序 = 行走顺序），仅 MOVE 使用；
  * 后端校验后以它为准（允许比最短路径更长的合法绕行），缺省时后端按 8 邻最短路径算（AI / 旧调用方兼容）。
@@ -3323,18 +3127,12 @@ async function submitAction(body: {
   hosting?: boolean
 }): Promise<CampaignActionView> {
   // （§57.4）：动作一律发到**战役层**端点；战斗内动作由服务端按「本战役进行中的战斗」判定，
-  // 请求体带 `battleId` 只是给服务端校验（不信任它）。
-  return campaignApi.act(campaignId.value, { ...body, battleId: battle.value?.battleId })
+  return campaignApi.act(campaignId.value, body)
 }
 
 /** 本次行动的**行动者 campaignCharacterId**（战斗内 = 当前行动者；无战斗 = 面板行动者 `panelActor`，
  *  契约 §1.2：先手未结算时它回落到我可操作的那张卡，动作才发得出去）。 */
-const actorCampaignCharacterId = computed(() => {
-  if (battle.value) {
-    return currentParticipant.value?.campaignCharacterId ?? ''
-  }
-  return panelActor.value?.campaignCharacterId ?? ''
-})
+const actorCampaignCharacterId = computed(() => panelActor.value?.campaignCharacterId ?? '')
 
 // 行动者变了（换回合 / 换卡）→ 冷却列表跟着换；不在技能模式时不白读（进技能模式会再读一次）。
 watch(actorCampaignCharacterId, () => {
@@ -3469,7 +3267,7 @@ function prepareMove(rowNo: number, colNo: number): void {
  * 变成「先瞬移、再倒着走」。所以顺序固定为「请求 → 动画 → 刷新」，动画期间保留路径高亮。
  *
  * **批次 77 / 契约 §4**：桌面移动**统一**走战役层 `POST /campaigns/{id}/actions`（`actionType = MOVE`），
- * 战斗只是上下文（`battleId` 由 {@link submitAction} 按当前战斗带上）。批次 65 局部 §1.6 的
+ * 批次 65 局部 §1.6 的
  * 「无战斗走 `PUT /characters/{id}/position`」分支**已删除**——位置端点只服务站位 / 放位 / 离场 /
  * 地图编辑放移 NPC。
  *
@@ -3825,11 +3623,9 @@ function detailPairText(current: number | null | undefined, max: number | null |
 
 function characterDetailRows(campaignCharacterId: string): DetailRow[] {
   const char = characters.value.find((c) => c.campaignCharacterId === campaignCharacterId) ?? null
-  const participant =
-    (battle.value?.participants ?? []).find((p) => p.campaignCharacterId === campaignCharacterId) ?? null
-  const rowNo = participant?.rowNo ?? char?.rowNo ?? null
-  const colNo = participant?.colNo ?? char?.colNo ?? null
-  const initiative = participant?.initiativeOrder ?? char?.turnOrder ?? null
+  const rowNo = char?.rowNo ?? null
+  const colNo = char?.colNo ?? null
+  const initiative = char?.turnOrder ?? null
   return [
     { key: 'name', label: '名称', value: char?.characterName ?? campaignCharacterId },
     { key: 'kind', label: '类别', value: dict.label('CHARACTER_KIND', char?.characterKind) || '—' },
@@ -3847,7 +3643,7 @@ function characterDetailRows(campaignCharacterId: string): DetailRow[] {
     {
       key: 'combat',
       label: '战斗状态',
-      value: dict.label('CAMPAIGN_COMBAT_STATUS', participant?.combatStatus ?? char?.combatStatus) || '—'
+      value: dict.label('CAMPAIGN_COMBAT_STATUS', char?.combatStatus) || '—'
     },
     {
       key: 'initiative',
@@ -4251,9 +4047,7 @@ async function doSay(): Promise<void> {
  */
 const roundActionCount = computed(() => {
   const roundNo = boardRoundNo.value
-  const actorKey = battle.value
-    ? currentParticipant.value?.campaignCharacterId
-    : panelActor.value?.campaignCharacterId
+  const actorKey = panelActor.value?.campaignCharacterId
   if (roundNo === null || !actorKey) {
     return 0
   }
@@ -4288,7 +4082,7 @@ async function doEndTurn(): Promise<void> {
     return
   }
   await runAction(async () => {
-    // （契约 §58）：`END_TURN` 也走战役层动作入口（有战斗时带 battleId）
+    // （契约 §58）：`END_TURN` 也走战役层动作入口
     await submitAction({
       actionType: 'END_TURN',
       actorCampaignCharacterId: actorId,
@@ -4490,7 +4284,7 @@ watch(
 // 不能残留上一张卡的武器，也不能等到用户点开模式才加载）。
 // **回执不清**：换人往往正是上一次行动的结果，抹掉回执等于让人看不见刚做了什么。
 watch(
-  () => [currentParticipant.value?.participantId ?? '', panelActor.value?.campaignCharacterId ?? ''] as const,
+  () => panelActor.value?.campaignCharacterId ?? '',
   () => {
     resetPanel()
     // 提前丢掉上一张卡的武器选择（立即消掉"用别人武器算距离"的窗口期）；
@@ -4514,11 +4308,7 @@ const actionLogEmptyText = computed(() => {
   if (appliedActionQuery.value.roundNo !== null || appliedActionQuery.value.keyword) {
     return '没有符合筛选条件的行动记录：换个回合或关键词再查一次，或点「重置」看全部。'
   }
-  if (!battle.value) {
-    // 陈述实际行为，不给状态起名字（/ 契约 ①：用户否决了自造术语）
-    return '还没有行动记录：战斗内行动与「结束回合」都会记在这里。'
-  }
-  return '这场战斗还没有行动记录。'
+  return '还没有行动记录：行动与「结束回合」都会记在这里。'
 })
 
 /**
@@ -4711,26 +4501,9 @@ const dialogueEmptyText = computed(() => {
           @open-detail="openTurnRosterDetail"
         >
           <template #trailing>
-            <!--
-              先手未结算的**独立**标记（§54.13 / §56.5 修订 4）。
-              为什么不能只靠回合条文案：那时 `currentParticipant` 会回落到一张可操作的卡，
-              回合条恒显示「轮到 X」——「先手未结算」这件事就只能靠这条 tag 表达出来
-              （验证者 P2-1：首版这句提示永远不显示）。
-            -->
-            <el-tag v-if="battle && initiativeUnresolved" size="small" type="info" data-testid="board-initiative-note">
-              先手未结算（不强制顺序）
-            </el-tag>
             <!-- 「轮到我」的强提示（玩家模式专用；店家恒可操作，所以不对店家亮） -->
             <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" data-testid="board-my-turn">
               轮到你了，请行动
-            </el-tag>
-            <el-tag
-              v-if="battle"
-              size="small"
-              :type="battle.status === 'ONGOING' ? 'success' : 'info'"
-              data-testid="board-battle-status"
-            >
-              {{ dict.label('BATTLE_STATUS', battle.status) || battle.status }}
             </el-tag>
             <!--
               批次 85（契约 §82 / D107）：这张地图是**怎么选出来的**。
@@ -4784,10 +4557,8 @@ const dialogueEmptyText = computed(() => {
     </el-card>
 
     <!--
-      批次 52（§57.7 第 2 点）：战斗台独立页已删，主持动作（建战斗 / 加参战者 / 结算先手 /
-      施加增益 / 中途退出 / 结束战斗）并入桌面「主持」区，testid 前缀 board-host-。
-      **这一块不依赖地图**：没有地图时「建战斗」由面板自己禁用并写明原因（判据在 §57.7 之前就有）。
-      只对店家 / 管理员出现（战斗写接口店家专属）。
+      主持区（批次 52 / 148）：只保留与战斗无关的主持工具——换章落位 / 开始战役 / 视野共享。
+      只对店家 / 管理员出现。
     -->
     <el-card v-if="board && shopMode" class="panel-card" data-testid="board-host-card">
       <!--
@@ -4843,9 +4614,6 @@ const dialogueEmptyText = computed(() => {
         </el-text>
       </div>
       <el-tabs data-testid="board-host-tabs">
-        <el-tab-pane label="主持" name="host">
-          <CampaignBattleHostPanel :campaign-id="campaignId" @changed="loadBoard" />
-        </el-tab-pane>
         <!-- 批次 148（契约 §140.4 / 业务规则 §84 R2）：把指定 NPC 的视野共享给玩家。 -->
         <el-tab-pane label="视野共享" name="vision">
           <div data-testid="board-host-vision">
@@ -4944,10 +4712,10 @@ const dialogueEmptyText = computed(() => {
           右键棋子 / 格子 / 建筑格可「查看详情」（只读，数据来自桌面聚合）
         </el-text>
 
-        <div v-if="!battle" class="explore-bar">
+        <div class="explore-bar">
           <!-- 批次 111（契约 §103 / 业务规则 §55）：玩家不再有「站位」入口——放位由主持人安排 -->
           <el-text size="small" type="info">
-            没有进行中的战斗：点地面格子可移动你名下的角色。站位由主持人安排；NPC 的放位在「地图编辑 → 放 NPC」。
+            点地面格子可移动你名下的角色。站位由主持人安排；NPC 的放位在「地图编辑 → 放 NPC」。
           </el-text>
         </div>
       </el-card>
@@ -4972,7 +4740,7 @@ const dialogueEmptyText = computed(() => {
             <div class="card-head-right">
               <el-text size="small" type="info" data-testid="board-action-count">{{ actionRows.length }} 条</el-text>
               <el-button size="small" data-testid="board-dialogue-open" @click="openDialogueDialog">对话</el-button>
-              <el-button size="small" :loading="actionsLoading" :disabled="!battle" data-testid="board-action-refresh" @click="loadActions">
+              <el-button size="small" :loading="actionsLoading" data-testid="board-action-refresh" @click="loadActions">
                 刷新
               </el-button>
             </div>
@@ -5016,7 +4784,7 @@ const dialogueEmptyText = computed(() => {
         <div v-if="actionRows.length > 0" class="log-list" data-testid="board-action-log">
           <div v-for="row in actionRows" :key="row.actionId" class="log-item" data-testid="board-action-row">
             <div class="log-head">
-              <el-tag size="small" :style="dict.color('BATTLE_ACTION_TYPE', row.actionType) ? { backgroundColor: dict.color('BATTLE_ACTION_TYPE', row.actionType), borderColor: dict.color('BATTLE_ACTION_TYPE', row.actionType), color: '#fff' } : {}">
+              <el-tag size="small" :style="dict.color('CAMPAIGN_ACTION_TYPE', row.actionType) ? { backgroundColor: dict.color('CAMPAIGN_ACTION_TYPE', row.actionType), borderColor: dict.color('CAMPAIGN_ACTION_TYPE', row.actionType), color: '#fff' } : {}">
                 {{ row.typeLabel }}
               </el-tag>
               <span class="log-actor">{{ row.actorLabel }}</span>

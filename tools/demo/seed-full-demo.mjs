@@ -704,9 +704,13 @@ async function main() {
     const cardName = PREFIX + (p.loginName === 'demo_player' ? '调查员·林' : '抄书人·祁')
     const mine = await get('/api/characters?scope=mine', token).catch(() => [])
     let card = byName(Array.isArray(mine) ? mine : [], 'characterName', cardName)
+    // 玩家卡建卡必须带**五项属性**：不带 → 数值列全 NULL → 生命值 0 → 战役里是「鬼魂」态。
+    // 额度 = 10 + 5 × max(0, 等级 − 1)，等级固定 1 → 10 点，且每项不得低于种族值。
+    const playerAttrs = buildAttrs(raceAttrById.get(raceId(0)), 1,
+      { strength: 2, constitution: 3, spirit: 3, agility: 1, charm: 1 })
     if (!card) {
       card = await post('/api/characters', {
-        characterName: cardName, gender: 'F', raceId: raceId(0)
+        characterName: cardName, gender: 'F', raceId: raceId(0), level: 1, ...playerAttrs
       }, token)
       stats.created++
     } else {
@@ -1056,29 +1060,9 @@ async function main() {
     stats.skipped.push('商店标价：' + e.message.slice(0, 120))
   }
 
-  // 进行中的战斗：把两名 NPC 摆到第一章的图上，建战斗 + 参战者 + 先手
-  try {
-    const arena = mapIds[0]
-    const fighters = [npcIds[0], npcIds[1]]
-    for (const id of fighters) {
-      if (await onMap(arena, id)) continue
-      const spot = await freeSpot(arena, takenSpots)
-      await put('/api/characters/' + id + '/position', { mapId: arena, ...spot })
-    }
-    let battle = byName(await get('/api/campaigns/' + campaignId + '/battles'), 'status', 'ONGOING')
-    if (!battle) {
-      battle = await post('/api/campaigns/' + campaignId + '/battles', { mapId: arena })
-      for (let i = 0; i < fighters.length; i++) {
-        try {
-          await post('/api/battles/' + battle.battleId + '/participants',
-            { campaignCharacterId: npcCampaignCharacterIds[i] })
-        } catch (e) { /* 已参战 */ }
-      }
-      await post('/api/battles/' + battle.battleId + '/initiative', {})
-    }
-  } catch (e) {
-    stats.skipped.push('战斗：' + e.message.slice(0, 140))
-  }
+  // 2026-12-05 用户裁定：战斗功能整体删除（接口与测试一并删），造数不再建战斗。
+  // （战斗造数块已于 2026-12-05 按用户裁定删除：战斗功能整体下线，接口与测试一并删除。）
+
 
   console.log('\n完成：新建 ' + stats.created + ' 项，复用 ' + stats.reused + ' 项')
   console.log('剧本：' + scenarioId)

@@ -373,7 +373,6 @@ const COLOR_REACHABLE = 0x22c55e
 const COLOR_EFFECT = 0xf97316
 /** 本次移动路径：与可达格用不同色，一眼能分清「能走」与「要走这条」。 */
 const COLOR_PATH = 0x2563eb
-const COLOR_BUILDING = 0xc7d2fe
 const COLOR_BUILDING_DESTROYED = 0xcbd5e1
 
 /**
@@ -618,7 +617,7 @@ function rebuildScene(): void {
      *
      * 抽成函数是因为要跑两遍：第一遍数格子定 InstancedMesh 的 count，第二遍才填矩阵与颜色。
      */
-    function highlightColorOf(key: string, passable: number): number | null {
+    function highlightColorOf(key: string): number | null {
       if (pathSet.has(key)) {
         // 路径优先于可达格（同一格可能两色都命中；用户当前关心的是「要走这条」）
         return COLOR_PATH
@@ -630,9 +629,8 @@ function rebuildScene(): void {
       if (reachableSet.has(key)) {
         return COLOR_REACHABLE
       }
-      if (passable !== 1) {
-        return COLOR_BLOCKED
-      }
+      // 2026-12-05 用户反馈：不可通行格（如水 / 障碍）不能整格涂成灰——地形本身是信息。
+      // 这里不再把 passable !== 1 当成高亮色；改为「照常画地形 + 另加一层半透明蒙层」。
       return null
     }
 
@@ -640,6 +638,7 @@ function rebuildScene(): void {
     //    （InstancedMesh 的 count 建时就要定死）。
     const typeCounts = new Map<string, number>()
     let highlightCount = 0
+    let blockedCount = 0
     let hiddenCount = 0
     let exploredCount = 0
     for (let rowNo = 0; rowNo < props.rowCount; rowNo++) {
@@ -656,12 +655,15 @@ function rebuildScene(): void {
         const key = `${rowNo}:${colNo}`
         const cell = cellMap.get(key)
         // 已探索格不做高亮（可达格 / 路径 / 作用范围只对当前可见格有意义）。
-        if (fogState === 2 && highlightColorOf(key, cell?.passable ?? 1) !== null) {
+        if (fogState === 2 && highlightColorOf(key) !== null) {
           highlightCount += 1
           continue
         }
         const cellType = cell?.cellType ?? DEFAULT_CELL_TYPE
         typeCounts.set(cellType, (typeCounts.get(cellType) ?? 0) + 1)
+        if ((cell?.passable ?? 1) !== 1) {
+          blockedCount += 1
+        }
       }
     }
 
@@ -724,6 +726,22 @@ function rebuildScene(): void {
       )
       scene.add(exploredMesh)
     }
+    // 不可通行蒙层（2026-12-05）：地形照画，这一层只做「走不过去」的视觉标记。
+    let blockedMesh: import('three').InstancedMesh | null = null
+    if (blockedCount > 0) {
+      blockedMesh = new THREE_.InstancedMesh(
+        cellGeo,
+        new THREE_.MeshBasicMaterial({
+          color: COLOR_BLOCKED,
+          transparent: true,
+          opacity: 0.42,
+          depthWrite: false
+        }),
+        blockedCount
+      )
+      scene.add(blockedMesh)
+    }
+    let blockedCursor = 0
     let hiddenCursor = 0
     let exploredCursor = 0
 
@@ -744,7 +762,7 @@ function rebuildScene(): void {
         dummy.updateMatrix()
         const key = `${rowNo}:${colNo}`
         const cell = cellMap.get(key)
-        const highlight = fogState === 2 ? highlightColorOf(key, cell?.passable ?? 1) : null
+        const highlight = fogState === 2 ? highlightColorOf(key) : null
         if (highlight !== null) {
           if (highlightMesh) {
             highlightMesh.setMatrixAt(highlightCursor, dummy.matrix)
@@ -765,6 +783,13 @@ function rebuildScene(): void {
         mesh.setMatrixAt(index, dummy.matrix)
         color.setHex((rowNo + colNo) % 2 === 0 ? shadeEven : shadeOdd)
         mesh.setColorAt(index, color)
+        if (fogState === 2 && (cell?.passable ?? 1) !== 1 && blockedMesh) {
+          // 蒙层抬高一点，避免与地面共面闪烁；地形贴图仍可见
+          dummy.position.set(worldX(colNo), 0.07, worldZ(rowNo))
+          dummy.updateMatrix()
+          blockedMesh.setMatrixAt(blockedCursor, dummy.matrix)
+          blockedCursor += 1
+        }
         if (fogState === 1 && exploredMesh) {
           // 压暗层单独一块薄板，位置与地面错开（避免共面闪烁）。
           dummy.position.set(worldX(colNo), FOG_PLANE_Y, worldZ(rowNo))
@@ -775,6 +800,9 @@ function rebuildScene(): void {
       }
     }
 
+    if (blockedMesh) {
+      blockedMesh.instanceMatrix.needsUpdate = true
+    }
     for (const mesh of typeMeshes.values()) {
       mesh.instanceMatrix.needsUpdate = true
       if (mesh.instanceColor) {
@@ -827,14 +855,24 @@ function rebuildScene(): void {
 
   // 建筑：按落位格子抬高的方块
   for (const building of props.buildings) {
-    const baseColor =
-      building.status === 'DESTROYED' ? COLOR_BUILDING_DESTROYED : COLOR_BUILDING
-    const mat = new THREE_.MeshLambertMaterial({ color: baseColor })
     for (const cell of building.cells) {
       // （批次 148 / 契约 §140.5）未探索格上的建筑不画；已探索格照画轮廓（被压暗层压暗）。
       if (fog.stateAt(cell.rowNo, cell.colNo) === 0) {
         continue
       }
+      // 2026-12-05 用户反馈：建筑格要显示它自己的**地图格类型**（贴图优先、字典色兜底），
+      // 不能整栋楼共用一种灰。贴图与地面共用同一份缓存（释放由 sharedCellTextures 管）。
+      const cellType = cell.cellType ?? DEFAULT_CELL_TYPE
+      const destroyed = building.status === 'DESTROYED'
+      const texture = cellTextures.get(cellType)
+      const mat = texture
+        ? new THREE_.MeshLambertMaterial({
+            map: texture,
+            color: destroyed ? 0x9aa4b2 : 0xffffff
+          })
+        : new THREE_.MeshLambertMaterial({
+            color: destroyed ? COLOR_BUILDING_DESTROYED : cellTypeColor(cellType)
+          })
       const geo = new THREE_.BoxGeometry(0.9, 0.5, 0.9)
       const mesh = new THREE_.Mesh(geo, mat)
       mesh.position.set(worldX(cell.colNo), 0.31, worldZ(cell.rowNo))

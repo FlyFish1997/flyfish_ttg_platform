@@ -13,12 +13,6 @@ import type {
   AiOverrideRequest,
   AiPersonaView,
   AttributeDeltas,
-  BattleBuffApplyRequest,
-  BattleBuffView,
-  BattleDetailView,
-  BattleFinishView,
-  BattleParticipantView,
-  BattleView,
   BookshelfDetailView,
   BookshelfView,
   BuildingDetailView,
@@ -1119,17 +1113,13 @@ export const campaignApi = {
   /**
    * **战役层行动**（契约 **§57.4**）：`POST /api/campaigns/{campaignId}/actions`。
    *
-   * 无论有没有进行中的战斗都发到这里（回合真源是战役层）。请求体沿用 `BattleActionRequest` 形状，
-   * 多一个可选 `battleId`——战斗内动作由服务端按「该战役进行中的战斗」判定，**不信任请求体**；
-   * 无进行中战斗时不传 `battleId`（此时没有 battleId 可用）。
+   * 六类行动一律发到这里（回合唯一的真源在战役层）。
    */
   act: (
     campaignId: string,
     body: {
       actionType: 'MOVE' | 'SKILL_DAMAGE' | 'ITEM_USE' | 'SKILL_CAST' | 'WEAPON_DAMAGE' | 'SAY' | 'END_TURN'
       actorCampaignCharacterId: string
-      /** 战斗内动作可选传；服务端按该战役进行中的战斗校验（给了必须是本场，否则 40000）。 */
-      battleId?: string
       toRowNo?: number
       toColNo?: number
       targetCampaignCharacterId?: string
@@ -1768,76 +1758,6 @@ export const campaignCharacterApi = {
 }
 
 /**
- * 战斗（契约 **§16**；§38 追加 3 个端点：增益查询 / 施加、中途退出，`finish` 加可选结果）。
- * **写接口全部是「该战役的店家 / 管理员」**（`@PreAuthorize` → 玩家调拿 `40300`），
- * 读接口登录即可、按战役可见性判（增益查询玩家也能读）。
- *
- * ⚠️ **战斗控制台界面本批支持 `MOVE` / `ITEM_USE` / `SKILL_CAST`**（§39.3）：
- * `ITEM_USE` 用新请求字段 `characterItemId`、`SKILL_CAST` 用既有 `skillId`，两者都要求
- * `targetCampaignCharacterId`。`SKILL_DAMAGE`（伤害）仍只留位——本批只做**增益型施放**、不产伤害；
- * `WEAPON_DAMAGE` 此后起就返回 `40000`。
- */
-export const battleApi = {
-  /** 建战斗：`mapId` 必须是**该战役所用剧本**下章节的地图，否则 `40407`。 */
-  create: (campaignId: string, mapId: string) =>
-    http.post<BattleView>(`/api/campaigns/${campaignId}/battles`, { mapId }),
-
-  list: (campaignId: string) => http.get<BattleView[]>(`/api/campaigns/${campaignId}/battles`),
-
-  /** 详情：战斗 + 参战者（含先手顺序）。 */
-  get: (battleId: string) => http.get<BattleDetailView>(`/api/battles/${battleId}`),
-
-  /** 加参战者：只能加**本战役里「在用」**的角色卡；重复加 → `40918`。 */
-  addParticipant: (battleId: string, campaignCharacterId: string) =>
-    http.post<BattleParticipantView>(`/api/battles/${battleId}/participants`, { campaignCharacterId }),
-
-  /** 结算先手顺序（**可重复调用**，重算覆盖）。 */
-  initiative: (battleId: string) =>
-    http.post<BattleParticipantView[]>(`/api/battles/${battleId}/initiative`),
-
-  /** 进入下一回合：`roundNo + 1`，全体参战者体力点与职业点回满，**增益剩余回合递减**（§38.4）。 */
-  nextRound: (battleId: string) => http.post<BattleView>(`/api/battles/${battleId}/rounds/next`),
-
-  /**
-   * 结束战斗（契约 §38.3 此后起**加可选结果**）：body `{result?}`，
-   * `result` ∈ 字典 `BATTLE_RESULT` 四值（否则 `40000`）；**缺省 / 为空 → `ABORTED`**。
-   *
-   * 写 `status = FINISHED`、`ended_at`、`result`，并按 §38.7 结算经验（`ABORTED` 不结算）；
-   * 已结束 → `40917`。响应是 {@link BattleFinishView}（比 `BattleView` 多 `expAwards`）。
-   */
-  finish: (battleId: string, result?: string) =>
-    http.post<BattleFinishView>(`/api/battles/${battleId}/finish`, result ? { result } : {}),
-
-  // ---------- （契约 §38.3）：增益 / 中途退出 ----------
-
-  /**
-   * 本场战斗的增益列表（按 `createdAt` 升序）。**战斗可见者**可读（玩家也能读）；
-   * 不可见 → `40412`。`remainingRounds = 0` 的行**保留但不生效**（§38.4 约定 2）。
-   */
-  buffs: (battleId: string) => http.get<BattleBuffView[]>(`/api/battles/${battleId}/buffs`),
-
-  /**
-   * 施加一条增益（**该战役店家 / 管理员**）。战斗必须进行中（`40917`）；
-   * 目标必须是本战斗**在战**参战者（不在 → `40413`、已退出 → `40935`）；
-   * `attrCode` 取字典 `CHAR_ATTR` 启用项、`modifierValue` 非 0 且 |值| ≤ 999、
-   * `sourceType` ∈ `BATTLE_BUFF_SOURCE`、`sourceId` 对应定义真实存在且启用
-   * （物品不存在 / 停用 → `40415`；技能不存在 / 停用 → `40423`——`40422` 是天赋不存在）、`remainingRounds` 1~99（否则 `40000`）。
-   * （§52.5）：body / 视图多可选 `firstStrike`（0/1，缺省 0）；`1` 且 `remainingRounds > 0`
-   * 时，**先手重算**会把该参战者排进「必然先手」组（§52.3 第 4 路）。
-   */
-  applyBuff: (battleId: string, body: BattleBuffApplyRequest) =>
-    http.post<BattleBuffView>(`/api/battles/${battleId}/buffs`, body),
-
-  /**
-   * **中途退出**（该战役店家 / 管理员）：战斗必须进行中（`40917`）；参战者必须属于本战斗
-   * （`40413`）；**已退出 → `40935`**。置 `participant_status = LEFT`、`left_round = 当前回合号`；
-   * **行动记录保留**。返回更新后的 `BattleParticipantView`。
-   */
-  leaveParticipant: (battleId: string, participantId: string) =>
-    http.post<BattleParticipantView>(`/api/battles/${battleId}/participants/${participantId}/leave`)
-}
-
-/**
  * 物品定义（契约 **§26.2**；写权限 **§53.3** 放宽）。
  *
  * 权限（此后起）：**4 个写端点 `SHOP_OR_ADMIN`**，但店家只能改 / 启停**自己创建的**物品
@@ -2284,13 +2204,13 @@ export const aiApi = {
    * `characterId` 必须是**该战役店家名下的 NPC 卡**且**已绑定人格**（否则 `40000`）；
    * 该战役未开启托管 / 后端配置项未就绪 → `40941`；已有待审决策 → `40942`。
    */
-  trigger: (campaignId: string, body: { characterId: string; battleId?: string; roundNo?: number }) =>
+  trigger: (campaignId: string, body: { characterId: string; roundNo?: number }) =>
     http.post<AiDecisionDetailView>(`/api/campaigns/${campaignId}/ai/decisions`, body),
 
   /** 决策列表（摘要）：`status` 缺省时后端返回**全部**（页面默认筛 `PENDING_REVIEW`）。 */
   decisions: (
     campaignId: string,
-    query: { status?: string; characterId?: string; battleId?: string } = {}
+    query: { status?: string; characterId?: string } = {}
   ) => {
     const qs = new URLSearchParams()
     if (query.status) {
@@ -2298,9 +2218,6 @@ export const aiApi = {
     }
     if (query.characterId) {
       qs.set('characterId', query.characterId)
-    }
-    if (query.battleId) {
-      qs.set('battleId', query.battleId)
     }
     const suffix = qs.toString()
     return http.get<AiDecisionView[]>(`/api/campaigns/${campaignId}/ai/decisions${suffix ? `?${suffix}` : ''}`)

@@ -1528,45 +1528,6 @@ export interface CampaignBoardCharacterView {
   skills: CharacterSkillView[]
 }
 
-/** 进行中战斗的一个**参战者**（位置由后端拼好，前端不再 join 位置表）。 */
-export interface CampaignBoardParticipantView {
-  participantId: string
-  campaignCharacterId: string
-  characterName: string | null
-  characterKind: string | null
-  /**
-   * （契约 §5）：**生效**立绘地址（永不为 `null`）。
-   *
-   * 参战者块**只加生效值、不加 `portraitIsDefault`**——桌面只需要能画，不需要区分默认 / 自定义。
-   */
-  portraitUrl: string
-  ownerUserId: string | null
-  combatStatus: string | null
-  /** 字典 `BATTLE_PARTICIPANT_STATUS`：`ACTIVE` / `LEFT`。 */
-  participantStatus: string | null
-  /** 先手顺序；未结算先手为 `null`（§54.3：此时不强制顺序）。 */
-  initiativeOrder: number | null
-  rowNo: number | null
-  colNo: number | null
-  /** 剩余体力（同 {@link CampaignBoardCharacterView.staminaPoint}；参战者块也带一份）。 */
-  staminaPoint?: number | null
-  /** 体力上限（同上）。 */
-  maxStaminaPoint?: number | null
-}
-
-/** 桌面上的**进行中战斗**（没有进行中战斗时整个字段为 `null`）。 */
-export interface CampaignBoardBattleView {
-  battleId: string
-  status: string
-  roundNo: number | null
-  /**
-   * 当前行动者（§54.3 的「严格回合」）：参战者里本回合**尚未行动**、按 `initiativeOrder`
-   * 升序的第一个；**先手未结算 / 全员已行动时可能是 `null`**——前端据此提示，不要自己猜。
-   */
-  currentActorParticipantId: string | null
-  participants: CampaignBoardParticipantView[]
-}
-
 /**
  * 桌面章节下拉里的一项（契约 **§64.2**，`/board` 的 `chapters[]`）。
  *
@@ -1629,7 +1590,6 @@ export interface CampaignBoardView {
   cells: CampaignBoardCellView[]
   buildings: CampaignBoardBuildingView[]
   characters: CampaignBoardCharacterView[]
-  battle: CampaignBoardBattleView | null
   /**
    * **战役层回合号**（契约 **§57.6**）：回合的唯一真源，从 1 起。
    * 无论有没有进行中的战斗都照常显示「第 N 回合」。
@@ -2686,132 +2646,6 @@ export interface FixedBuildingHealthView {
   combatStatus: string
 }
 
-// ---------- 战斗（契约 §16，前端首次消费）----------
-
-/**
- * 一场战斗（§16.2）。
- *
- * `randomSeed` 进响应是有意的（测试要能读到它）：界面上只读展示，**不要让用户编辑**。
- * 「不适用的字段一律 `null`」是后端纪律，所以这里的整型全部可空。
- */
-export interface BattleView {
-  battleId: string
-  campaignId: string
-  mapId: string
-  /** 字典 `BATTLE_STATUS` 的码值（文案走字典）。 */
-  status: string
-  roundNo: number | null
-  randomSeed: number | null
-  startedAt: string | null
-  endedAt: string | null
-  /**
-   * 结果（契约 **§38.3**）：字典 `BATTLE_RESULT` 的码值
-   * （`NPC_WIN` / `PLAYER_WIN` / `DRAW` / `ABORTED`）；**进行中为 `null`**。
-   */
-  result: string | null
-  createdAt: string | null
-  updatedAt: string | null
-}
-
-/**
- * 参战者（§16.2 + §38.3）：`characterName` 与 `combatStatus` 由后端派生；
- * `initiativeOrder` 结算先手前为 `null`。
- */
-export interface BattleParticipantView {
-  participantId: string
-  battleId: string
-  campaignCharacterId: string
-  characterName: string | null
-  combatStatus: string | null
-  initiativeOrder: number | null
-  /**
-   * 加入时的回合号（§38.3）：`0` = 战斗开始前就在名单里（第 1 回合即可行动）；
-   * `N` = 第 N 回合中途加入（**从第 N+1 回合起**可行动，本回合发起行动 → `40936`）。
-   */
-  joinRound: number | null
-  /** 参战状态，字典 `BATTLE_PARTICIPANT_STATUS`：`ACTIVE` 在战 / `LEFT` 已退出。 */
-  participantStatus: string | null
-  /** 退出时的回合号；未退出为 `null`。 */
-  leftRound: number | null
-  createdAt: string | null
-}
-
-/**
- * 一条战斗增益（契约 **§38.3** `BattleBuffView`）。
- *
- * 口径（§38.4）：`remainingRounds > 0` 才参与「有效属性」计算；`= 0` 的行**不生效、行保留**
- * （不物理删除）。`attrCode` 取字典 `CHAR_ATTR`（只作用于五项属性，不是生命 / 精神 / 体力点数）。
- * （契约 §52.3 第 4 路 / §52.5）：多一个 `firstStrike`——本场 `remainingRounds > 0` 且
- * `firstStrike = 1` 的增益行，会让该参战者在**先手重算**时进入「必然先手」组。
- */
-export interface BattleBuffView {
-  buffId: string
-  battleId: string
-  participantId: string
-  campaignCharacterId: string
-  characterName: string | null
-  /** 字典 `CHAR_ATTR`：STRENGTH / CONSTITUTION / SPIRIT / AGILITY / CHARM。 */
-  attrCode: string
-  /** 修正值（整数、带符号；非 0 且绝对值 ≤ 999）。 */
-  modifierValue: number
-  /** 字典 `BATTLE_BUFF_SOURCE`：`SKILL` 技能 / `ITEM` 物品。 */
-  sourceType: string
-  /** 来源定义 ID（技能 ID / 物品 ID，必须真实存在且启用）。 */
-  sourceId: string
-  /** 剩余回合（1~99；每次进入新回合递减，下限 0）。 */
-  remainingRounds: number
-  /** 必然先手（契约 §52.3 第 4 路）：`1` = 本增益声明必然先手、`0`（缺省）= 不声明。 */
-  firstStrike?: number | boolean | null
-  createdAt: string | null
-}
-
-/** 给一场战斗里的在战参战者施加一条增益的请求体（契约 §38.3 的 body；加 `firstStrike`）。 */
-export interface BattleBuffApplyRequest {
-  targetCampaignCharacterId: string
-  attrCode: string
-  modifierValue: number
-  sourceType: string
-  sourceId: string
-  remainingRounds: number
-  /** 必然先手（契约 **§52.5**）：可选、缺省 0，只收 0 / 1；前端始终显式提交。 */
-  firstStrike?: number
-}
-
-/**
- * 一条经验结算结果（契约 §38.3 `ExpAwardView`）。
- *
- * （批次 84 / 契约 §81.1）起经验到账**不再自动升级**：`levelsGained` / `professionLevelsGained`
- * 恒为 `0`，等级不变；升级改由战役桌面「状态」页的手动「升级」按钮触发（见 {@link CharacterGrowthView}）。
- */
-export interface ExpAwardView {
-  campaignCharacterId: string
-  characterId: string
-  characterName: string | null
-  /** 本次发放的经验（含等级差修正；`max(0, 基数 + 修正)`）。 */
-  expAwarded: number
-  /** 结算后的角色经验（`T_CHARACTER.exp`）。 */
-  expNow: number
-  /** 结算后的角色等级（批次 84 起不再自动升级，所以 = 结算前的等级）。 */
-  levelAfter: number
-  /** 本次自动升级了几级（批次 84 起恒 `0`）。 */
-  levelsGained: number
-  /** 结算后的职业等级；**无职业 → `null`**。 */
-  professionLevelAfter: number | null
-  /** 职业轨自动升了几级（批次 84 起恒 `0`）/ **无职业 → `null`**。 */
-  professionLevelsGained: number | null
-}
-
-/**
- * 结束战斗的响应（契约 **§38.3** `BattleFinishView` = `BattleView` 全部字段 + `expAwards`）。
- *
- * `expAwards` 是**结算时在战（ACTIVE）的全部参战者**每人一行；`ABORTED` 不结算 → 空数组。
- * 自动判定（§38.6）在同一事务里结束战斗，但它的响应仍是 `BattleActionView`——
- * 所以页面**只有本页结束**时才拿得到这个字段。
- */
-export interface BattleFinishView extends BattleView {
-  expAwards: ExpAwardView[]
-}
-
 /**
  * 手动经验补发（只加）的响应（契约 §38.3 `ExpAdjustView`）。
  *
@@ -2940,11 +2774,6 @@ export interface CharacterProgressView {
   maxStaminaPoint: number | null
 }
 
-/** 战斗详情 = 战斗（10 个字段摊平）+ 参战者。 */
-export interface BattleDetailView extends BattleView {
-  participants: BattleParticipantView[]
-}
-
 /**
  * 一次移动**途经格触发的增减益**（契约 **§2 / 批次 77 D97**；MOVE 回执 `triggeredBuffs[]` 的元素）。
  *
@@ -2962,55 +2791,9 @@ export interface TriggeredBuffView {
   remainingRounds: number | null
 }
 
-/** 一次行动的结果（§16.2）：不适用本行动的字段都是 `null`——界面上显示为「—」，不要当 0。 */
-export interface BattleActionView {
-  actionId: string
-  battleId: string
-  roundNo: number | null
-  /**
-   * 字典 `BATTLE_ACTION_TYPE`：`MOVE` / `SKILL_DAMAGE` / `ITEM_USE`（新增）/
-   * `SKILL_CAST`（新增）/ `WEAPON_DAMAGE`（新增，契约 §44）/
-   * `SAY`（新增，契约 §54.6：对话，内容在 `sayText`）。
-   */
-  actionType: string
-  actorParticipantId: string | null
-  targetParticipantId: string | null
-  fromRowNo: number | null
-  fromColNo: number | null
-  toRowNo: number | null
-  toColNo: number | null
-  staminaCost: number | null
-  skillId: string | null
-  /**
-   * `ITEM_USE` 使用的物品定义 ID（契约 **§39.3**）；
-   * `WEAPON_DAMAGE` 使用的武器定义 ID（契约 **§44.3**；空手为 `null`）；**其它行动一律 `null`**。
-   * 对应的物品名由界面用物品定义列表映射（本视图不带名称）。
-   */
-  itemId: string | null
-  hitValue: number | null
-  hitRoll: number | null
-  isHit: number | null
-  damageValue: number | null
-  healthBefore: number | null
-  healthAfter: number | null
-  /**
-   * **对话内容**（契约 **§54.6**）：只有 `SAY` 行动有值（trim 后 1~500 字）；
-   * 其它行动一律 `null`（不要当空串显示）。
-   */
-  sayText: string | null
-  createdAt: string | null
-  /**
-   * **本次移动途经格触发的增减益**（契约 **§2 / 批次 77**）：只有 `MOVE` 有值——
-   * 没触发任何格增减益时是**空数组**，其它行动为 `null`（「不适用字段一律 null」同一纪律）。
-   * 老后端没有该字段 → `undefined`，消费方一律 `?? []`。
-   */
-  triggeredBuffs?: TriggeredBuffView[] | null
-}
-
 /**
  * **战役层行动记录**（契约 **§57.4**）：`T_CAMPAIGN_ACTION` 是唯一写入口，
- * 无论有没有进行中的战斗都记录到战役层。字段形状与 `BattleActionView` 同构，
- * 差别在 `battleId` 可空（无战斗动作不填）与 `roundNo` 是战役层回合号。
+ * `roundNo` 是战役层回合号。
  */
 export interface CampaignActionView {
   actionId: string
@@ -3047,9 +2830,8 @@ export interface CampaignActionView {
    * **本次移动途经格触发的增减益**（契约 **§2 / 批次 77**）：只有 `MOVE` 有值
    * （无触发 = 空数组），其它行动为 `null`。
    *
-   * 为什么也在这份类型上：`POST /campaigns/{id}/actions` 的响应实体与
-   * {@link BattleActionView} 是同一形状（`endpoints.campaignApi.act` 按战役层视图标注），
-   * 所以 `triggeredBuffs` 在运行期就出现在这个字段上——桌面移动提示读的就是它。
+   * 为什么也在这份类型上：`POST /campaigns/{id}/actions` 的响应实体就是它，
+   * 所以 `triggeredBuffs` 在运行期出现在这个字段上——桌面移动提示读的就是它。
    */
   triggeredBuffs?: TriggeredBuffView[] | null
 }

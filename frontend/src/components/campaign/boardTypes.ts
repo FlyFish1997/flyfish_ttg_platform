@@ -22,7 +22,8 @@ export interface BoardCanvasBuilding {
   mapBuildingId: string
   buildingName: string | null
   status: string
-  cells: Array<{ rowNo: number; colNo: number; isEntrance: number | null }>
+  // 建筑格带着自己的**地图格类型**（批次 149 用户反馈：建筑格要显示地形，不能统一灰）
+  cells: Array<{ rowNo: number; colNo: number; isEntrance: number | null; cellType?: string | null }>
 }
 
 /** 一枚棋子：**位置必须非空**——没放位的角色不在图上画（页面前置过滤）。 */

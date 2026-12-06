@@ -750,6 +750,7 @@ function draw(): void {
     building: BoardCanvasBuilding
     name: boolean
     entrance: boolean
+    cellType: string | null
   }> = []
   for (const [key, entry] of buildingIndex.value) {
     const parts = key.split(':')
@@ -768,7 +769,9 @@ function draw(): void {
       building: entry.building,
       // 建筑名只在代表格上写一次（否则一栋 3×3 会把同一个名字画 9 遍）
       name: entry.representative,
-      entrance: cell?.isEntrance === 1
+      entrance: cell?.isEntrance === 1,
+      // 2026-12-05 用户反馈：建筑格要显示它自己的**地图格类型**，不能全画成一种灰
+      cellType: cell?.cellType ?? null
     })
   }
   blocks.sort((a, b) => a.y - b.y)
@@ -777,7 +780,7 @@ function draw(): void {
     if (fog.stateAt(item.rowNo, item.colNo) === 0) {
       continue
     }
-    drawBuildingBlock(ctx, item.x, item.y, item.building, item.name)
+    drawBuildingBlock(ctx, item.x, item.y, item.building, item.name, item.cellType)
     if (item.entrance) {
       drawEntranceMark(ctx, item.x, item.y - elevation.value)
     }
@@ -821,13 +824,19 @@ function drawBuildingBlock(
   cx: number,
   cy: number,
   building: BoardCanvasBuilding,
-  name: boolean
+  name: boolean,
+  cellType: string | null
 ): void {
   const hw = halfW.value
   const hh = halfH.value
   const lift = elevation.value
   const destroyed = building.status === 'DESTROYED'
-  const base = buildingColor(building.status)
+  // 建筑格按自己的地形类型取色；没有类型（历史数据）才回落到「建筑状态色」
+  const base = destroyed
+    ? buildingColor(building.status)
+    : cellType
+      ? cellColor(cellType)
+      : buildingColor(building.status)
   const topY = cy - lift
 
   // 左 / 右侧壁（用底色压暗，模拟侧面）

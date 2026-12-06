@@ -2371,49 +2371,9 @@ public class BattleService {
         }
         requireCampaignActionPermission(campaign, viewerId, actor, Boolean.TRUE.equals(request.hosting()));
 
-        String battleId = resolveActionBattleId(campaignId, request.battleId(),
-                request.actorCampaignCharacterId());
-
-        // 战斗内：行动者就是这一场的参战者 → 战斗语义（命中 / 伤害需要它）
-        if (battleId != null && findParticipant(battleId, actor.campaignCharacterId()) != null) {
-            BattleEntity battle = requireBattle(battleId);
-            requireOngoing(battle);                                            // 40917
-            ParticipantRef participant = requireParticipant(battleId, actor.campaignCharacterId());
-            requireActable(participant, battle);                                // 40935 / 40936
-            // （契约 §75.4 第 2 条）鬼魂闸：生效生命值 ≤ 0 的行动者只可 END_TURN（40916）。
-            // 排在 requireFightable **之前**：0 血行动者因此拿到「只能结束回合」这条明确提示，
-            // 而不是笼统的「不可战斗」——两者同一错误码，判序仍与契约 §57.4（40916 先于 40948）一致。
-            requireGhostCanOnlyEndTurn(campaignId, actor.campaignCharacterId(), actionType);
-            requireFightable(participant, actionType);                          // 40916（END_TURN 放行）
-            requireCampaignCurrentActor(campaignId, actor.campaignCharacterId()); // 40948
-            BattleDtos.BattleActionView view = switch (actionType) {
-                case BattleActionTypes.MOVE -> move(battle, participant, request);
-                case BattleActionTypes.SKILL_DAMAGE -> skillDamage(battle, participant, request);
-                case BattleActionTypes.WEAPON_DAMAGE -> weaponDamage(battle, participant, request);
-                case BattleActionTypes.ITEM_USE -> itemUse(battle, participant, request);
-                case BattleActionTypes.SKILL_CAST -> skillCast(battle, participant, request);
-                case BattleActionTypes.SAY -> say(battle, participant, request);
-                case BattleActionTypes.END_TURN -> endTurn(battle, participant);
-                default -> throw new BizException(ErrorCode.PARAM_INVALID,
-                        "actionType 只接受 " + BattleActionTypes.ALL + "，收到 " + actionType);
-            };
-            // （批次 118）：`SKILL_CAST` 一次施放可能带伤害——带伤害的技能即使本次多目标里第一条
-            // 未命中（回执 `damageValue` 为空）也要让胜负判定跑一遍，否则范围技能首目标未命中、
-            // 其余目标命中时战斗不会收尾；纯增益施放（damage_value = 0）仍不触发。
-            boolean skillCastDealsDamage = BattleActionTypes.SKILL_CAST.equals(actionType)
-                    && (view.damageValue() != null || skillCastService.hasDamageValue(request.skillId()));
-            boolean damageAction = BattleActionTypes.SKILL_DAMAGE.equals(actionType)
-                    || BattleActionTypes.WEAPON_DAMAGE.equals(actionType)
-                    || skillCastDealsDamage;
-            if (damageAction) {
-                tryAutoFinish(battle, viewerId);                                // §38.6 / §44.3
-            }
-            maybeAdvanceCampaignRound(campaignId);
-            return view;
-        }
-
-        // 无进行中的战斗（或行动者不在这一场里）：动作落在战役层，`battle_id` 落 `null`
-        // （契约 §75.4 第 2 条）鬼魂闸在本分支同样成立（两个分支都要有，且只有这一份实现）
+        // 2026-12-05 用户裁定：整个战斗功能删除（含接口与测试）。动作一律落在战役层——
+        // 不再解析 / 创建 / 匹配任何战斗记录，命中与伤害走战役层公式。
+        // （契约 §75.4 第 2 条）鬼魂闸：0 血行动者只可 END_TURN（40916）；只有这一份实现。
         requireGhostCanOnlyEndTurn(campaignId, actor.campaignCharacterId(), actionType);  // 40916
         requireCampaignCurrentActor(campaignId, actor.campaignCharacterId());   // 40948
         CampaignActionContext context = campaignActionContext(campaignId, actor.campaignCharacterId());

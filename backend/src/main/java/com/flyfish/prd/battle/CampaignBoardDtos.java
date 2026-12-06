@@ -56,7 +56,6 @@ public final class CampaignBoardDtos {
             List<CellView> cells,
             List<BuildingView> buildings,
             List<CharacterView> characters,
-            BoardBattleView battle,
             // ---- （契约 §64.2 / ②.2）：章节切换 ----
             /**
              * **本次展示的地图所在章节号**（批次 85 / D107 起；不再是「请求里的 chapterNo 或默认进度章」）。

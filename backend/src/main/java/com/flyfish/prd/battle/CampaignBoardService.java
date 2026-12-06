@@ -234,7 +234,6 @@ public class CampaignBoardService {
                 map == null ? null : map.colCount(),
                 map == null ? null : map.mapType(),
                 cells, buildings, characters,
-                battleOf(campaignId, map == null ? null : map.mapId()),
                 displayedChapterNo,
                 chaptersOf(campaign.scenarioId(), currentChapterNo),
                 cellBuffs,

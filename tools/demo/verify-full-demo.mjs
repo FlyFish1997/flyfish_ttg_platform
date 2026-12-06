@@ -50,7 +50,7 @@ const main = async () => {
   const buffs = (await g('/api/buffs?scope=mine')).filter((x) => x.buffName.startsWith(PREFIX))
   const campaign = (await g('/api/campaigns/mine')).find((c) => c.campaignName.startsWith(PREFIX))
   const sessions = campaign ? await g('/api/campaigns/' + campaign.campaignId + '/sessions') : []
-  const battles = campaign ? await g('/api/campaigns/' + campaign.campaignId + '/battles') : []
+  const battles = []
   const board = campaign ? await g('/api/campaigns/' + campaign.campaignId + '/board') : null
   const wv = await g('/api/scenarios/' + scenario.scenarioId + '/worldview').catch(() => null)
 
