@@ -10,11 +10,10 @@ import java.util.List;
  *
  * # 形状为什么这样定
  *
- * 契约 §54.5 的字段是**按组列**的（战役 / 地图 / 地形 / 落位 / 角色 / 战斗），并明确
+ * 契约 §54.5 的字段是**按组列**的（战役 / 地图 / 地形 / 落位 / 角色），并明确
  * 「派生字段在服务端拼好；前端不做多接口 join」。落地成 Java 时有两个选择：
  *
- * 1. 全部摊平在顶层 —— 但战役有 `status`、战斗也有 `status`，摊平就撞名；
- * 2. **战役与地图摊平（无撞名）、战斗单独一层（可 `null`）** —— 本形状。
+ * 战役与地图摊平在顶层；战斗功能已整体删除（批次 150 / D168），不再有战斗层。
  *
  * 摊平的 `mapId` 等五项在地图缺失（该章没画图）时**全为 `null`**，不再给一个空对象：
  * 「没有图」与「有一张什么都没画的图」对前端是两件事（§54.10 空态提示「这一节还没有地图」）。
@@ -32,8 +31,6 @@ public final class CampaignBoardDtos {
     /**
      * 整张桌面。
      *
-     * `battle` 为 `null` = 该战役**没有进行中的战斗**（契约 §54.5 末段逐字：无进行中战斗为 `null`）。
-     * 此时 `rowNo` / `colNo` 仍照常给（**没有进行中战斗时也照常给站位**），前端按「无战斗」画法显示。
      */
     public record CampaignBoardView(
             // ---- 战役 ----
@@ -52,7 +49,7 @@ public final class CampaignBoardDtos {
             Integer rowCount,
             Integer colCount,
             String mapType,
-            // ---- 地形 / 落位 / 角色 / 战斗 ----
+            // ---- 地形 / 落位 / 角色 ----
             List<CellView> cells,
             List<BuildingView> buildings,
             List<CharacterView> characters,
@@ -382,48 +379,5 @@ public final class CampaignBoardDtos {
             Integer visionSharedToPlayers) {
     }
 
-    /**
-     * 进行中的那场战斗（契约 §54.5）。
-     *
-     * `currentActorParticipantId` 是**回合引擎**算出来的（`BattleService#currentActorParticipantId`）；
-     * 先手未结算 / 全员本回合已行动时为 `null`（前端提示「先手未结算」，§54.3）。
-     */
-    public record BoardBattleView(
-            String battleId,
-            String status,
-            Integer roundNo,
-            String currentActorParticipantId,
-            List<BoardParticipantView> participants) {
-    }
 
-    /**
-     * 一个参战者（契约 §54.5）：比 `BattleParticipantView` 多两项坐标、多 `ownerUserId` /
-     * `characterKind`——桌面要按阵营上色、按归属决定「玩家能不能自己操作」。
-     */
-    public record BoardParticipantView(
-            String participantId,
-            String campaignCharacterId,
-            String characterName,
-            String characterKind,
-            /**
-             * 立绘**生效值**（契约 §5）：口径与 {@link CharacterView#portraitUrl} 一致。
-             *
-             * 这里**只加生效值、不加 `portraitIsDefault`**：契约 §5 明写"桌面只需要能画"——
-             * 参战者那一层不展示"是否默认"，多一个没人读的布尔只会让人以为它有意义。
-             */
-            String portraitUrl,
-            String ownerUserId,
-            String combatStatus,
-            String participantStatus,
-            Integer initiativeOrder,
-            Integer rowNo,
-            Integer colNo,
-            /**
-             * 当前体力点（经 {@code CharacterStaminaStore} 读，空值按 0）。桌面算**可达格**要它——店家读玩家卡走不了
-             * `GET /characters/{id}/position`（那是卡主专属），所以由本聚合口带出（Lead 2026-10-29 批准）。
-             */
-            Integer staminaPoint,
-            /** 体力上限（同上；等级 / 敏捷空按 0）。 */
-            Integer maxStaminaPoint) {
-    }
 }

@@ -71,28 +71,6 @@ abstract class AbstractApiTest {
         return exchange(HttpMethod.POST, path, body, token);
     }
 
-    /**
-     * **动作的唯一入口**（契约 §58）：按 `battleId` 反查 `campaignId` 得到战役层动作路径。
-     *
-     * 为什么测试也要走这条路：`POST /api/battles/{id}/actions` 已删除，动作只剩战役层一个入口；
-     * 判据要覆盖的就是生产上真正被调用的那条路径。反查走 JDBC 而不是读接口，理由有两个：
-     * 1. 负控用例（匿名 / 别的店家）调读接口本身就会被拒，拿不到 `campaignId`；
-     * 2. 这里要证明的是「同一场战斗的动作行为」，不是再验一次读权限。
-     */
-    protected String actionPathOf(String battleId) {
-        String campaignId = jdbc.queryForObject(
-                "select campaign_id from public.t_battle where battle_id = ?", String.class, battleId);
-        return "/api/campaigns/" + campaignId + "/actions";
-    }
-
-    protected ResponseEntity<Map> postAction(String battleId, Map<String, Object> body, String token) {
-        // 战役里可能同时有多场进行中战斗（测试夹具经常这样），所以显式把 battleId 带上，
-        // 让服务端把动作算进**这一场**而不是「最新那场」。
-        java.util.Map<String, Object> withBattle = new java.util.LinkedHashMap<>(body);
-        withBattle.put("battleId", battleId);
-        return post(actionPathOf(battleId), withBattle, token);
-    }
-
     protected ResponseEntity<Map> put(String path, Map<String, Object> body, String token) {
         return exchange(HttpMethod.PUT, path, body, token);
     }

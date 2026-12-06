@@ -75,9 +75,8 @@ public class AiController {
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<List<AiDtos.DecisionView>> list(@PathVariable String campaignId,
                                                        @RequestParam(required = false) String status,
-                                                       @RequestParam(required = false) String characterId,
-                                                       @RequestParam(required = false) String battleId) {
-        return ApiResponse.ok(aiDecisionService.list(campaignId, CurrentUser.id(), status, characterId, battleId));
+                                                       @RequestParam(required = false) String characterId) {
+        return ApiResponse.ok(aiDecisionService.list(campaignId, CurrentUser.id(), status, characterId));
     }
 
     @GetMapping("/campaigns/{campaignId}/ai/decisions/{decisionId}")

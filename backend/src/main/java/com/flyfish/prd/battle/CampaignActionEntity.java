@@ -8,13 +8,10 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * 战役行动记录。对应 {@code T_CAMPAIGN_ACTION}（契约 §57.2 起替代 {@code T_BATTLE_ACTION}）：
+ * 战役行动记录。对应 {@code T_CAMPAIGN_ACTION}（契约 §57.2 起行动统一记在这里）：
  * 战役层回合里**每一次行动的结果**，无论有没有进行中的战斗。
  *
- * 与旧 {@code T_BATTLE_ACTION} 的差异：
- * - 归属从 {@code battle_id}（必填）改为 {@code campaign_id}（必填）+ {@code battle_id}（可空，
- *   战斗内动作才填）；
- * - 行动者 / 目标从「参战者 ID」改为「**战役角色卡 ID**」——无战斗时也有行动，没有参战者概念。
+ * 归属 = {@code campaign_id}（必填）；行动者 / 目标都是**战役角色卡 ID**——动作只属于战役层。
  *
  * 这张表是「重放与对账」的落点（决策 33）：
  * - **移动**：起止格 + `stamina_cost`；
@@ -36,10 +33,6 @@ public class CampaignActionEntity {
     /** 行动发生时战役的回合号（契约 §57 起回合号是战役层的）。 */
     @Column(name = "ROUND_NO")
     private Integer roundNo;
-
-    /** 所属战斗（该动作发生在战斗内时填写；非战斗内的行动留空）。 */
-    @Column(name = "BATTLE_ID", length = 32)
-    private String battleId;
 
     /** 取字典 {@code CAMPAIGN_ACTION_TYPE}。 */
     @Column(name = "ACTION_TYPE", length = 64)
@@ -133,14 +126,6 @@ public class CampaignActionEntity {
 
     public void setRoundNo(Integer roundNo) {
         this.roundNo = roundNo;
-    }
-
-    public String getBattleId() {
-        return battleId;
-    }
-
-    public void setBattleId(String battleId) {
-        this.battleId = battleId;
     }
 
     public String getActionType() {

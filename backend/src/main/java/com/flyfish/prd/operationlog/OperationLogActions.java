@@ -53,13 +53,13 @@ public final class OperationLogActions {
 
     /**
      * 「物品使用（战斗外）」（D53，契约 §39.4 第 6 条）：**只在战斗外**写操作日志；
-     * 战斗内的使用物品写 `T_BATTLE_ACTION`（不另写日志）。
+     * 使用物品写 `T_CAMPAIGN_ACTION`（不另写日志）。
      */
     public static final String ITEM_USE = "ITEM_USE";
 
     /**
      * 「技能施放（战斗外）」（D53，契约 §39.5 第 6 条）：战斗外只扣点 + 审计，
-     * 不生成增益、不改生命值；战斗内的施放写 `T_BATTLE_ACTION`。
+     * 不生成增益、不改生命值；施放写 `T_CAMPAIGN_ACTION`。
      */
     public static final String SKILL_CAST = "SKILL_CAST";
 
@@ -93,7 +93,7 @@ public final class OperationLogActions {
      * 代打（契约 §55.5）：店家替**别人的卡**（通常是玩家的玩家卡）行动时写一行。
      *
      * 为什么必须留痕：「主持人能替玩家打牌」是**例外**不是本职（用户 2026-10-29 手测指出
-     * 店家不该能操作玩家卡，待办 D76 ②）。`detail` 带 `battleId` / `actorCampaignCharacterId` /
+     * 店家不该能操作玩家卡，待办 D76 ②）。`detail` 带 `campaignId` / `actorCampaignCharacterId` /
      * `actorOwnerUserId`，用于事后回答「这一步是谁的操作」。
      * 字典 `OPERATION_ACTION` 本批**不加码值**（与 §51.3 同一条纪律：动作细分走 `detail`）。
      */

@@ -21,7 +21,7 @@ import java.time.LocalDateTime;
  *
  * ## 唯一的「到期物理删除」表
  *
- * `T_BATTLE_BUFF` / `T_CHARACTER_STATE` 到期是「行保留、`remaining_rounds = 0`」，
+ * `T_CHARACTER_STATE` 到期是「行保留、`remaining_rounds = 0`」，
  * 本表按用户口径（「持续回合为 0 则删除」）**删除行**——这是**刻意的例外**，
  * 理由写在业务规则 §28 R6：战役增减益是短期状态而不是历史记录。代价是没有痕迹（§70.13 第 1 条）。
  *

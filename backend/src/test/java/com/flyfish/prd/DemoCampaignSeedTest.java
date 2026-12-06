@@ -497,16 +497,10 @@ class DemoCampaignSeedTest extends AbstractApiTest {
                 DEMO_ITEM_NAMES.get(2), DEMO_ITEM_NAMES.get(3), ownerUserId);
     }
 
-    /** 把演示战役连同它的战斗 / 场次 / 出勤 / 角色卡 / 成员整块删掉（模拟"此前没有战役"）。 */
+    /** 把演示战役连同它的行动记录 / 场次 / 出勤 / 角色卡 / 成员整块删掉（模拟"此前没有战役"）。 */
     private void deleteDemoCampaignRows() {
         String campaignIds = "(select campaign_id from public.t_campaign where campaign_name = ?)";
-        jdbc.update("delete from public.t_campaign_action where battle_id in "
-                + "(select battle_id from public.t_battle where campaign_id in " + campaignIds + ")",
-                DEMO_CAMPAIGN_NAME);
-        jdbc.update("delete from public.t_battle_participant where battle_id in "
-                + "(select battle_id from public.t_battle where campaign_id in " + campaignIds + ")",
-                DEMO_CAMPAIGN_NAME);
-        jdbc.update("delete from public.t_battle where campaign_id in " + campaignIds,
+        jdbc.update("delete from public.t_campaign_action where campaign_id in " + campaignIds,
                 DEMO_CAMPAIGN_NAME);
         jdbc.update("delete from public.t_session_attendance where session_id in "
                 + "(select session_id from public.t_session where campaign_id in " + campaignIds + ")",

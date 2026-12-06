@@ -31,9 +31,6 @@ public class AiDecisionEntity {
     @Column(name = "CAMPAIGN_ID", length = 32, nullable = false)
     private String campaignId;
 
-    @Column(name = "BATTLE_ID", length = 32)
-    private String battleId;
-
     @Column(name = "CHARACTER_ID", length = 32, nullable = false)
     private String characterId;
 
@@ -142,14 +139,6 @@ public class AiDecisionEntity {
 
     public void setCampaignId(String campaignId) {
         this.campaignId = campaignId;
-    }
-
-    public String getBattleId() {
-        return battleId;
-    }
-
-    public void setBattleId(String battleId) {
-        this.battleId = battleId;
     }
 
     public String getCharacterId() {

@@ -70,7 +70,6 @@ public class CampaignBoardService {
     private static final String CAMPAIGN_CHARACTER_ACTIVE = "ACTIVE";
     private static final String MEMBER_ACTIVE = "ACTIVE";
     private static final String POSITION_ON_MAP = "ON_MAP";
-    private static final String BATTLE_ONGOING = "ONGOING";
     /** 生效落位 = 完好 ∪ 已摧毁（撤下不画，与 PositionService / BattleService 同一口径）。 */
     private static final List<String> ACTIVE_PLACEMENT_STATUSES = List.of("INTACT", "DESTROYED");
 
@@ -749,72 +748,6 @@ public class CampaignBoardService {
 
     // ---------- 战斗 ----------
 
-    /**
-     * 进行中的战斗（§54.5）：没有就 `null`。
-     *
-     * 「进行中」= `status = ONGOING`；一个战役理论上可以有多场，取**最新创建**的那场
-     * （`order by created_at desc` 的第一条）——桌面只有一个「当前战斗」的位置。
-     * `currentActorParticipantId` 走 `BattleService#currentActorParticipantId`（回合引擎的唯一实现）。
-     */
-    private CampaignBoardDtos.BoardBattleView battleOf(String campaignId, String mapId) {
-        List<String> battleIds = jdbc.queryForList(
-                "select battle_id from public.t_battle where campaign_id = ? and status = ?"
-                        + " order by created_at desc, battle_id",
-                String.class, campaignId, BATTLE_ONGOING);
-        if (battleIds.isEmpty()) {
-            return null;
-        }
-        String battleId = battleIds.get(0);
-        Integer roundNo = jdbc.queryForObject(
-                "select round_no from public.t_battle where battle_id = ?", Integer.class, battleId);
-        List<CampaignBoardDtos.BoardParticipantView> participants = participantsOf(battleId, mapId);
-        return new CampaignBoardDtos.BoardBattleView(
-                battleId, BATTLE_ONGOING, roundNo,
-                battleService.currentActorParticipantId(battleId), participants);
-    }
-
-    private List<CampaignBoardDtos.BoardParticipantView> participantsOf(String battleId, String mapId) {
-        List<ParticipantRow> rows = jdbc.query(
-                "select p.participant_id, p.campaign_character_id, p.initiative_order, p.participant_status,"
-                        + " cc.character_id, cc.combat_status, c.character_name, c.character_kind, c.user_id,"
-                        + " c.portrait_url, c.gender, r.race_name"
-                        + " from public.t_battle_participant p"
-                        + " left join public.t_campaign_character cc"
-                        + "   on cc.campaign_character_id = p.campaign_character_id"
-                        + " left join public.t_character c on c.character_id = cc.character_id"
-                        // （契约 §5）：立绘解析要种族名，仍然在**这一次查询**里带出来（不逐行回调）
-                        + " left join public.t_race r on r.race_id = c.race_id"
-                        + " where p.battle_id = ?"
-                        + " order by case when p.initiative_order is null then 1 else 0 end,"
-                        + "   p.initiative_order, p.created_at, p.participant_id",
-                (rs, rowNum) -> new ParticipantRow(
-                        rs.getString("participant_id"), rs.getString("campaign_character_id"),
-                        rs.getString("character_id"), rs.getString("character_name"),
-                        rs.getString("character_kind"), rs.getString("user_id"),
-                        rs.getString("combat_status"), rs.getString("participant_status"),
-                        rs.getObject("initiative_order", Integer.class),
-                        rs.getString("portrait_url"), rs.getString("gender"), rs.getString("race_name")),
-                battleId);
-        List<CampaignBoardDtos.BoardParticipantView> views = new ArrayList<>(rows.size());
-        for (ParticipantRow row : rows) {
-            PositionRef position = mapId == null ? null : positionOf(row.characterId(), mapId);
-            // （D95 双轨）：参战者体力同样按「战役角色」读——NPC 读副本、玩家读实际卡。
-            CharacterStaminaStore.Stamina stamina =
-                    staminaStore.ofByCampaignCharacter(row.campaignCharacterId());
-            views.add(new CampaignBoardDtos.BoardParticipantView(
-                    row.participantId(), row.campaignCharacterId(), row.characterName(),
-                    row.characterKind(),
-                    DefaultAssets.portraitUrl(row.raceName(), row.gender(), row.portraitUrl()),
-                    row.ownerUserId(), row.combatStatus(),
-                    // 历史行 participant_status 为 NULL → 一律显示「在战」（与 BattleService 同口径）
-                    row.participantStatus() == null ? BattleParticipantStatuses.ACTIVE : row.participantStatus(),
-                    row.initiativeOrder(),
-                    position == null ? null : position.rowNo(),
-                    position == null ? null : position.colNo(),
-                    stamina.current(), stamina.cap()));
-        }
-        return views;
-    }
 
     /** 角色在指定地图上的 `ON_MAP` 位置行；没有则 `null`（与 `BattleService#positionOf` 同判据）。 */
     private PositionRef positionOf(String characterId, String mapId) {
@@ -875,12 +808,6 @@ public class CampaignBoardService {
     private record RoundActionRow(String actorCampaignCharacterId, CampaignActionRow action) {
     }
 
-    private record ParticipantRow(String participantId, String campaignCharacterId, String characterId,
-                                  String characterName, String characterKind, String ownerUserId,
-                                  String combatStatus, String participantStatus, Integer initiativeOrder,
-                                  // （契约 §5）：参战者那一层同样要画立绘，三列同 CharacterRow
-                                  String portraitUrl, String gender, String raceName) {
-    }
 
     private record PositionRef(Integer rowNo, Integer colNo) {
     }

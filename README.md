@@ -2,7 +2,9 @@
 
 前后端分离系统。后端 Spring Boot + Maven + H2（文件模式）；前端 Vue 3 + Vite。
 
-> **当前状态：批次 150**：**删除战斗功能**（用户 2026-12-05 裁定：「整个删除，并且删除所谓的战斗接口和测试」）——契约 §142。落成：① 桌面「主持」页签与 `CampaignBattleHostPanel.vue` 删除；② `BattleController` 全部战斗端点下线（`/api/campaigns/{id}/battles`、`/api/battles/**`），`/board` 不再有 `battle` 字段；③ 动作一律按战役层结算，前端不再按「有无战斗」分支（行动者/回合/提示只看战役层）；④ 需战斗夹具的 23 个测试文件删除（测试数 1662 → 1233），冒烟由 155 条裁到 126 条（最终 126 条全绿）；⑤ 战斗数据表与内部引擎暂留，删表与测试改写记为欠账（契约 §142.2）。
+> **当前状态：批次 151**：**战斗表与残留代码彻底删除 + 覆盖重写**（D168 / D169 清零）——契约 §143。落成：① 删 `T_BATTLE` / `T_BATTLE_PARTICIPANT` / `T_BATTLE_BUFF` 三表与 9 个实体 / Repository / 状态类，公开表 85 → 82、字段 1112 → 1070；② 删 `T_CAMPAIGN_ACTION.battle_id` 与 `T_AI_DECISION.battle_id`；③ `BattleService` 5257 → 3366 行，只余战役层动作引擎；AI 合法动作只剩 `SAY` / `NARRATE` / `END_TURN`，自动轮转只做叙事；④ 补回被删测试覆盖：新增 11 个测试文件 / 46 条战役层用例；⑤ 后端 **1275 条全绿**、schema `--check` 3 条通过、前端 build 0、冒烟 126 条 0 失败、演示库 seed/verify 0。
+>
+> **历史基线：批次 150**：**删除战斗功能**（用户 2026-12-05 裁定：「整个删除，并且删除所谓的战斗接口和测试」）——契约 §142。落成：① 桌面「主持」页签与 `CampaignBattleHostPanel.vue` 删除；② `BattleController` 全部战斗端点下线（`/api/campaigns/{id}/battles`、`/api/battles/**`），`/board` 不再有 `battle` 字段；③ 动作一律按战役层结算，前端不再按「有无战斗」分支（行动者/回合/提示只看战役层）；④ 需战斗夹具的 23 个测试文件删除（测试数 1662 → 1233），冒烟由 155 条裁到 126 条（最终 126 条全绿）；⑤ 战斗数据表与内部引擎暂留，删表与测试改写记为欠账（契约 §142.2）。
 >
 > **历史基线：批次 148**：**角色视野距离 + 战役桌面迷雾 + 视野共享**（D167）——契约 §140 / 业务规则 §84。用户口径：「1、角色新增【视野距离】属性……默认距离为5，角色详情中不可修改。2、战役桌面超过视野距离的位置加上迷雾滤镜。3、玩家间的视野可以共享，店家可以选择是否将指定NPC的视野共享给玩家。」落成：① `T_CHARACTER.vision_range` + `T_CAMPAIGN_CHARACTER_SNAPSHOT.vision_range` + `T_CAMPAIGN_CHARACTER.vision_shared_to_players` 三列 + 新表 `T_CAMPAIGN_VISION_EXPLORED`（表 **84 → 85** / 字段 **1100 → 1112**）；② 唯一实现 `VisionService`（切比雪夫 5 格 + 建筑内外分区 + 固定物建筑挡住后方视线 + Bresenham 超覆盖，遮挡物自身格可见、生命归 0 不再遮挡）；③ `/board` 末尾追加 `vision` 块（按行位掩码，主持人 `enabled=false`）；④ 两个新端点 `vision/explore`（幂等写入探索记忆）与 `vision-share`（店家开 / 关 NPC 视野共享）；⑤ 前端 2D / 3D 两个渲染器都画迷雾三态（未探索全黑 / 已探索保留轮廓 / 可见全画），主持区新增「视野共享」面板，角色详情只读展示「视野距离：5」；⑥ 冒烟第 158 / 159 条。**读数（Lead 在最终版本实测）**：`mvn clean test` **1659/1659** + `BUILD SUCCESS`、`schema --check` **0**（85 表 / 235 字典种子 / 1112 字段）、前端构建 **0/0**、真浏览器冒烟 **159/159（失败 0）**。旧库必须 `-Reset`。
 

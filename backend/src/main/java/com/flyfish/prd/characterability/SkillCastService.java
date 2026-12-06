@@ -30,7 +30,7 @@ import java.util.Map;
  *    消耗从**施放者卡**扣、状态写在**目标卡**上；归属 / 权限判定见 {@link CharacterUseAccess#requireCampaignUse}。
  * 3. **战斗内**（`BattleService` 的 `SKILL_CAST` 行动）：调用 {@link #prepareCast} 后，
  *    再要求「有可施放效果行 / 有 `T_SKILL_BUFF` 行 / 技能基础伤害 > 0」三者之一（否则 `40938`），
- *    用 {@link #requireBattleEffects} 拿到效果行、由 `BattleService` 生成 `T_BATTLE_BUFF` 并写行动记录；
+ *    用 {@link #requireStateEffects} 拿到效果行、由 `BattleService` 生成角色状态并写行动记录；
  *    **战斗内不写 `T_CHARACTER_STATE`**（§41.4 第 5 条）。
  *    （批次 118）`damage_value > 0` 时同一次施放还要**逐目标结算技能伤害**，公式与 `SKILL_DAMAGE`
  *    共用 `BattleService` 的那份实现；{@link #hasDamageValue} 是这道闸门的唯一读口。
@@ -313,34 +313,24 @@ public class SkillCastService {
     }
 
     /**
-     * 战斗内施放要求的**可施放效果行**（§39.5 第 3 条）：没有 → `40938`。
+     * 技能可施放效果行（§39.5 第 3 条）：没有 → `40938`。
      *
      * 只认 `T_ATTR_VALUE` 里 `owner_type = SKILL`、`owner_id = skill_id`、启用、且
-     * `attr_code ∈ CHAR_ATTR` 的行（§39.5 第 4 条：按每条效果行生成一条 `T_BATTLE_BUFF`）。
+     * `attr_code ∈ CHAR_ATTR` 的行（§39.5 第 4 条：按每条效果行生成一条角色状态）。
      *
      * **（契约 §78.6 / 业务规则 §35 R7）**：技能有增减益行（`T_SKILL_BUFF`）时**放行**——
-     * 返回空列表 = 这个技能是「纯增减益技能」，`T_BATTLE_BUFF` 按实际效果行生成（没有就不生成）；
+     * 返回空列表 = 这个技能是「纯增减益技能」，增减益由增减益管理器按实际效果行挂载（没有就不生成）；
      * 没有增减益行时旧口径逐字不变。
      *
      * **（批次 118）**：`T_SKILL.damage_value > 0` 的**纯伤害技能**同样放行——它不生成增益，
      * 同一次施放由 `BattleService` 逐目标结算技能伤害；三者都空才 `40938`。
      */
-    @Transactional(readOnly = true)
-    public List<SkillEffect> requireBattleEffects(String skillId) {
-        List<SkillEffect> effects = effectRows(skillId);
-        if (effects.isEmpty() && !hasBuffRows(skillId) && !hasDamageValue(skillId)) {
-            throw new BizException(ErrorCode.SKILL_NOT_CASTABLE);   // 40938
-        }
-        return effects;
-    }
-
     /**
      * **本技能有没有增减益行**（`T_SKILL_BUFF`；契约 §78.6 / 业务规则 §35 R7）。
      *
      * 有行 → 施放闸门 `40938` 放行（旧属性效果行 / `buff_duration_rounds` 都可以为空，
      * 否则做不出「纯增减益技能」）；没有行时旧判据逐字不变。
-     * 这里是「可放性」判据的**唯一实现**，{@link #requireStateEffects} /
-     * {@link #requireBattleEffects} 与 `BattleService` 的战斗内分支都调它。
+     * 这里是「可放性」判据的**唯一实现**，{@link #requireStateEffects} 与 `BattleService` 都调它。
      */
     @Transactional(readOnly = true)
     public boolean hasBuffRows(String skillId) {

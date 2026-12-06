@@ -59,7 +59,7 @@ public class CampaignActionController {
 
     /**
      * 执行一次行动（六类：MOVE / SKILL_DAMAGE / WEAPON_DAMAGE / ITEM_USE / SKILL_CAST / SAY / END_TURN）。
-     * 战斗内动作由服务端按「该战役进行中的战斗」判定，**不信任请求体的 `battleId`**。
+     * 战斗功能已整体删除（D168）：动作只落在战役层，不存在战斗上下文或 `battleId`。
      */
     @PostMapping("/campaigns/{campaignId}/actions")
     @PreAuthorize("isAuthenticated()")

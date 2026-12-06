@@ -1,6 +1,5 @@
 package com.flyfish.prd.ai;
 
-import com.flyfish.prd.battle.BattleParticipantStatuses;
 import com.flyfish.prd.item.EquipSlots;
 import com.flyfish.prd.item.HoldStatuses;
 import com.flyfish.prd.item.ItemStatuses;
@@ -343,28 +342,6 @@ public class AiSnapshotBuilder {
         return new HashSet<>(rows);
     }
 
-    /**
-     * 本场战斗**在战**参战者的角色卡 ID 集合（`T_BATTLE_PARTICIPANT` → `T_CAMPAIGN_CHARACTER`）。
-     *
-     * 「在战」的判据与 {@link BattleParticipantStatuses#isActive} 唯一口径一致：
-     * `participant_status = LEFT` 才算退出，**历史 NULL 行按在战处理**（§38.2）。
-     * 供 `ATTACK.targets` / `USE_ITEM.targets` 收紧到本场战斗（Lead 2026-10-26 裁定）：
-     * 战役内但不在本场战斗的角色给出去也执行不了（`40413`），所以在枚举阶段就剔掉。
-     */
-    public Set<String> battleParticipantCharacterIds(String battleId) {
-        if (battleId == null || battleId.isBlank()) {
-            return Set.of();
-        }
-        List<String> rows = jdbc.query(
-                "select cc.character_id from public.t_battle_participant p"
-                        + " join public.t_campaign_character cc"
-                        + "   on cc.campaign_character_id = p.campaign_character_id"
-                        + " where p.battle_id = ?"
-                        + " and (p.participant_status is null or p.participant_status <> ?)",
-                (rs, rowNum) -> rs.getString(1),
-                battleId, BattleParticipantStatuses.LEFT);
-        return new HashSet<>(rows);
-    }
 
     /**
      * 行动者**已装备在左手 / 右手槽**的启用武器（`T_CHARACTER_ITEM.character_item_id`）。

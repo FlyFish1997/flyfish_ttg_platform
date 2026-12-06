@@ -169,7 +169,6 @@ create table if not exists public.t_ai_decision (
     request_id varchar(32),
     attempt_no int,
     campaign_id varchar(32),
-    battle_id varchar(32),
     character_id varchar(32),
     persona_id varchar(128),
     round_no int,
@@ -205,10 +204,9 @@ comment on column public.t_ai_decision.decision_id is '决策记录ID（一次�
 comment on column public.t_ai_decision.request_id is '幂等键（一次请求的多次尝试共用；项目生成，也是发给 AI 中心的 requestId）';
 comment on column public.t_ai_decision.attempt_no is '第几次尝试（1..3；打回后 +1，超过 3 必须主持人代打）';
 comment on column public.t_ai_decision.campaign_id is '所属战役（存战役表的 campaign_id）';
-comment on column public.t_ai_decision.battle_id is '所属战斗（存战斗表的 battle_id；叙事类决策为空）';
 comment on column public.t_ai_decision.character_id is '行动的 NPC 角色卡（存角色卡的 character_id）';
 comment on column public.t_ai_decision.persona_id is 'AI 中心侧的人格 ID（发起时从角色卡的人格绑定复制一份，便于事后对账）';
-comment on column public.t_ai_decision.round_no is '战斗回合号（存战斗表的 current_round；叙事类决策为空）';
+comment on column public.t_ai_decision.round_no is '战役回合号（存战役表的 round_no；契约 §57 起回合只属于战役层）';
 comment on column public.t_ai_decision.status is '状态：待审 / 已通过 / 已打回 / 已代打 / 已执行 / 超时暂停 / 已回滚 / 回执失败（取字典 AI_DECISION_STATUS）';
 comment on column public.t_ai_decision.action_type is '决策动作类型（取字典 AI_ACTION_TYPE；回执非法时为空）';
 comment on column public.t_ai_decision.request_payload is '请求原文（发往 AI 中心的完整 JSON，按 NPC 视角裁剪后的感知快照与合法动作清单）';
@@ -222,7 +220,7 @@ comment on column public.t_ai_decision.reviewed_at is '处置时间（通过 / �
 comment on column public.t_ai_decision.auto_approved is '是否由审核策略自动通过：0 否 / 1 是（自动通过也写审计）';
 comment on column public.t_ai_decision.review_deadline_at is '人审截止时刻（进入待审时 = 当前时间 + 60 秒；超过即惰性判定为超时暂停）';
 comment on column public.t_ai_decision.executed_at is '执行时间（校验通过并真正执行业务动作的时刻）';
-comment on column public.t_ai_decision.execution_ref is '执行结果引用（战斗行动写 battle_action_id；叙事类写叙事消息 message_id）';
+comment on column public.t_ai_decision.execution_ref is '执行结果引用（战役行动写 action_id；叙事类写叙事消息 message_id）';
 comment on column public.t_ai_decision.objection_by is '提出异议的玩家（存 user_id；同一决策只允许一条异议，重复异议 40946）';
 comment on column public.t_ai_decision.objected_at is '异议时间';
 comment on column public.t_ai_decision.objection_reason is '异议理由（玩家填写）';
@@ -346,122 +344,6 @@ comment on column public.t_attr_value.reserve_3 is '备用字段3（用途待定
 alter table public.t_attr_value add constraint if not exists pk_t_attr_value primary key (attr_value_id);
 
 create unique index if not exists uq_t_attr_value on public.t_attr_value (owner_type, owner_id, attr_code);
-
--- ======== t-battle-buff.json ========
-create table if not exists public.t_battle_buff (
-    buff_id varchar(32) not null,
-    battle_id varchar(32),
-    participant_id varchar(32),
-    attr_code varchar(64),
-    modifier_value int,
-    source_type varchar(64),
-    source_id varchar(32),
-    remaining_rounds int,
-    first_strike int,
-    created_at timestamp,
-    updated_at timestamp,
-    reserve_1 varchar(200),
-    reserve_2 varchar(200),
-    reserve_3 varchar(200)
-);
-
-comment on table public.t_battle_buff is '战斗增益（一场战斗里挂在参战者身上的属性修正：每次进入新回合递减，到期即失效）';
-comment on column public.t_battle_buff.buff_id is '增益ID';
-comment on column public.t_battle_buff.battle_id is '所属战斗（存战斗的 battle_id）';
-comment on column public.t_battle_buff.participant_id is '目标参战者（存参战者表的 participant_id；增益挂在参战者身上，不挂在角色卡上）';
-comment on column public.t_battle_buff.attr_code is '修正的属性（取字典 CHAR_ATTR：力量 / 体质 / 精神 / 敏捷 / 魅力；增益只作用于这五项）';
-comment on column public.t_battle_buff.modifier_value is '属性修正值（可为负；并入属性计算时不受属性上限约束）';
-comment on column public.t_battle_buff.source_type is '来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）';
-comment on column public.t_battle_buff.source_id is '来源主键（技能存 skill_id、物品存 item_id）';
-comment on column public.t_battle_buff.remaining_rounds is '剩余回合（每次进入新回合 −1；为 0 即失效，行保留不物理删除）';
-comment on column public.t_battle_buff.first_strike is '必然先手：0 不声明 / 1 必然先手（本场剩余回合 > 0 时先手排序排前；契约 §52）';
-comment on column public.t_battle_buff.created_at is '创建时间';
-comment on column public.t_battle_buff.updated_at is '最后修改时间';
-comment on column public.t_battle_buff.reserve_1 is '备用字段1（用途待定）';
-comment on column public.t_battle_buff.reserve_2 is '备用字段2（用途待定）';
-comment on column public.t_battle_buff.reserve_3 is '备用字段3（用途待定）';
-
-alter table public.t_battle_buff add constraint if not exists pk_t_battle_buff primary key (buff_id);
-
-create index if not exists idx_t_battle_buff_01 on public.t_battle_buff (battle_id);
-
-create index if not exists idx_t_battle_buff_02 on public.t_battle_buff (participant_id);
-
--- ======== t-battle-participant.json ========
-create table if not exists public.t_battle_participant (
-    participant_id varchar(32) not null,
-    battle_id varchar(32),
-    campaign_character_id varchar(32),
-    initiative_order int,
-    join_round int,
-    participant_status varchar(64),
-    left_round int,
-    created_at timestamp,
-    updated_at timestamp,
-    reserve_1 varchar(200),
-    reserve_2 varchar(200),
-    reserve_3 varchar(200)
-);
-
-comment on table public.t_battle_participant is '参战者（一场战斗里的一个参战角色；先手顺序记在这里）';
-comment on column public.t_battle_participant.participant_id is '参战者ID';
-comment on column public.t_battle_participant.battle_id is '所属战斗（存战斗的 battle_id）';
-comment on column public.t_battle_participant.campaign_character_id is '参战的战役角色卡（存战役角色卡的 campaign_character_id；「不可战斗」状态记在它身上，不在这张表）';
-comment on column public.t_battle_participant.initiative_order is '先手顺序（1 最小、先行动；按先手规则算定后固定不变；为空=先手尚未结算）';
-comment on column public.t_battle_participant.join_round is '加入时的回合号（0 = 战斗开始前就在名单里，从第 1 回合起可行动；N = 第 N 回合中途加入，从第 N+1 回合起可行动）';
-comment on column public.t_battle_participant.participant_status is '参战状态：在战 / 已退出（取字典 BATTLE_PARTICIPANT_STATUS；退出后行动记录保留、不参与胜负判定）';
-comment on column public.t_battle_participant.left_round is '退出的回合号（未退出留空）';
-comment on column public.t_battle_participant.created_at is '加入这场战斗的时间';
-comment on column public.t_battle_participant.updated_at is '最后修改时间';
-comment on column public.t_battle_participant.reserve_1 is '备用字段1（用途待定）';
-comment on column public.t_battle_participant.reserve_2 is '备用字段2（用途待定）';
-comment on column public.t_battle_participant.reserve_3 is '备用字段3（用途待定）';
-
-alter table public.t_battle_participant add constraint if not exists pk_t_battle_participant primary key (participant_id);
-
-create unique index if not exists uq_t_battle_participant on public.t_battle_participant (battle_id, campaign_character_id);
-
-create index if not exists idx_t_battle_participant_02 on public.t_battle_participant (campaign_character_id);
-
--- ======== t-battle.json ========
-create table if not exists public.t_battle (
-    battle_id varchar(32) not null,
-    campaign_id varchar(32),
-    map_id varchar(32),
-    status varchar(64),
-    result varchar(64),
-    round_no int,
-    random_seed int,
-    started_at timestamp,
-    ended_at timestamp,
-    created_at timestamp,
-    updated_at timestamp,
-    reserve_1 varchar(200),
-    reserve_2 varchar(200),
-    reserve_3 varchar(200)
-);
-
-comment on table public.t_battle is '战斗（一场战役里的一次战斗：回合进度与随机种子的容器）';
-comment on column public.t_battle.battle_id is '战斗ID';
-comment on column public.t_battle.campaign_id is '所属战役（存战役的 campaign_id）';
-comment on column public.t_battle.map_id is '战斗发生的地图（存地图的 map_id；战斗中的移动都在这张图上结算）';
-comment on column public.t_battle.status is '状态：进行中 / 已结束（取字典 BATTLE_STATUS）';
-comment on column public.t_battle.result is '结果：NPC 方胜 / 玩家方胜 / 平 / 中止（取字典 BATTLE_RESULT；进行中留空；自动判定与店家结束共用这一列）';
-comment on column public.t_battle.round_no is '当前回合序号（战斗内展示字段；回合的唯一真源是 T_CAMPAIGN.round_no，契约 §57 起）';
-comment on column public.t_battle.random_seed is '随机种子（服务端掷骰的可复现来源；一场战斗一个值，测试注入同一个种子就能重放同一串骰值）';
-comment on column public.t_battle.started_at is '战斗开始时间';
-comment on column public.t_battle.ended_at is '战斗结束时间（未结束留空）';
-comment on column public.t_battle.created_at is '创建时间';
-comment on column public.t_battle.updated_at is '最后修改时间';
-comment on column public.t_battle.reserve_1 is '备用字段1（用途待定）';
-comment on column public.t_battle.reserve_2 is '备用字段2（用途待定）';
-comment on column public.t_battle.reserve_3 is '备用字段3（用途待定）';
-
-alter table public.t_battle add constraint if not exists pk_t_battle primary key (battle_id);
-
-create index if not exists idx_t_battle_01 on public.t_battle (campaign_id);
-
-create index if not exists idx_t_battle_02 on public.t_battle (map_id);
 
 -- ======== t-bookshelf-scenario.json ========
 create table if not exists public.t_bookshelf_scenario (
@@ -700,7 +582,6 @@ create table if not exists public.t_campaign_action (
     action_id varchar(32) not null,
     campaign_id varchar(32),
     round_no int,
-    battle_id varchar(32),
     action_type varchar(64),
     actor_campaign_character_id varchar(32),
     target_campaign_character_id varchar(32),
@@ -725,11 +606,10 @@ create table if not exists public.t_campaign_action (
     reserve_3 varchar(200)
 );
 
-comment on table public.t_campaign_action is '战役行动记录（战役层回合里每一次行动的结果：移动 / 命中检定 / 伤害与骰值 / 对话，供重放与审计；契约 §57 起替代 T_BATTLE_ACTION）';
+comment on table public.t_campaign_action is '战役行动记录（战役层回合里每一次行动的结果：移动 / 命中检定 / 伤害与骰值 / 对话，供重放与审计）';
 comment on column public.t_campaign_action.action_id is '行动记录ID';
 comment on column public.t_campaign_action.campaign_id is '所属战役（存战役的 campaign_id；回合的归属，必填）';
 comment on column public.t_campaign_action.round_no is '第几回合（从 1 起，与行动发生时战役的回合号一致；契约 §57.3 起回合号是战役层的）';
-comment on column public.t_campaign_action.battle_id is '所属战斗（存战斗的 battle_id；该动作发生在战斗内时填写，非战斗内的行动留空）';
 comment on column public.t_campaign_action.action_type is '行动类型：移动 / 技能伤害 / 武器伤害 / 使用物品 / 施放技能 / 对话 / 结束回合（取字典 CAMPAIGN_ACTION_TYPE）';
 comment on column public.t_campaign_action.actor_campaign_character_id is '行动者（存战役角色卡的 campaign_character_id；不再存参战者 ID——无战斗时也可能有行动）';
 comment on column public.t_campaign_action.target_campaign_character_id is '目标（存战役角色卡的 campaign_character_id；移动与无目标行动留空）';
@@ -741,7 +621,7 @@ comment on column public.t_campaign_action.stamina_cost is '本次移动消耗�
 comment on column public.t_campaign_action.skill_id is '使用的技能（存技能表的 skill_id；技能伤害 / 施放技能行动填写，其余留空）';
 comment on column public.t_campaign_action.item_id is '使用的物品（存物品表的 item_id；使用物品行动、以及武器伤害行动所选武器填写，其余留空）';
 comment on column public.t_campaign_action.hit_value is '命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）';
-comment on column public.t_campaign_action.hit_roll is '命中骰值（用本场战斗的 random_seed 掷出并写入，重放时逐值对齐；非攻击行动留空）';
+comment on column public.t_campaign_action.hit_roll is '命中骰值（用战役层 T_CAMPAIGN.random_seed 掷出并写入，重放时逐值对齐；非攻击行动留空）';
 comment on column public.t_campaign_action.is_hit is '是否命中：0 未命中 / 1 命中（非攻击行动留空）';
 comment on column public.t_campaign_action.damage_value is '伤害值（技能伤害 = 技能基础伤害 + 各修正 − 目标各减免；武器伤害 = 武器 weapon_damage + 各修正 − 目标各减免；未命中或非攻击行动留空）';
 comment on column public.t_campaign_action.health_before is '目标受击前的生命值（非攻击行动留空）';
@@ -758,8 +638,6 @@ alter table public.t_campaign_action add constraint if not exists pk_t_campaign_
 create index if not exists idx_t_campaign_action_01 on public.t_campaign_action (campaign_id, round_no);
 
 create index if not exists idx_t_campaign_action_02 on public.t_campaign_action (actor_campaign_character_id);
-
-create index if not exists idx_t_campaign_action_03 on public.t_campaign_action (battle_id);
 
 -- ======== t-campaign-buff.json ========
 create table if not exists public.t_campaign_buff (
@@ -1101,7 +979,7 @@ comment on column public.t_campaign_character.campaign_id is '所属战役（存
 comment on column public.t_campaign_character.character_id is '角色卡（存角色卡的 character_id；玩家角色与 NPC 都是角色卡）';
 comment on column public.t_campaign_character.status is '状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）';
 comment on column public.t_campaign_character.combat_status is '战斗状态：可战斗 / 不可战斗（取字典 CAMPAIGN_COMBAT_STATUS）。生命值归零 → 不可战斗，可由物品 / 技能恢复；刻意不引入阵亡 / 退役';
-comment on column public.t_campaign_character.turn_order is '战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。契约 §57.2 起回合上移到战役层，与 T_BATTLE_PARTICIPANT.initiative_order 同语义，结算先手时同步写入）';
+comment on column public.t_campaign_character.turn_order is '战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。契约 §57.2 起回合只在战役层，开始战役时按先手规则写入）';
 comment on column public.t_campaign_character.vision_shared_to_players is '视野是否共享给玩家（0 = 不共享，1 = 共享；只对 NPC 与固定物建筑有意义，玩家卡恒 0；缺省 0，D167）';
 comment on column public.t_campaign_character.created_at is '加入本战役的时间';
 comment on column public.t_campaign_character.updated_at is '最后修改时间';
@@ -1438,7 +1316,7 @@ comment on column public.t_campaign.player_limit is '计划人数上限';
 comment on column public.t_campaign.summary is '战役简介';
 comment on column public.t_campaign.current_chapter_no is '本战役最新进度章节序号（1 起）';
 comment on column public.t_campaign.round_no is '当前回合序号（从 1 起；契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）';
-comment on column public.t_campaign.random_seed is '战役层掷骰种子（建战役时生成；契约 §57 起无战斗时的攻击用它掷骰，有进行中战斗的攻击仍用该战斗的 T_BATTLE.random_seed）';
+comment on column public.t_campaign.random_seed is '战役层掷骰种子（建战役时生成；攻击 / 技能命中的骰值一律用它，重复同种子得同串骰值）';
 comment on column public.t_campaign.created_at is '创建时间';
 comment on column public.t_campaign.updated_at is '最后修改时间';
 comment on column public.t_campaign.reserve_1 is '备用字段1（用途待定）';

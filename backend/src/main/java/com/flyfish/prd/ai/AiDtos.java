@@ -20,7 +20,7 @@ import java.util.Map;
  * 契约 §51.4 / 应用层校验第 67 条要求「开关只收 0 / 1、间隔只收 1..60，越界 → `40000`」，
  * 若声明成 `Boolean` / `Integer`，`{"autoRotationIntervalSeconds":"abc"}` 会在反序列化阶段抛
  * `HttpMessageNotReadableException` 被兜底成 `50000`，把调用方参数错误报成"服务器坏了"
- * （与 {@code BattleDtos.CreateBattleRequest.randomSeed} 同一条做法）。
+ * （与物品「数量」一类 Object 字段同一条做法）。
  */
 public final class AiDtos {
 
@@ -55,7 +55,7 @@ public final class AiDtos {
 
     // ---------- 决策 ----------
 
-    public record TriggerRequest(String characterId, String battleId, Integer roundNo) {
+    public record TriggerRequest(String characterId, Integer roundNo) {
     }
 
     public record ReviewRequest(String feedback) {
@@ -69,7 +69,7 @@ public final class AiDtos {
     }
 
     public record DecisionView(String decisionId, String requestId, Integer attemptNo,
-                               String campaignId, String battleId, String characterId, String characterName,
+                               String campaignId, String characterId, String characterName,
                                String personaId, Integer roundNo, String status, String actionType,
                                String dialogueText, String reason, String feedback, Boolean autoApproved,
                                LocalDateTime reviewDeadlineAt, LocalDateTime reviewedAt,

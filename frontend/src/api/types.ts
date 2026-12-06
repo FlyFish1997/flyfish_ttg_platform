@@ -2800,8 +2800,6 @@ export interface CampaignActionView {
   campaignId: string
   /** 战役层回合号。 */
   roundNo: number | null
-  /** 战斗内动作才填（命中 / 伤害计算需要它）；无战斗动作为 `null`。 */
-  battleId: string | null
   actionType: string
   /** 行动者（战役角色卡）。 */
   actorCampaignCharacterId: string
@@ -3169,7 +3167,6 @@ export interface AiDecisionView {
   requestId: string
   attemptNo: number | null
   campaignId: string
-  battleId: string | null
   characterId: string
   characterName: string | null
   personaId: string | null

@@ -13,7 +13,7 @@ import java.time.LocalDateTime;
  * 一行 = 「某张角色卡上的某条持续效果」：
  *
  * - 挂在**角色卡**上（`character_id`），因此**跨战役生效**——不复用 `T_ATTR_VALUE`、
- *   也不扩展 `T_BATTLE_BUFF`（业务规则 §17 第 1 条）；
+ *   也不扩展战斗增益表（`T_BATTLE_BUFF` 已随战斗功能删除，D168）；
  * - 有**剩余回合**：**每推进一个战役回合** −1（`BattleService#advanceCampaignRound` 同一事务；
  *   批次 65 起回合只在战役层，**不区分战斗与非战斗**），到 0 → {@link CharacterStates#EXPIRED}；
  *   **行保留**，不物理删除；

@@ -1,6 +1,5 @@
 package com.flyfish.prd.demo;
 
-import com.flyfish.prd.battle.BattleDtos;
 import com.flyfish.prd.battle.BattleService;
 import com.flyfish.prd.campaign.AttendanceStatuses;
 import com.flyfish.prd.campaign.CampaignCharacterDtos;

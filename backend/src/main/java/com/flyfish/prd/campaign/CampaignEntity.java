@@ -80,7 +80,7 @@ public class CampaignEntity {
 
     /**
      * 战役层掷骰种子（契约 §57.2）：建战役时生成。
-     * 无战斗时的攻击用它掷骰；有进行中战斗的攻击仍用 `T_BATTLE.random_seed`。
+     * 攻击 / 技能命中的骰值一律用它（契约 §57.2；战斗功能已删除，D168）。
      */
     @Column(name = "RANDOM_SEED")
     private Integer randomSeed;

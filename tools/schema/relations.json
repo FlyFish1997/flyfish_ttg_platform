@@ -307,34 +307,6 @@
     },
     {
       "parent": "T_CAMPAIGN",
-      "child": "T_BATTLE",
-      "cardinality": "1:N",
-      "via": "T_BATTLE.campaign_id",
-      "label": "包含战斗"
-    },
-    {
-      "parent": "T_MAP",
-      "child": "T_BATTLE",
-      "cardinality": "1:N",
-      "via": "T_BATTLE.map_id",
-      "label": "战斗在这张图上发生"
-    },
-    {
-      "parent": "T_BATTLE",
-      "child": "T_BATTLE_PARTICIPANT",
-      "cardinality": "1:N",
-      "via": "T_BATTLE_PARTICIPANT.battle_id",
-      "label": "包含参战者"
-    },
-    {
-      "parent": "T_CAMPAIGN_CHARACTER",
-      "child": "T_BATTLE_PARTICIPANT",
-      "cardinality": "1:N",
-      "via": "T_BATTLE_PARTICIPANT.campaign_character_id",
-      "label": "被作为参战者"
-    },
-    {
-      "parent": "T_CAMPAIGN",
       "child": "T_CAMPAIGN_ACTION",
       "cardinality": "1:N",
       "via": "T_CAMPAIGN_ACTION.campaign_id",
@@ -353,27 +325,6 @@
       "cardinality": "1:N",
       "via": "T_CAMPAIGN_ACTION.target_campaign_character_id",
       "label": "作为目标"
-    },
-    {
-      "parent": "T_BATTLE",
-      "child": "T_CAMPAIGN_ACTION",
-      "cardinality": "1:N",
-      "via": "T_CAMPAIGN_ACTION.battle_id",
-      "label": "战斗内的行动"
-    },
-    {
-      "parent": "T_BATTLE",
-      "child": "T_BATTLE_BUFF",
-      "cardinality": "1:N",
-      "via": "T_BATTLE_BUFF.battle_id",
-      "label": "包含增益"
-    },
-    {
-      "parent": "T_BATTLE_PARTICIPANT",
-      "child": "T_BATTLE_BUFF",
-      "cardinality": "1:N",
-      "via": "T_BATTLE_BUFF.participant_id",
-      "label": "身上挂增益"
     },
     {
       "parent": "T_SHOP_GROUP",
@@ -465,13 +416,6 @@
       "cardinality": "1:N",
       "via": "T_AI_DECISION.character_id",
       "label": "由该 NPC 行动"
-    },
-    {
-      "parent": "T_BATTLE",
-      "child": "T_AI_DECISION",
-      "cardinality": "1:N",
-      "via": "T_AI_DECISION.battle_id",
-      "label": "战斗内决策"
     },
     {
       "parent": "T_AI_DECISION",

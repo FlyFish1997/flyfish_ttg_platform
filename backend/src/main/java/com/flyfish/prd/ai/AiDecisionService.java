@@ -1,12 +1,6 @@
 package com.flyfish.prd.ai;
 
 import com.flyfish.prd.battle.BattleActionTypes;
-import com.flyfish.prd.battle.BattleDtos;
-import com.flyfish.prd.battle.BattleEntity;
-import com.flyfish.prd.battle.BattleRepository;
-import com.flyfish.prd.battle.BattleService;
-import com.flyfish.prd.battle.BattleStatuses;
-import com.flyfish.prd.battle.CombatStatuses;
 import com.flyfish.prd.campaign.CampaignCharacterEntity;
 import com.flyfish.prd.campaign.CampaignCharacterRepository;
 import com.flyfish.prd.campaign.CampaignCharacterStatuses;
@@ -84,8 +78,6 @@ public class AiDecisionService {
     private final CampaignMemberRepository memberRepository;
     private final CampaignCharacterRepository campaignCharacterRepository;
     private final CharacterRepository characterRepository;
-    private final BattleRepository battleRepository;
-    private final BattleService battleService;
     private final AiCenterClient aiCenterClient;
     private final AiPendingGuard pendingGuard;
     private final AiSnapshotBuilder snapshotBuilder;
@@ -116,8 +108,6 @@ public class AiDecisionService {
                              CampaignMemberRepository memberRepository,
                              CampaignCharacterRepository campaignCharacterRepository,
                              CharacterRepository characterRepository,
-                             BattleRepository battleRepository,
-                             BattleService battleService,
                              AiCenterClient aiCenterClient,
                              AiPendingGuard pendingGuard,
                              AiSnapshotBuilder snapshotBuilder,
@@ -135,8 +125,6 @@ public class AiDecisionService {
         this.memberRepository = memberRepository;
         this.campaignCharacterRepository = campaignCharacterRepository;
         this.characterRepository = characterRepository;
-        this.battleRepository = battleRepository;
-        this.battleService = battleService;
         this.aiCenterClient = aiCenterClient;
         this.pendingGuard = pendingGuard;
         this.snapshotBuilder = snapshotBuilder;
@@ -422,21 +410,9 @@ public class AiDecisionService {
         if (character.getPersonaId() == null || character.getPersonaId().isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "这张 NPC 还没有绑定人格（personaId 为空）");
         }
-        BattleEntity battle = null;
-        if (request.battleId() != null && !request.battleId().isBlank()) {
-            battle = battleRepository.findById(request.battleId())
-                    .orElseThrow(() -> new BizException(ErrorCode.BATTLE_NOT_FOUND));
-            if (!battle.getCampaignId().equals(campaignId)) {
-                throw new BizException(ErrorCode.BATTLE_NOT_FOUND, "这场战斗不属于该战役");
-            }
-            if (!BattleStatuses.ONGOING.equals(battle.getStatus())) {
-                throw new BizException(ErrorCode.BATTLE_ENDED);
-            }
-        }
-        Integer roundNo = request.roundNo() != null ? request.roundNo()
-                : (battle == null ? null : battle.getRoundNo());
+        Integer roundNo = request.roundNo();
         String requestId = UserService.newId();
-        AiDecisionEntity decision = requestAttempt(requestId, 1, campaign, character, battle, roundNo, null);
+        AiDecisionEntity decision = requestAttempt(requestId, 1, campaign, character, roundNo, null);
         return detailView(decision);
     }
 
@@ -445,8 +421,7 @@ public class AiDecisionService {
      * 同一条路径（同一套感知快照、合法动作、审核策略、自动通过与待审窗口），区别只有三点：
      *
      * 1. **没有登录用户**：不做「归属店家」校验（调度器不是人），但硬前置一个不少——
-     *    NPC 卡主必须是该战役店家、人格必须已绑定、战斗必须属于该战役且进行中、
-     *    待审闸门与「托管已开启」照旧；
+     *    NPC 卡主必须是该战役店家、人格必须已绑定、待审闸门与「托管已开启」照旧；
      * 2. **失败不抛异常**：`BizException`（含 AI 中心 `50200` / `50201` / `50202`）转成
      *    {@link AutoAttempt} 结果返回，该次决策行保持 `FAILED`；
      * 3. 失败结果带上 `decisionId` / `characterId` / `errorCode` / 原因，供调用方写
@@ -457,7 +432,7 @@ public class AiDecisionService {
      * 最简单、也最容易在测试里断言。
      */
     @Transactional(noRollbackFor = BizException.class)
-    public AutoAttempt autoTrigger(String campaignId, String characterId, String battleId, Integer roundNo) {
+    public AutoAttempt autoTrigger(String campaignId, String characterId) {
         CampaignEntity campaign;
         CharacterEntity character;
         try {
@@ -488,24 +463,11 @@ public class AiDecisionService {
             return AutoAttempt.failure(null, characterId, e.errorCode().code(), e.getMessage());
         }
         try {
-            BattleEntity battle = null;
-            if (battleId != null && !battleId.isBlank()) {
-                battle = battleRepository.findById(battleId)
-                        .orElseThrow(() -> new BizException(ErrorCode.BATTLE_NOT_FOUND));
-                if (!battle.getCampaignId().equals(campaignId)) {
-                    throw new BizException(ErrorCode.BATTLE_NOT_FOUND, "这场战斗不属于该战役");
-                }
-                if (!BattleStatuses.ONGOING.equals(battle.getStatus())) {
-                    throw new BizException(ErrorCode.BATTLE_ENDED);
-                }
-            }
-            Integer resolvedRoundNo = roundNo != null ? roundNo
-                    : (battle == null ? null : battle.getRoundNo());
             String requestId = UserService.newId();
             List<Map<String, Object>> legalActions =
-                    legalActions(campaign.getCampaignId(), character, battle);
-            AiDecisionEntity decision = prepareAttempt(requestId, 1, campaign, character, battle,
-                    resolvedRoundNo, null, legalActions);
+                    legalActions(campaign.getCampaignId(), character);
+            AiDecisionEntity decision = prepareAttempt(requestId, 1, campaign, character,
+                    null, null, legalActions);
             try {
                 return AutoAttempt.success(exchangeAttempt(decision, campaign, character,
                         requestId, 1, legalActions));
@@ -515,7 +477,7 @@ public class AiDecisionService {
                         e.errorCode().code(), e.getMessage());
             }
         } catch (BizException e) {
-            // 战斗 / 组装阶段的失败：没有落行（或行已在上面处理），同样不暂停托管。
+            // 组装阶段的失败：没有落行（或行已在上面处理），同样不暂停托管。
             return AutoAttempt.failure(null, characterId, e.errorCode().code(), e.getMessage());
         }
     }
@@ -543,28 +505,26 @@ public class AiDecisionService {
      * 「落行之后、出站之前」失败时仍知道那一行的 `decisionId`（§51.3 的日志要带它）。
      */
     private AiDecisionEntity requestAttempt(String requestId, int attemptNo, CampaignEntity campaign,
-                                            CharacterEntity character, BattleEntity battle,
+                                            CharacterEntity character,
                                             Integer roundNo, String feedback) {
-        List<Map<String, Object>> legalActions = legalActions(campaign.getCampaignId(), character, battle);
-        AiDecisionEntity decision = prepareAttempt(requestId, attemptNo, campaign, character, battle,
+        List<Map<String, Object>> legalActions = legalActions(campaign.getCampaignId(), character);
+        AiDecisionEntity decision = prepareAttempt(requestId, attemptNo, campaign, character,
                 roundNo, feedback, legalActions);
         return exchangeAttempt(decision, campaign, character, requestId, attemptNo, legalActions);
     }
 
     /** 组装请求原文并**落一行 `FAILED`**（在出站之前；契约 §46.3「先落占位行」）。 */
     private AiDecisionEntity prepareAttempt(String requestId, int attemptNo, CampaignEntity campaign,
-                                            CharacterEntity character, BattleEntity battle, Integer roundNo,
+                                            CharacterEntity character, Integer roundNo,
                                             String feedback, List<Map<String, Object>> legalActions) {
-        String mapId = battle == null ? null : battle.getMapId();
         Map<String, Object> snapshot = snapshotBuilder.snapshot(campaign.getCampaignId(),
-                character.getCharacterId(), mapId,
+                character.getCharacterId(), null,
                 character.getCharacterName(), character.getPersonaId(), selfAttributes(character));
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("protocolVersion", AiCodes.PROTOCOL_VERSION);
         payload.put("requestId", requestId);
         payload.put("attemptNo", attemptNo);
         payload.put("campaignId", campaign.getCampaignId());
-        payload.put("battleId", battle == null ? null : battle.getBattleId());
         payload.put("roundNo", roundNo);
         Map<String, Object> npc = new LinkedHashMap<>();
         npc.put("characterId", character.getCharacterId());
@@ -584,7 +544,6 @@ public class AiDecisionService {
         decision.setRequestId(requestId);
         decision.setAttemptNo(attemptNo);
         decision.setCampaignId(campaign.getCampaignId());
-        decision.setBattleId(battle == null ? null : battle.getBattleId());
         decision.setCharacterId(character.getCharacterId());
         decision.setPersonaId(character.getPersonaId());
         decision.setRoundNo(roundNo);
@@ -780,8 +739,7 @@ public class AiDecisionService {
     // ============================================================ 决策：查询
 
     @Transactional
-    public List<AiDtos.DecisionView> list(String campaignId, String userId, String status, String characterId,
-                                          String battleId) {
+    public List<AiDtos.DecisionView> list(String campaignId, String userId, String status, String characterId) {
         requireCampaignWritable(campaignId, userId);
         pendingGuard.suspendExpired(campaignId);
         List<AiDecisionEntity> rows;
@@ -793,9 +751,7 @@ public class AiDecisionService {
         } else {
             rows = decisionRepository.findByCampaignIdOrderByCreatedAtDesc(campaignId);
         }
-        return rows.stream()
-                .filter(row -> battleId == null || battleId.isBlank() || battleId.equals(row.getBattleId()))
-                .map(this::view).toList();
+        return rows.stream().map(this::view).toList();
     }
 
     @Transactional
@@ -859,11 +815,9 @@ public class AiDecisionService {
 
         CharacterEntity character = characterRepository.findById(decision.getCharacterId())
                 .orElseThrow(() -> new BizException(ErrorCode.CHARACTER_NOT_FOUND));
-        BattleEntity battle = decision.getBattleId() == null ? null
-                : battleRepository.findById(decision.getBattleId()).orElse(null);
         AiDecisionEntity retry = requestAttempt(decision.getRequestId(),
                 decision.getAttemptNo() == null ? 2 : decision.getAttemptNo() + 1,
-                campaign, character, battle, decision.getRoundNo(), decision.getFeedback());
+                campaign, character, decision.getRoundNo(), decision.getFeedback());
         return view(retry);
     }
 
@@ -1007,31 +961,8 @@ public class AiDecisionService {
         if (AiCodes.END_TURN.equals(actionType)) {
             return "END_TURN";
         }
-        if (decision.getBattleId() == null || decision.getBattleId().isBlank()) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "战斗外只允许台词 / 叙述 / 结束行动");
-        }
-        Map<String, Object> params = paramsMap(decision);
-        String battleActionType = battleActionType(actionType, params);
-        String campaignCharacterId = requireCampaignCharacter(decision);
-        BattleDtos.BattleActionView action = battleService.executeBattleDecision(decision.getBattleId(),
-                campaign.getShopId(),
-                new BattleDtos.BattleActionRequest(battleActionType, campaignCharacterId,
-                        intOf(params.get("row")), intOf(params.get("col")),
-                        stringOf(params.get("targetCharacterId")),
-                        stringOf(params.get("skillId")),
-                        stringOf(params.get("characterItemId"))),
-                decision.getDecisionId());
-        return action.actionId();
-    }
-
-    private String battleActionType(String actionType, Map<String, Object> params) {
-        return switch (actionType) {
-            case AiCodes.MOVE -> BattleActionTypes.MOVE;
-            case AiCodes.ATTACK -> "SKILL_DAMAGE".equals(stringOf(params.get("damageKind")))
-                    ? BattleActionTypes.SKILL_DAMAGE : BattleActionTypes.WEAPON_DAMAGE;
-            case AiCodes.USE_ITEM -> BattleActionTypes.ITEM_USE;
-            default -> throw new BizException(ErrorCode.PARAM_INVALID, "不支持的 AI 动作：" + actionType);
-        };
+        // 战斗功能已整体删除（批次 150 / D168）：AI 决策只剩叙事 / 结束行动，不再执行战斗动作。
+        throw new BizException(ErrorCode.PARAM_INVALID, "战斗外只允许台词 / 叙述 / 结束行动");
     }
 
     private String writeNarrative(AiDecisionEntity decision) {
@@ -1050,102 +981,21 @@ public class AiDecisionService {
         return message.getMessageId();
     }
 
-    private String requireCampaignCharacter(AiDecisionEntity decision) {
-        for (CampaignCharacterEntity row : campaignCharacterRepository
-                .findByCampaignIdAndStatus(decision.getCampaignId(), CampaignCharacterStatuses.ACTIVE)) {
-            if (row.getCharacterId().equals(decision.getCharacterId())) {
-                return row.getCampaignCharacterId();
-            }
-        }
-        throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);
-    }
-
     // ============================================================ 组装与校验
 
     /**
-     * 本回合的合法动作清单（协议 §5；契约 §47.4 补取值范围）。
+     * 本回合的合法动作清单（协议 §5；契约 §46.11 第 9 条）。
      *
-     * 战斗外清单**不变**（只有 `SAY` / `NARRATE` / `END_TURN`，§46.11 第 9 条）；
-     * 战斗内再给 `MOVE` / `ATTACK` / `USE_ITEM` 的真实可选范围——`[]` 的语义是
-     * 「本回合该路线不可用」，不再是「项目未枚举」（§47.4）。
+     * 战斗功能已整体删除（批次 150 / D168）：清单只剩 `SAY` / `NARRATE` / `END_TURN`。
      */
-    private List<Map<String, Object>> legalActions(String campaignId, CharacterEntity character,
-                                                   BattleEntity battle) {
+    private List<Map<String, Object>> legalActions(String campaignId, CharacterEntity character) {
         List<Map<String, Object>> list = new ArrayList<>();
         list.add(Map.of("actionType", AiCodes.SAY, "params", Map.of()));
         list.add(Map.of("actionType", AiCodes.NARRATE, "params", Map.of()));
-        if (battle != null) {
-            String mapId = battle.getMapId();
-            String characterId = character.getCharacterId();
-            List<String> targets = fightableTargets(campaignId, characterId, battle);
-            list.add(Map.of("actionType", AiCodes.MOVE,
-                    "params", Map.of("allowedCells", allowedMoveCells(characterId, mapId))));
-            Map<String, Object> attackParams = new LinkedHashMap<>();
-            attackParams.put("targets", targets);
-            attackParams.put("damageKinds",
-                    List.of(BattleActionTypes.WEAPON_DAMAGE, BattleActionTypes.SKILL_DAMAGE));
-            attackParams.put("itemIds", snapshotBuilder.equippedWeaponItemIds(characterId));
-            attackParams.put("skillIds", snapshotBuilder.equippedActiveSkillIds(characterId));
-            list.add(Map.of("actionType", AiCodes.ATTACK, "params", attackParams));
-            Map<String, Object> useItemParams = new LinkedHashMap<>();
-            useItemParams.put("items", snapshotBuilder.heldConsumableItems(characterId));
-            useItemParams.put("targets", targets);
-            list.add(Map.of("actionType", AiCodes.USE_ITEM, "params", useItemParams));
-        }
         list.add(Map.of("actionType", AiCodes.END_TURN, "params", Map.of()));
         return list;
     }
 
-    /**
-     * `MOVE.allowedCells`（契约 §47.4 逐条）：行动者**可见格**（§47.5，含遮挡）中同时满足
-     * `passable = 1`、无其它角色占位、该格 `move_cost ≤ 当前体力`、且≠当前格。
-     *
-     * 当前体力读**唯一实现** `CharacterStaminaStore.of(...).current()`（数值空值按 0，批次 95 / §88.2），
-     * 不在这里自己写体力 SQL。`allowedCells = []` 只会在「无可走格」时发生（§47.3 末句）。
-     */
-    private List<Map<String, Object>> allowedMoveCells(String characterId, String mapId) {
-        if (mapId == null || mapId.isBlank()) {
-            return List.of();
-        }
-        AiSnapshotBuilder.ActorCell actor = snapshotBuilder.actorCell(characterId, mapId);
-        int stamina = staminaStore.of(characterId).current();
-        Set<AiSnapshotBuilder.ActorCell> occupied = snapshotBuilder.occupiedCells(mapId, characterId);
-        List<Map<String, Object>> cells = new ArrayList<>();
-        for (AiSnapshotBuilder.VisibleCell cell : snapshotBuilder.visibleCells(characterId, mapId)) {
-            if (cell.passable() != 1) {
-                continue;
-            }
-            if (cell.moveCost() > stamina) {
-                continue;
-            }
-            if (actor != null && actor.row() == cell.row() && actor.col() == cell.col()) {
-                continue;
-            }
-            if (occupied.contains(new AiSnapshotBuilder.ActorCell(cell.row(), cell.col()))) {
-                continue;
-            }
-            cells.add(Map.of("row", cell.row(), "col", cell.col()));
-        }
-        return cells;
-    }
-
-    /**
-     * `ATTACK.targets` / `USE_ITEM.targets`（§47.4 + Lead 2026-10-26 裁定）：
-     * **本场战斗在战参战者** ∩ `knownTargets`（可见范围内）∩ `combatStatus = FIGHTABLE`。
-     *
-     * 为什么要收紧到本场参战者：战役内但未参加这场的角色即便出现在 `knownTargets` 里，
-     * 执行阶段也会 `40413`——把执行不了的目标给 AI 等于让协议无法实现。
-     * `F-2` 的越界校验直接用同一份 `legalActions`，因此 targets 只有这一套口径。
-     */
-    private List<String> fightableTargets(String campaignId, String characterId, BattleEntity battle) {
-        Set<String> participants = snapshotBuilder.battleParticipantCharacterIds(battle.getBattleId());
-        return snapshotBuilder.knownTargets(campaignId, characterId, battle.getMapId()).stream()
-                .filter(target -> CombatStatuses.FIGHTABLE.equals(target.combatStatus()))
-                .filter(target -> target.characterId() != null
-                        && participants.contains(target.characterId()))
-                .map(AiSnapshotBuilder.KnownTarget::characterId)
-                .toList();
-    }
 
     /**
      * 传给外部 AI 的「自身属性」镜像。**数值空值一律按 0**（批次 95 / 契约 §88.2 第 7 条：
@@ -1196,7 +1046,7 @@ public class AiDecisionService {
         String characterName = characterRepository.findById(decision.getCharacterId())
                 .map(CharacterEntity::getCharacterName).orElse(null);
         return new AiDtos.DecisionView(decision.getDecisionId(), decision.getRequestId(),
-                decision.getAttemptNo(), decision.getCampaignId(), decision.getBattleId(),
+                decision.getAttemptNo(), decision.getCampaignId(),
                 decision.getCharacterId(), characterName, decision.getPersonaId(), decision.getRoundNo(),
                 decision.getStatus(), decision.getActionType(), decision.getDialogueText(),
                 decision.getReason(), decision.getFeedback(),

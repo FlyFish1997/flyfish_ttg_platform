@@ -49,7 +49,7 @@ public class CampaignCharacterEntity {
 
     /**
      * 战役层行动顺序（契约 §57.2）：1 最小、先行动；为空 = 先手尚未结算。
-     * 与 `T_BATTLE_PARTICIPANT.initiative_order` 同语义，结算先手时同步写入。
+     * 结算先手（`POST /campaigns/{id}/initiative`）时写入，是行动顺序的唯一来源。
      */
     @Column(name = "TURN_ORDER")
     private Integer turnOrder;

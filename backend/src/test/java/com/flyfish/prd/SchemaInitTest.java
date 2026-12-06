@@ -937,7 +937,7 @@ class SchemaInitTest {
                 "战役简介",
                 "本战役最新进度章节序号（1 起）",
                 "当前回合序号（从 1 起；契约 §57 起回合是战役层机制，无论有没有进行中的战斗都照样轮流、照样结束回合——这是回合号的唯一真源）",
-                "战役层掷骰种子（建战役时生成；契约 §57 起无战斗时的攻击用它掷骰，有进行中战斗的攻击仍用该战斗的 T_BATTLE.random_seed）",
+                "战役层掷骰种子（建战役时生成；攻击 / 技能命中的骰值一律用它，重复同种子得同串骰值）",
                 "创建时间",
                 "最后修改时间",
                 "备用字段1（用途待定）",
@@ -1693,7 +1693,7 @@ class SchemaInitTest {
                         "状态：在用 / 已停用（取字典 CAMPAIGN_CHARACTER_STATUS）",
                         // 2026-10-13 ：「不可战斗」按战役记（生命值归零 → 不可战斗，不新增阵亡 / 退役）
                         "战斗状态：可战斗 / 不可战斗（取字典 CAMPAIGN_COMBAT_STATUS）。生命值归零 → 不可战斗，可由物品 / 技能恢复；刻意不引入阵亡 / 退役",
-                        "战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。契约 §57.2 起回合上移到战役层，与 T_BATTLE_PARTICIPANT.initiative_order 同语义，结算先手时同步写入）",
+                        "战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。契约 §57.2 起回合只在战役层，开始战役时按先手规则写入）",
                         // （D167 / 契约 §140.1）：视野共享开关列（设计源 desc 逐字）
                         "视野是否共享给玩家（0 = 不共享，1 = 共享；只对 NPC 与固定物建筑有意义，玩家卡恒 0；缺省 0，D167）",
                         "加入本战役的时间", "最后修改时间",
@@ -3360,7 +3360,9 @@ class SchemaInitTest {
                 // T_CAMPAIGN_DIALOGUE_HEARD 10 列 / T_CAMPAIGN_CHARACTER_EVENT 16 列 = 39 列）
                 // → 表 81 + 3 = 84，字段 1061 + 39 = 1100。
                 // （D167 / 批次 148，契约 §140）：新增 1 张表 T_CAMPAIGN_VISION_EXPLORED（9 列）→ 表 84 + 1 = 85。
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(85);
+                // （D168 / 批次 150 遗留）：删除战斗三表 T_BATTLE / T_BATTLE_PARTICIPANT / T_BATTLE_BUFF
+                // → 表 85 − 3 = 82。
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(82);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
@@ -3371,7 +3373,9 @@ class SchemaInitTest {
                 // （D167 / 批次 148，契约 §140）：T_CAMPAIGN_VISION_EXPLORED 9 列 +
                 // T_CHARACTER.vision_range 1 列 + T_CAMPAIGN_CHARACTER_SNAPSHOT.vision_range 1 列 +
                 // T_CAMPAIGN_CHARACTER.vision_shared_to_players 1 列 = 12 列 → 1100 + 12 = 1112。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1112);
+                // （D168 / 批次 150 遗留）：删 T_BATTLE（14）/ T_BATTLE_PARTICIPANT（12）/ T_BATTLE_BUFF（14）
+                // 三表 40 列 + T_CAMPAIGN_ACTION.battle_id + T_AI_DECISION.battle_id 2 列 → 1112 − 42 = 1070。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1070);
     }
 
     /**
@@ -3432,12 +3436,11 @@ class SchemaInitTest {
      * （契约 §52.2）：四张表各加一列 `first_strike`（整数 0 / 1；DB 无 DEFAULT、应用层缺省 0）。
      *
      * 这里只管**列的形态**（整型 + 可空：历史行 NULL 按 0 读）；中文说明的逐字核对归
-     * {@link #newTablesChineseCommentsLandedVerbatim()}（T_TALENT / T_SKILL / T_ITEM）与
-     * {@link #batch31ChineseCommentsLandedVerbatim()}（T_BATTLE_BUFF）——同一契约只有一个 owner。
+     * {@link #newTablesChineseCommentsLandedVerbatim()}（T_TALENT / T_SKILL / T_ITEM）——同一契约只有一个 owner。
      */
     @Test
     void batch47FirstStrikeColumnsAreAdded() {
-        for (String table : List.of("T_TALENT", "T_SKILL", "T_ITEM", "T_BATTLE_BUFF")) {
+        for (String table : List.of("T_TALENT", "T_SKILL", "T_ITEM")) {
             // 整型 + 可空（NULL 按 0 读；设计源没有 not null / DEFAULT，见 §52.2）
             assertIntegerColumn(table, "FIRST_STRIKE");
         }
@@ -3754,65 +3757,20 @@ class SchemaInitTest {
     }
 
     @Test
-    void battleTablesAreCreatedByStartupScript() {
-        assertThat(tableExists("T_BATTLE")).isTrue();
-        assertThat(tableExists("T_BATTLE_PARTICIPANT")).isTrue();
+    void campaignActionTableIsCreatedByStartupScript() {
         assertThat(tableExists("T_CAMPAIGN_ACTION")).isTrue();
-        // （D42，契约 §38.2）：增益表
-        assertThat(tableExists("T_BATTLE_BUFF")).isTrue();
     }
 
-    /**
-     * 三张新表的中文说明逐字核对（表注释 + 全部字段注释）。
-     *
-     * 表结构本身是规则口径的落点：先手在参战者上、随机种子在战斗上、
-     * 「不可战斗」不在这三张表里（它在 T_CAMPAIGN_CHARACTER，见下一条）——
-     * 这些取舍写在代码里没人看得见，只有注释能留住。
-     */
+    /** 战役行动记录的中文说明逐字核对（表注释 + 全部字段注释，D168 删除 battle_id 后）。 */
     @Test
-    void battleChineseCommentsLandedVerbatim() {
-        assertThat(tableRemark("T_BATTLE"))
-                .isEqualTo("战斗（一场战役里的一次战斗：回合进度与随机种子的容器）");
-        assertThat(tableRemark("T_BATTLE_PARTICIPANT"))
-                .isEqualTo("参战者（一场战斗里的一个参战角色；先手顺序记在这里）");
+    void campaignActionChineseCommentsLandedVerbatim() {
         assertThat(tableRemark("T_CAMPAIGN_ACTION"))
-                .isEqualTo("战役行动记录（战役层回合里每一次行动的结果：移动 / 命中检定 / 伤害与骰值 / 对话，供重放与审计；契约 §57 起替代 T_BATTLE_ACTION）");
-
-        assertThat(columnRemarks("T_BATTLE")).containsExactly(
-                "战斗ID",
-                "所属战役（存战役的 campaign_id）",
-                "战斗发生的地图（存地图的 map_id；战斗中的移动都在这张图上结算）",
-                "状态：进行中 / 已结束（取字典 BATTLE_STATUS）",
-                "结果：NPC 方胜 / 玩家方胜 / 平 / 中止（取字典 BATTLE_RESULT；进行中留空；自动判定与店家结束共用这一列）",
-                "当前回合序号（战斗内展示字段；回合的唯一真源是 T_CAMPAIGN.round_no，契约 §57 起）",
-                "随机种子（服务端掷骰的可复现来源；一场战斗一个值，测试注入同一个种子就能重放同一串骰值）",
-                "战斗开始时间",
-                "战斗结束时间（未结束留空）",
-                "创建时间",
-                "最后修改时间",
-                "备用字段1（用途待定）",
-                "备用字段2（用途待定）",
-                "备用字段3（用途待定）");
-
-        assertThat(columnRemarks("T_BATTLE_PARTICIPANT")).containsExactly(
-                "参战者ID",
-                "所属战斗（存战斗的 battle_id）",
-                "参战的战役角色卡（存战役角色卡的 campaign_character_id；「不可战斗」状态记在它身上，不在这张表）",
-                "先手顺序（1 最小、先行动；按先手规则算定后固定不变；为空=先手尚未结算）",
-                "加入时的回合号（0 = 战斗开始前就在名单里，从第 1 回合起可行动；N = 第 N 回合中途加入，从第 N+1 回合起可行动）",
-                "参战状态：在战 / 已退出（取字典 BATTLE_PARTICIPANT_STATUS；退出后行动记录保留、不参与胜负判定）",
-                "退出的回合号（未退出留空）",
-                "加入这场战斗的时间",
-                "最后修改时间",
-                "备用字段1（用途待定）",
-                "备用字段2（用途待定）",
-                "备用字段3（用途待定）");
+                .isEqualTo("战役行动记录（战役层回合里每一次行动的结果：移动 / 命中检定 / 伤害与骰值 / 对话，供重放与审计）");
 
         assertThat(columnRemarks("T_CAMPAIGN_ACTION")).containsExactly(
                 "行动记录ID",
                 "所属战役（存战役的 campaign_id；回合的归属，必填）",
                 "第几回合（从 1 起，与行动发生时战役的回合号一致；契约 §57.3 起回合号是战役层的）",
-                "所属战斗（存战斗的 battle_id；该动作发生在战斗内时填写，非战斗内的行动留空）",
                 "行动类型：移动 / 技能伤害 / 武器伤害 / 使用物品 / 施放技能 / 对话 / 结束回合（取字典 CAMPAIGN_ACTION_TYPE）",
                 "行动者（存战役角色卡的 campaign_character_id；不再存参战者 ID——无战斗时也可能有行动）",
                 "目标（存战役角色卡的 campaign_character_id；移动与无目标行动留空）",
@@ -3824,7 +3782,7 @@ class SchemaInitTest {
                 "使用的技能（存技能表的 skill_id；技能伤害 / 施放技能行动填写，其余留空）",
                 "使用的物品（存物品表的 item_id；使用物品行动、以及武器伤害行动所选武器填写，其余留空）",
                 "命中值（10 + 敏捷修正 + 力量修正 + 魅力修正 − 目标敏捷修正，再加格子加成；非攻击行动留空）",
-                "命中骰值（用本场战斗的 random_seed 掷出并写入，重放时逐值对齐；非攻击行动留空）",
+                "命中骰值（用战役层 T_CAMPAIGN.random_seed 掷出并写入，重放时逐值对齐；非攻击行动留空）",
                 "是否命中：0 未命中 / 1 命中（非攻击行动留空）",
                 "伤害值（技能伤害 = 技能基础伤害 + 各修正 − 目标各减免；武器伤害 = 武器 weapon_damage + 各修正 − 目标各减免；未命中或非攻击行动留空）",
                 "目标受击前的生命值（非攻击行动留空）",
@@ -3837,43 +3795,6 @@ class SchemaInitTest {
                 "备用字段3（用途待定）");
     }
 
-    /**
-     * （D42，契约 §38.2）：新表 `T_BATTLE_BUFF` 真的建出来，且设计源里的两条普通索引都在。
-     *
-     * 增益**没有唯一约束**：同一参战者可以同时挂多条（不同属性、甚至同一属性多条，取值时求和）。
-     */
-    @Test
-    void batch31BattleBuffTableAndIndexesAreCreatedByStartupScript() {
-        assertThat(tableExists("T_BATTLE_BUFF")).isTrue();
-        assertThat(jdbc.queryForList(
-                "select index_name from information_schema.indexes where table_name = 'T_BATTLE_BUFF'",
-                String.class))
-                .anyMatch(name -> "IDX_T_BATTLE_BUFF_01".equalsIgnoreCase(name))
-                .anyMatch(name -> "IDX_T_BATTLE_BUFF_02".equalsIgnoreCase(name));
-    }
-
-    /** （D42，契约 §38.2）新表的中文说明逐字核对（表注释 + 全部 14 列注释；加 `first_strike`）。 */
-    @Test
-    void batch31ChineseCommentsLandedVerbatim() {
-        assertThat(tableRemark("T_BATTLE_BUFF"))
-                .isEqualTo("战斗增益（一场战斗里挂在参战者身上的属性修正：每次进入新回合递减，到期即失效）");
-        assertThat(columnRemarks("T_BATTLE_BUFF")).containsExactly(
-                "增益ID",
-                "所属战斗（存战斗的 battle_id）",
-                "目标参战者（存参战者表的 participant_id；增益挂在参战者身上，不挂在角色卡上）",
-                "修正的属性（取字典 CHAR_ATTR：力量 / 体质 / 精神 / 敏捷 / 魅力；增益只作用于这五项）",
-                "属性修正值（可为负；并入属性计算时不受属性上限约束）",
-                "来源类别：技能 / 物品（取字典 BATTLE_BUFF_SOURCE）",
-                "来源主键（技能存 skill_id、物品存 item_id）",
-                "剩余回合（每次进入新回合 −1；为 0 即失效，行保留不物理删除）",
-                // （契约 §52.2）：必然先手列（列顺序在 remaining_rounds 之后）
-                "必然先手：0 不声明 / 1 必然先手（本场剩余回合 > 0 时先手排序排前；契约 §52）",
-                "创建时间",
-                "最后修改时间",
-                "备用字段1（用途待定）",
-                "备用字段2（用途待定）",
-                "备用字段3（用途待定）");
-    }
 
     /**
      * （D56，契约 §41.2）：新表 `T_CHARACTER_STATE` 真的建出来、
@@ -3906,20 +3827,6 @@ class SchemaInitTest {
                 "备用字段3（用途待定）");
     }
 
-    /**
-     * （D42，契约 §38.2）：`T_BATTLE` 加 `result`、`T_BATTLE_PARTICIPANT` 加三列。
-     *
-     * **全部可空**是刻意的：加列之前的战斗行没有这些值（进行中 `result` 留空、
-     * 初始名单 `join_round` 读作 0、退出列留空），改成 `not null` 会把历史行拦下。
-     */
-    @Test
-    void batch31BattleAndParticipantColumnsAreAdded() {
-        assertVarcharColumn("T_BATTLE", "RESULT", 64);
-
-        assertIntegerColumn("T_BATTLE_PARTICIPANT", "JOIN_ROUND");
-        assertVarcharColumn("T_BATTLE_PARTICIPANT", "PARTICIPANT_STATUS", 64);
-        assertIntegerColumn("T_BATTLE_PARTICIPANT", "LEFT_ROUND");
-    }
 
     /**
      * 「不可战斗」按战役记（用户 2026-10-12 明确）——它落在既有的战役角色卡表上，**不新建表、不落角色卡**。
@@ -3938,27 +3845,6 @@ class SchemaInitTest {
         assertThat(number(column, "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(64);
     }
 
-    /**
-     * 同一角色在同一场战斗里只参战一次——唯一约束 `(battle_id, campaign_character_id)` 真的拦得住；
-     * 反过来同一张卡当然可以参加**不同**战斗（别把约束加过头）。两半写在一个用例里：同一契约一个 owner。
-     */
-    @Test
-    void characterCannotFightTwiceInOneBattle() {
-        insertBattleParticipant("it-bp-1", "it-bp-battle", "it-bp-cc");
-
-        assertThatThrownBy(() -> insertBattleParticipant("it-bp-2", "it-bp-battle", "it-bp-cc"))
-                .isInstanceOf(DataIntegrityViolationException.class);
-
-        // 两端各放一只腿：换个角色能进同一场战斗、同一张卡能进另一场战斗
-        insertBattleParticipant("it-bp-3", "it-bp-battle", "it-bp-cc2");
-        insertBattleParticipant("it-bp-4", "it-bp-battle2", "it-bp-cc");
-
-        assertThat(jdbc.queryForObject(
-                "select count(*) from public.t_battle_participant where campaign_character_id = ?",
-                Integer.class, "it-bp-cc")).isEqualTo(2);
-
-        jdbc.update("delete from public.t_battle_participant where battle_id like 'it-bp-battle%'");
-    }
 
     /**
      * 口径守卫：**「一个格只站一个角色」必须留在应用层**（用户 2026-10-12，F3）。
@@ -3985,9 +3871,4 @@ class SchemaInitTest {
                 .isEmpty();
     }
 
-    private void insertBattleParticipant(String id, String battleId, String campaignCharacterId) {
-        jdbc.update("insert into public.t_battle_participant "
-                        + "(participant_id, battle_id, campaign_character_id) values (?, ?, ?)",
-                id, battleId, campaignCharacterId);
-    }
 }

@@ -31,7 +31,7 @@ import java.util.Map;
  *    物品使用**只治疗、不产生角色状态**。
  * 3. **战斗内**（`BattleService` 的行动分支 `ITEM_USE` 调 {@link #applyUse}）：
  *    目标可以是本战斗任一参战者（含不可战斗者）；「恢复可战斗」只动**本战斗所属战役**那一行，
- *    审计写 `T_BATTLE_ACTION`（不另写操作日志）。
+ *    审计写 `T_CAMPAIGN_ACTION`（不另写操作日志）。
  *
  * （批次 79 / D99 契约 §76.4 第 2 条）「作用距离」落地后，战斗内与战役层都可能是**多目标**：
  * 结算拆成两步——{@link #prepareUse}（校验 + **消耗一次**）与 {@link #healTarget}（**逐目标**治疗，
