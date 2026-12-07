@@ -1336,18 +1336,40 @@ const occupiedKeys = computed(() => {
 })
 
 /**
- * 传给寻路 / 可达格的格子：**已死亡的固定物建筑所在格按可通行处理**（D162 / 契约 §132）。
+ * 生效落位（完好 / 已摧毁）的物化格 → 地形覆盖（批次 154 / 契约 §145.2）。
  *
- * 为什么在这一层改而不改 boardLogic：passable 是地图属性，
- * 而「这一格还能不能走」取决于站在上面的东西是不是已经死了——那是战役语义，
- * 只能在桌面的派生层做一次，寻路内核保持纯函数。
+ * `/board.cells[]` **原样给地图格**（契约 §54.5：物化格是落位那一刻的快照、不与地形合并），
+ * 由前端按「生效落位覆盖地形」参与判定。这一层的口径必须与 `PositionService#cellTraitsAt` 一致
+ * （物化格是这一格的物理地形，撤下才回落地图格）：否则「建筑盖在不可通行格上」时，
+ * 前端 BFS 把入口格判成不可走 → 点上去报「没有可通行的路径」，而后端其实允许进入。
+ */
+const effectiveBuildingCells = computed(() => {
+  const index = new Map<string, { passable: number; moveCost: number }>()
+  for (const building of canvasBuildings.value) {
+    for (const cell of building.cells ?? []) {
+      index.set(cellKey(cell.rowNo, cell.colNo), {
+        passable: cell.passable ?? 1,
+        moveCost: cell.moveCost ?? 1
+      })
+    }
+  }
+  return index
+})
+
+/**
+ * 传给寻路 / 可达格的格子：**物化格覆盖地形** + **已死亡的固定物建筑所在格按可通行处理**（D162 / 契约 §132）。
+ *
+ * 为什么在这一层改而不改 boardLogic：passable / moveCost 是「这一格能不能走 / 走一格多少」的战役语义，
+ * 只能在桌面的派生层算一次，寻路内核保持纯函数。
  */
 const travelCells = computed<BoardCanvasCell[]>(() =>
-  canvasCells.value.map((cell) =>
-    deadBuildingKeys.value.has(cellKey(cell.rowNo, cell.colNo))
-      ? { ...cell, passable: 1, moveCost: 0 }
-      : cell
-  )
+  canvasCells.value.map((cell) => {
+    const building = effectiveBuildingCells.value.get(cellKey(cell.rowNo, cell.colNo))
+    const base = building ? { ...cell, passable: building.passable, moveCost: building.moveCost } : cell
+    return deadBuildingKeys.value.has(cellKey(cell.rowNo, cell.colNo))
+      ? { ...base, passable: 1, moveCost: 0 }
+      : base
+  })
 )
 
 /**
@@ -2425,6 +2447,25 @@ const weaponUsedThisRound = computed(() => {
   )
 })
 
+/**
+ * 角色状态表的「位置」文案（批次 154 / 契约 §145.3）。
+ *
+ * 三种情况必须分开说，不能都写「未放位」：
+ * - 没有位置行（`mapId === null`）→ **未放位**（这才是「新角色落位」的候选）；
+ * - 站在**当前这张图**上 → `(r, c)`；
+ * - 站在**别的章节的图**上 → `第 N 章`（`mapChapterNo`）——之前这种情况也写「未放位」，
+ *   于是「角色状态表有未放位角色」与「新角色落位说没有未落位角色」看起来互相矛盾。
+ */
+function describeCharacterPosition(char: CampaignBoardCharacterView): string {
+  if (char.mapId === null) {
+    return '未放位'
+  }
+  if (char.rowNo !== null && char.colNo !== null) {
+    return `(${char.rowNo}, ${char.colNo})`
+  }
+  return typeof char.mapChapterNo === 'number' ? `第 ${char.mapChapterNo} 章` : '别的地图'
+}
+
 /** 角色状态行（位置 / 战斗状态 / 是否我的）。 */
 const characterRows = computed(() =>
   characters.value.map((char) => {
@@ -2434,7 +2475,7 @@ const characterRows = computed(() =>
       kindLabel: dict.label('CHARACTER_KIND', char.characterKind) || '—',
       combatLabel: char.combatStatus ? dict.label('CAMPAIGN_COMBAT_STATUS', char.combatStatus) : '—',
       statusLabel: dict.label('CAMPAIGN_CHARACTER_STATUS', char.status) || char.status,
-      coordLabel: char.rowNo === null || char.colNo === null ? '未放位' : `(${char.rowNo}, ${char.colNo})`,
+      coordLabel: describeCharacterPosition(char),
       initiativeLabel: char.turnOrder === null || char.turnOrder === undefined
         ? '—'
         : String(char.turnOrder),

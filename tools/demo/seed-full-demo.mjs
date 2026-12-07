@@ -858,6 +858,23 @@ async function main() {
       playerCampaignCharacterIds.push(hit.campaignCharacterId)
       continue
     }
+    // 批次 154：可能已有一行 INACTIVE（曾因退团被 R10 停用 / 上一轮跑出来的）。
+    // 直接 POST 会 40920（同战役同卡唯一），所以先查全量行：有就「启用」，没有才「加卡」。
+    const allRows = await get('/api/campaigns/' + campaignId + '/characters')
+    const existing = allRows.find((x) => x.characterId === pc.characterId)
+    if (existing) {
+      if (existing.status !== 'ACTIVE') {
+        try {
+          await post('/api/campaigns/' + campaignId + '/characters/'
+            + existing.campaignCharacterId + '/activate', undefined, pc.token)
+          stats.created++
+        } catch (e) {
+          stats.skipped.push('玩家卡启用（' + pc.characterName + '）：' + e.message.slice(0, 100))
+        }
+      }
+      playerCampaignCharacterIds.push(existing.campaignCharacterId)
+      continue
+    }
     const cc = await post('/api/campaigns/' + campaignId + '/characters',
       { characterId: pc.characterId }, pc.token)
     playerCampaignCharacterIds.push(cc.campaignCharacterId)

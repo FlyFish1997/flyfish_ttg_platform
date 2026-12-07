@@ -126,7 +126,8 @@ public class MovementManager {
         }
 
         Map<Long, CellRef> cells = cellsOf(mapId);
-        annotateBuildingCells(mapId, cells);   // （批次 121）寻路 / 路径校验都要按建筑身份判转移
+        applyMaterializedTerrain(mapId, cells);   // （批次 154）物化格是这一格的物理地形
+        annotateBuildingCells(mapId, cells);      // （批次 121）寻路 / 路径校验都要按建筑身份判转移
         long targetKey = coordKey(toRow, toCol);
         if (!cells.containsKey(targetKey)) {
             // 目标格不在网格里：与改造前 shortestPathCost 返回 -1 被翻成 40000 同一口径
@@ -437,6 +438,38 @@ public class MovementManager {
                 },
                 mapId);
         return cells;
+    }
+
+    /**
+     * （批次 154 / 契约 §145.2）**生效落位（完好 ∪ 已摧毁）的物化格覆盖地形**。
+     *
+     * <p>与 {@code PositionService#cellTraitsAt} 同一口径：建筑一旦落位，这一格的 `passable` /
+     * `move_cost` 就是物化格上的值（撤下才回落地图格）。不覆盖会出现「建筑入口压在不可通行格上 →
+     * 任何人都永远进不去」——用户 2026-12-07 报的 (4,2) 入口就是这种数据。
+     *
+     * <p>与 {@link #annotateBuildingCells} 分开：那个只回答「这一格属于哪栋完好的楼、是不是入口」
+     * （废墟格不算建筑格）；这里只覆盖地形，已摧毁的落位照样覆盖。
+     */
+    private void applyMaterializedTerrain(String mapId, Map<Long, CellRef> cells) {
+        jdbc.query("select c.row_no, c.col_no, c.passable, c.move_cost"
+                        + " from public.t_map_building b"
+                        + " join public.t_map_building_cell c on c.map_building_id = b.map_building_id"
+                        + " where b.map_id = ? and b.status in (?, ?)"
+                        + " order by b.created_at, b.map_building_id, c.row_no, c.col_no",
+                rs -> {
+                    long key = coordKey(rs.getInt("row_no"), rs.getInt("col_no"));
+                    CellRef base = cells.get(key);
+                    if (base == null) {
+                        return;   // 没有底色格：寻路本来就不走它，不补
+                    }
+                    Integer passable = rs.getObject("passable", Integer.class);
+                    Integer moveCost = rs.getObject("move_cost", Integer.class);
+                    cells.put(key, new CellRef(base.mapCellId(),
+                            passable == null ? MapDefaults.PASSABLE : passable,
+                            moveCost == null ? MapDefaults.MOVE_COST : moveCost,
+                            base.buildingId(), base.entrance()));
+                },
+                mapId, MapBuildingStatuses.INTACT, MapBuildingStatuses.DESTROYED);
     }
 
     /**

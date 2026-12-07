@@ -178,13 +178,20 @@ public final class CampaignBoardDtos {
             List<BuildingCellView> cells) {
     }
 
-    /** 落位物化格（绝对坐标）。 */
+    /**
+     * 落位物化格（绝对坐标）。
+     *
+     * <p>`passable` / `moveCost` 是**这一格的物理地形**（批次 154 / 契约 §145.2）：前端用它覆盖
+     * `/board.cells[]` 里同坐标的地图格，`passable` 判能不能进、`moveCost` 累加路径体力——
+     * 与 `PositionService#cellTraitsAt`「物化格优先、撤下才回落地图格」同一口径。
+     */
     public record BuildingCellView(
             Integer rowNo,
             Integer colNo,
             String cellType,
             Integer isEntrance,
-            Integer passable) {
+            Integer passable,
+            Integer moveCost) {
     }
 
     /**

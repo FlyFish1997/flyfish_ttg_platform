@@ -2008,7 +2008,10 @@ public class BattleService {
                     "坐标 (" + toRowNo + "," + toColNo + ") 超出地图范围 "
                             + map.rowCount() + "×" + map.colCount());          // 40003
         }
-        CellRef targetCell = mapCell(context.mapId(), toRowNo, toColNo);
+        // （批次 154 / 契约 §145.2）：目标格地形必须**物化格优先**——与换章 / 位置模块同一口径
+        // （`transferCellAt`）。只看 `T_MAP_CELL` 会把「盖在不可通行格上的建筑入口」判成不可进，
+        // 于是整栋楼永远进不去（用户 2026-12-07 报的 (4,2) 入口）。
+        TransferCell targetCell = transferCellAt(context.mapId(), toRowNo, toColNo);
         if (targetCell == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "目标格不在这张图的网格里");
         }

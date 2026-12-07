@@ -417,12 +417,12 @@ public class CampaignBoardService {
 
     private List<CampaignBoardDtos.BuildingCellView> placementCellsOf(String mapBuildingId) {
         return jdbc.query(
-                "select row_no, col_no, cell_type, is_entrance, passable from public.t_map_building_cell"
-                        + " where map_building_id = ? order by row_no, col_no",
+                "select row_no, col_no, cell_type, is_entrance, passable, move_cost"
+                        + " from public.t_map_building_cell where map_building_id = ? order by row_no, col_no",
                 (rs, rowNum) -> new CampaignBoardDtos.BuildingCellView(
                         rs.getObject("row_no", Integer.class), rs.getObject("col_no", Integer.class),
                         rs.getString("cell_type"), rs.getObject("is_entrance", Integer.class),
-                        rs.getObject("passable", Integer.class)),
+                        rs.getObject("passable", Integer.class), rs.getObject("move_cost", Integer.class)),
                 mapBuildingId);
     }
 

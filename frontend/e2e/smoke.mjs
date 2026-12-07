@@ -14993,6 +14993,125 @@ await check(
 )
 
 // =====================================================================================
+// 批次 154（契约 §145.2 / §145.3）：**物化格是这一格的物理地形**。
+// 用户 2026-12-07 报告：「(0,3) 到 (4,2) 没有可通行路径，(4,2) 明明是建筑入口」。
+// 根因：建筑盖在不可通行格（水域）上时，前端寻路 / 后端目标格校验只看 `T_MAP_CELL`，
+// 把物化格（passable = 1 的入口）判成不可走。本条自建「水域 + 建筑入口」夹具，验真链路：
+// ① `/board.buildings[].cells[]` 带 passable / moveCost；② 3D 桌面点入口格 → 出现路径确认条。
+// =====================================================================================
+await check(
+  '批次154：建筑入口压在不可通行格上——/board 下发物化格地形、桌面点入口格出现路径预览（契约 §145.2）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+    const rows = 4
+    const cols = 4
+
+    // ---------- ① 自建剧本 / 章节 / 图（先不建战役：改格要在战役物化之前） ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: `B154剧本_${suffix}`,
+      chapterName: `B154章节_${suffix}`,
+      campaignName: null,
+      mapName: `B154地图_${suffix}`,
+      rowCount: rows,
+      colCount: cols
+    })
+    must(!!fresh.mapId && !!fresh.scenarioId, `批次154 夹具的剧本 / 图应已建好：${JSON.stringify(fresh)}`)
+
+    // ② 地图格 (1,1) 改成水域（不可通行）
+    const cellPut = await apiProbe(page, `/api/maps/${fresh.mapId}/cells`, 'PUT', {
+      cells: [{ rowNo: 1, colNo: 1, cellType: 'WATER', passable: 0, moveCost: 1 }]
+    })
+    must(
+      cellPut.status === 200 && cellPut.body?.code === 0,
+      `把 (1,1) 改成水域应成功：${cellPut.status}/${JSON.stringify(cellPut.body)}`
+    )
+
+    // ③ 2×1 建筑（(0,0) 入口），落在 (1,1) → 入口 = (1,1)、内格 = (1,2)
+    const bld = await apiProbe(page, '/api/buildings', 'POST', {
+      buildingName: `B154工棚_${suffix}`,
+      buildingDesc: '批次 154 冒烟夹具：入口压在不可通行格上',
+      destructible: 1,
+      cells: [
+        { rowNo: 0, colNo: 0, cellType: 'WOOD', passable: 1, moveCost: 1, isEntrance: 1 },
+        { rowNo: 0, colNo: 1, cellType: 'WOOD', passable: 1, moveCost: 1 }
+      ]
+    })
+    must(
+      bld.status === 200 && bld.body?.code === 0,
+      `建建筑应成功：${bld.status}/${JSON.stringify(bld.body)}`
+    )
+    const placed = await apiProbe(page, `/api/maps/${fresh.mapId}/buildings`, 'POST', {
+      buildingId: bld.body.data.buildingId,
+      originRow: 1,
+      originCol: 1
+    })
+    must(
+      placed.status === 200 && placed.body?.code === 0,
+      `建筑落位到 (1,1) 应成功：${placed.status}/${JSON.stringify(placed.body)}`
+    )
+
+    // ④ 建战役（物化地图格）+ 角色放 (0,0) + 开战役 + 结算行动顺序
+    const cp = await apiProbe(page, '/api/campaigns', 'POST', {
+      campaignName: `B154战役_${suffix}`,
+      scenarioId: fresh.scenarioId
+    })
+    must(cp.status === 200 && cp.body?.code === 0, `建战役应成功：${cp.status}/${JSON.stringify(cp.body)}`)
+    const campaignId = cp.body.data.campaignId
+    const npcId = await b31CreateNpc(`B154过桥人_${suffix}`, {
+      strength: 1,
+      constitution: 1,
+      spirit: 1,
+      agility: 5,
+      charm: 2
+    })
+    const cc = await b31PlaceCard(page, campaignId, npcId, '过桥人')
+    await b31Ok(
+      page,
+      `/api/characters/${npcId}/position`,
+      'PUT',
+      { mapId: fresh.mapId, rowNo: 0, colNo: 0 },
+      '过桥人放到 (0,0)'
+    )
+    await b85StartCampaign(campaignId)
+    await b31Ok(page, `/api/campaigns/${campaignId}/initiative`, 'POST', undefined, '结算行动顺序')
+
+    // ⑤ /board：物化格带 passable / moveCost（批次 154 新字段）
+    const boardView = await b64Board(campaignId)
+    const entranceCell = ((boardView.buildings ?? [])[0]?.cells ?? []).find((c) => c.isEntrance === 1)
+    must(
+      !!entranceCell && entranceCell.passable === 1 && entranceCell.moveCost === 1,
+      `/board 的物化入口格应带 passable=1 / moveCost=1：实际 ${JSON.stringify(entranceCell)}`
+    )
+
+    // ⑥ 真浏览器：进移动模式 → 点入口格 (1,1) → 出现路径确认条（修复前是「没有可通行的路径」toast）
+    await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const threeCanvas = page.locator('[data-testid="campaign-board-3d"]')
+    await threeCanvas.waitFor({ state: 'visible', timeout: 25000 })
+    const centers = await b79Wait3dCellCenters(threeCanvas, rows, cols)
+    await page.locator('[data-testid="board-move-button"]').click()
+    await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+    await threeCanvas.click({ position: b79CellCenter(centers, cols, 1, 1) })
+    const confirmBar = page.locator('[data-testid="board-path-confirm-bar"]')
+    await confirmBar.waitFor({ state: 'visible', timeout: 15000 })
+    const preview = ((await page.locator('[data-testid="board-path-preview"]').innerText()) ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    must(
+      preview.includes('本次移动'),
+      `点入口格应给出路径预览（物化格按可通行判）：实际「${preview}」`
+    )
+    await page.locator('[data-testid="board-path-cancel"]').click()
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '批次154 入口格路径链路不该有未捕获异常：' + errs.join(' | '))
+    await page.screenshot({ path: path.join(OUT, '154-b154-entrance-path.png') })
+  }
+)
+
+// =====================================================================================
 // 契约 §18.1 #4 / 待办 D85：
 // 主持人「开始战役」（原「结算行动顺序」，批次 124 改名）——**不建战斗**也能把战役层 `turn_order` 排出来。
 //

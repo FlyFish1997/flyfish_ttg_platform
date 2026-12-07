@@ -23,7 +23,16 @@ export interface BoardCanvasBuilding {
   buildingName: string | null
   status: string
   // 建筑格带着自己的**地图格类型**（批次 149 用户反馈：建筑格要显示地形，不能统一灰）
-  cells: Array<{ rowNo: number; colNo: number; isEntrance: number | null; cellType?: string | null }>
+  // 批次 154 / 契约 §145.2：物化格的 passable / moveCost 是「这一格能不能走 / 走一格多少」的真值
+  // （`PositionService#cellTraitsAt` 同一口径）；桌面寻路要用它们覆盖地形。
+  cells: Array<{
+    rowNo: number
+    colNo: number
+    isEntrance: number | null
+    cellType?: string | null
+    passable?: number | null
+    moveCost?: number | null
+  }>
 }
 
 /** 一枚棋子：**位置必须非空**——没放位的角色不在图上画（页面前置过滤）。 */
