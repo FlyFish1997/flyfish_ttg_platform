@@ -1733,7 +1733,8 @@ public class BattleService {
         }
 
         // ---- 5. 落位：规则全由位置模块判；**不扣体力**（主持人安排，不是角色走进去） ----
-        positionService.placeForCampaignWithoutStamina(row.characterId(), targetMap.mapId(), rowNo, colNo);
+        positionService.placeForCampaignWithoutStamina(row.characterId(), targetMap.mapId(), rowNo, colNo,
+                campaign.scenarioId());
 
         // ---- 6. 参与排序的起点：战役已开始 → 下一个回合；未开始 → 由「开始战役」一次排完 ----
         Integer participatesFromRoundNo = campaignTurnResolved(campaignId)

@@ -273,9 +273,23 @@ public class PositionService {
     @Transactional
     public PositionDtos.PositionView placeForCampaignWithoutStamina(String characterId, String mapId,
                                                                     Integer rowNo, Integer colNo) {
+        return placeForCampaignWithoutStamina(characterId, mapId, rowNo, colNo, null);
+    }
+
+    /**
+     * 同上，并指定**战役剧本**：NPC（有镜像）只清理该剧本章节图上的旧 `ON_MAP` 行。
+     *
+     * <p>（批次 156 / 契约 §147）用户口径：「一个战役里面怎么能显示另一个战役的信息呢」。
+     * NPC 的站位按**剧本**隔离（D95）：在灰港落位不得删掉它在「验收剧本」图上的位置；
+     * 玩家卡没有镜像，保持全局唯一（一张卡同一时刻只站一张图）。
+     */
+    @Transactional
+    public PositionDtos.PositionView placeForCampaignWithoutStamina(String characterId, String mapId,
+                                                                    Integer rowNo, Integer colNo,
+                                                                    String cleanupScenarioId) {
         MapEntity map = mapRepository.findById(mapId)
                 .orElseThrow(() -> new BizException(ErrorCode.MAP_NOT_FOUND));   // 40407
-        return placeInto(characterId, map, rowNo, colNo, false);
+        return placeInto(characterId, map, rowNo, colNo, false, cleanupScenarioId);
     }
 
     /** {@link #place} / {@link #placeForCampaign} 的共同实现（地图已解析、权限已判完）。 */
@@ -291,6 +305,13 @@ public class PositionService {
      */
     private PositionDtos.PositionView placeInto(String characterId, MapEntity map,
                                                 Integer rowNo, Integer colNo, boolean chargeStamina) {
+        return placeInto(characterId, map, rowNo, colNo, chargeStamina, null);
+    }
+
+    /** 同上，外加「旧 `ON_MAP` 行的清理范围」（空 = 全局；非空 = 只清该剧本的章节图，给 NPC 用）。 */
+    private PositionDtos.PositionView placeInto(String characterId, MapEntity map,
+                                                Integer rowNo, Integer colNo, boolean chargeStamina,
+                                                String cleanupScenarioId) {
         String mapId = map.getMapId();
         // （契约 §47.2）：待审窗口内不得改变在团角色的现场状态。
         requireNoPendingAiDecisionsOf(List.of(map));
@@ -363,10 +384,17 @@ public class PositionService {
         // 正常路径走不到这里（跨图已经被上面的 40953 挡掉，同图移动只动一行）；但**历史库**里
         // 确实可能同时存在多行 ON_MAP（旧版本 + 直接落库的夹具），这里顺手把状态收敛成一行，
         // 免得「服务层单点约束」只在写入路径成立、读完却还是两张图上都有人。
+        boolean scenarioScoped = cleanupScenarioId != null
+                && campaignSnapshotManager.hasSnapshotByCharacterId(characterId);
         for (PositionEntity row : repository.findByCharacterIdOrderByUpdatedAtDesc(characterId)) {
-            if (!mapId.equals(row.getMapId()) && PositionStatuses.ON_MAP.equals(row.getStatus())) {
-                repository.delete(row);
+            if (mapId.equals(row.getMapId()) || !PositionStatuses.ON_MAP.equals(row.getStatus())) {
+                continue;
             }
+            // （批次 156 / 契约 §147）：NPC 只清理本次落位所属剧本的图——跨剧本 / 跨战役互不影响。
+            if (scenarioScoped && !mapBelongsToScenario(row.getMapId(), cleanupScenarioId)) {
+                continue;
+            }
+            repository.delete(row);
         }
 
         // 扣体力放在"这步移动已经被接受"之后：拒绝的路径一行都不写，不用靠回滚兜底。
@@ -377,6 +405,20 @@ public class PositionService {
         }
 
         return viewOf(saved, saved.getMapBuildingId() != null);
+    }
+
+    /** 这张图是不是该剧本某章的图（NPC 落位清理范围判定用；查不到当「不是」）。 */
+    private boolean mapBelongsToScenario(String targetMapId, String scenarioId) {
+        if (targetMapId == null || scenarioId == null) {
+            return false;
+        }
+        MapEntity target = mapRepository.findById(targetMapId).orElse(null);
+        if (target == null || target.getChapterId() == null) {
+            return false;
+        }
+        return chapterRepository.findById(target.getChapterId())
+                .map(chapter -> scenarioId.equals(chapter.getScenarioId()))
+                .orElse(false);
     }
 
     /** 这次 PUT 是不是"进入"一个格子：没有位置行 / 已离场 / 坐标与当前不同 都算。 */

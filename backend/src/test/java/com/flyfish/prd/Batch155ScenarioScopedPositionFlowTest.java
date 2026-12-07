@@ -64,6 +64,10 @@ class Batch155ScenarioScopedPositionFlowTest extends AbstractCampaignActionTest 
                 .isEqualTo(HttpStatus.OK);
         assertThat(rowOf(data(get("/api/campaigns/" + campaignB + "/board", token)), ccB).get("mapId"))
                 .as("落位后本战役里能看到它的位置").isEqualTo(mapB);
+        // ④（批次 156 / 契约 §147）：在 B 落位**不得**删掉它在 A 的剧本图上的位置
+        Map<String, Object> boardAAfter = data(get("/api/campaigns/" + worldA.campaignId() + "/board", token));
+        assertThat(rowOf(boardAAfter, ccA).get("mapId"))
+                .as("在 B 落位不得影响 A 的剧本图上的位置").isEqualTo(worldA.mapId());
     }
 
     @SuppressWarnings("unchecked")
