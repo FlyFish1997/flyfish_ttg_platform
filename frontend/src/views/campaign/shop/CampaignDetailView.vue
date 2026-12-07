@@ -650,10 +650,9 @@ async function loadPlayerCards(userId: string): Promise<void> {
   }
 }
 
-/** 角色卡候选的副标题：等级 + 「在别的未结束战役里在用」（拉进来会先停用）。 */
+/** 角色卡候选的副标题：等级（候选已排除「拉进来会停用」的卡）。 */
 function cardOptionNote(card: PlayerCardCandidateView): string {
-  const level = card.level === null || card.level === undefined ? '等级 —' : `等级 ${card.level}`
-  return card.activeElsewhere ? `${level} · 在别的未结束战役里在用（拉进来会先停用）` : level
+  return card.level === null || card.level === undefined ? '等级 —' : `等级 ${card.level}`
 }
 
 /** 拉人：**只有店家能做**；目标必须是玩家（选人接口只返回玩家账号）。 */
@@ -682,7 +681,7 @@ async function doAddMember(): Promise<void> {
     ElMessage.success(
       added.status === 'ACTIVE'
         ? `已把「${who}」和角色卡「${card.characterName ?? card.characterId}」拉进战役`
-        : `已把「${who}」和角色卡「${card.characterName ?? card.characterId}」拉进战役（先停用：${cardOptionNote(card)}）`
+        : `已把「${who}」和角色卡「${card.characterName ?? card.characterId}」拉进战役（该卡先停用）`
     )
     addVisible.value = false
     addUserId.value = ''

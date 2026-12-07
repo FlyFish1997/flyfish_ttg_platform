@@ -190,9 +190,9 @@ public class CampaignCharacterService {
     /**
      * **店家搜到玩家后，列出他名下可被拉进本战役的角色卡**（批次 157 / 契约 §147）。
      *
-     * <p>范围：该玩家**已启用**的 `PLAYER` 卡，且**还没有**在本战役里（同卡同战役唯一）。
-     * `activeElsewhere = true` 表示这张卡在别的未结束战役里在用（校验 14）——仍列出，
-     * 但拉进来会落 `INACTIVE`（§18.3 R6 不报错只降级），前端据此提示。
+     * <p>范围（用户 2026-12-08 更正）：「可被拉进战役」= **拉进来会在用**（`ACTIVE`）。所以候选只留：
+     * 该玩家**已启用**的 `PLAYER` 卡、**还没有**在本战役里、**未命中校验 14**（在别的未结束战役里在用）、
+     * 且该玩家在本战役**还没有**在用玩家卡（校验 19）。命中的卡一律不列，不能靠「拉进来先停用」凑数。
      *
      * <p>权限：本战役店家 / 管理员（`40411` / `40302`）；目标必须是玩家账号（否则 `40000`）。
      */
@@ -205,6 +205,10 @@ public class CampaignCharacterService {
         if (!Roles.PLAYER.equals(target.getUserType())) {
             throw new BizException(ErrorCode.PARAM_INVALID, "只能拉玩家账号进战役");        // 40000
         }
+        // 校验 19：他在本战役已有一张在用玩家卡 → 再拉哪张都只会落 INACTIVE，候选为空。
+        if (hasActivePlayerCardInCampaign(campaignId, userId, null)) {
+            return List.of();
+        }
         List<CampaignCharacterDtos.PlayerCardCandidateView> views = new ArrayList<>();
         for (CharacterEntity card : characterRepository
                 .findByUserIdAndCharacterKindOrderByCreatedAtDesc(userId, CharacterKinds.PLAYER)) {
@@ -214,10 +218,12 @@ public class CampaignCharacterService {
             if (repository.existsByCampaignIdAndCharacterId(campaignId, card.getCharacterId())) {
                 continue;   // 已经在本战役里：不出现在候选里
             }
+            if (hasActiveInOtherOpenCampaign(card.getCharacterId(), campaignId)) {
+                continue;   // 校验 14：这张卡在别的未结束战役里在用 → 拉进来只会停用，不算「可拉」
+            }
             views.add(new CampaignCharacterDtos.PlayerCardCandidateView(
                     card.getCharacterId(), card.getCharacterName(), card.getLevel(),
-                    card.getPortraitUrl(), false,
-                    hasActiveInOtherOpenCampaign(card.getCharacterId(), campaignId)));
+                    card.getPortraitUrl()));
         }
         return views;
     }

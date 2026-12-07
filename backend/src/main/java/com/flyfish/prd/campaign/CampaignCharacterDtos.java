@@ -146,16 +146,15 @@ public final class CampaignCharacterDtos {
     /**
      * **拉人时可选的玩家角色卡**（批次 157 / 契约 §147）：店家搜到玩家后先选卡，再把「人 + 卡」一起拉进战役。
      *
-     * <p>`activeElsewhere` = 这张卡在**别的未结束战役**里已在用（校验 14）——拉进来会落 `INACTIVE`；
-     * 前端据此提示「拉进来先停用」，仍允许拉（服务层不报错，只降级，§18.3 R6）。
-     * 已在本战役的卡不出现在候选里（`inCampaign` 只作兼容字段，当前恒 false）。
+     * <p>口径（用户 2026-12-08 更正）：「可被拉进战役」= **拉进来会在用**（`ACTIVE`）——
+     * 因此校验 14（这张卡在别的未结束战役里在用）与校验 19（他在本战役已有一张在用玩家卡）
+     * 命中的卡**不出现在候选里**，不能靠「拉进来先停用」凑数。
+     * 已在本战役的卡同样不出现在候选里。
      */
     public record PlayerCardCandidateView(
             String characterId,
             String characterName,
             Integer level,
-            String portraitUrl,
-            boolean inCampaign,
-            boolean activeElsewhere) {
+            String portraitUrl) {
     }
 }

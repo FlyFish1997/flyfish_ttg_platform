@@ -1571,7 +1571,7 @@ export const campaignCharacterApi = {
    * **拉人时可选的玩家角色卡**（批次 157 / 契约 §147）：
    * `GET /api/campaigns/{campaignId}/characters/player-cards?userId=`。
    *
-   * 只返回该玩家**已启用、且还没有**在本战役里的玩家卡；`activeElsewhere` 表示在别的未结束战役里在用。
+   * 只返回该玩家**已启用、还没有**在本战役里、且**拉进来会在用**的玩家卡（校验 14 / 19 命中的不列）。
    */
   playerCards: (campaignId: string, userId: string) =>
     http.get<PlayerCardCandidateView[]>(

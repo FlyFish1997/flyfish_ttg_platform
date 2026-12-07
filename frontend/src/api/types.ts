@@ -2928,16 +2928,14 @@ export interface InitiativeEntry {
  * **拉人时可选的玩家角色卡**（批次 157 / 契约 §147，端点
  * `GET /api/campaigns/{campaignId}/characters/player-cards?userId=`）。
  *
- * `activeElsewhere` = 这张卡在别的未结束战役里已在用（校验 14）：拉进来会落 `INACTIVE`，
- * 前端提示「拉进来先停用」，仍允许拉（服务端只降级、不报错）。
+ * 口径（用户 2026-12-08 更正）：「可被拉进战役」= **拉进来会在用**（`ACTIVE`）。
+ * 校验 14（在别的未结束战役里在用）、校验 19（他在本战役已有在用卡）命中的卡不会出现在候选里。
  */
 export interface PlayerCardCandidateView {
   characterId: string
   characterName: string | null
   level: number | null
   portraitUrl: string | null
-  inCampaign: boolean
-  activeElsewhere: boolean
 }
 
 export interface CampaignInitiativeView {
