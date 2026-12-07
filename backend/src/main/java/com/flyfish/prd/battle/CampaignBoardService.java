@@ -215,7 +215,8 @@ public class CampaignBoardService {
         // 同一口径（空按 1），不另起一次查询——这行本来就已经读出来了。
         int bubbleRoundNo = campaign.roundNo() == null ? 1 : campaign.roundNo();
         List<CampaignBoardDtos.CharacterView> characters =
-                charactersOf(campaignId, map == null ? null : map.mapId(), turnParticipants, bubbleRoundNo);
+                charactersOf(campaignId, map == null ? null : map.mapId(), campaign.scenarioId(),
+                        turnParticipants, bubbleRoundNo);
         // 契约 §73：格增减益是**稀疏顶层数组**（不塞进 cells[]，守住桌面画布的体积纪律）
         List<CampaignBoardDtos.CellBuffView> cellBuffs =
                 cellBuffsOf(campaignId, map == null ? null : map.mapId());
@@ -502,6 +503,7 @@ public class CampaignBoardService {
      * 所以鬼魂态与数值段不可能各算各的；读侧派生，一个字节都不回写。
      */
     private List<CampaignBoardDtos.CharacterView> charactersOf(String campaignId, String mapId,
+                                                               String scenarioId,
                                                                java.util.Set<String> turnParticipants,
                                                                int roundNo) {
         List<CharacterRow> rows = jdbc.query(
@@ -515,16 +517,23 @@ public class CampaignBoardService {
                         + " c.background,"
                         + " u.nickname as owner_nickname,"
                         // （批次 132 / 契约 §125）：角色当前所在地图——前端据此判「不在本图不可交互」。
+                        // （批次 155 / 契约 §146）：**只认本战役剧本章节图上的位置**。NPC 卡跨战役共用，
+                        // 同一张卡可能还站在别的剧本的图上；那种位置对**这个**战役没有意义，
+                        // 都不能算「已落位」（否则「新角色落位」选不到它、地图上也看不到它）。
                         + " (select p.map_id from public.t_character_position p"
+                        + "    join public.t_map m on m.map_id = p.map_id"
+                        + "    join public.t_chapter ch on ch.chapter_id = m.chapter_id"
                         + "    where p.character_id = cc.character_id and p.status = 'ON_MAP'"
+                        + "      and ch.scenario_id = ?"
                         + "    order by p.updated_at desc, p.position_id limit 1) as on_map_id,"
                         // （批次 153 / 契约 §144.5）：角色当前所在地图**属于第几章**——
                         // 桌面点行动顺序立绘要「跳到它所在的地图」，而 `/board` 一次只返回一张图，
-                        // 前端必须知道该切到哪一章。没有位置行 → null（= 还没落位）。
+                        // 前端必须知道该切到哪一章。没有本剧本章节图上的位置 → null（= 还没落位）。
                         + " (select ch.chapter_no from public.t_character_position p"
                         + "    join public.t_map m on m.map_id = p.map_id"
                         + "    join public.t_chapter ch on ch.chapter_id = m.chapter_id"
                         + "    where p.character_id = cc.character_id and p.status = 'ON_MAP'"
+                        + "      and ch.scenario_id = ?"
                         + "    order by p.updated_at desc, p.position_id limit 1) as on_map_chapter_no,"
                         // （D167 / 契约 §140.3）：视野距离（实际卡列）与共享开关（本战役行自己的列）
                         + " c.vision_range, cc.vision_shared_to_players"
@@ -561,7 +570,7 @@ public class CampaignBoardService {
                         rs.getObject("on_map_chapter_no", Integer.class),
                         rs.getObject("vision_range", Integer.class),
                         rs.getObject("vision_shared_to_players", Integer.class)),
-                campaignId, CAMPAIGN_CHARACTER_ACTIVE);
+                scenarioId, scenarioId, campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         if (rows.isEmpty()) {
             return List.of();
         }
