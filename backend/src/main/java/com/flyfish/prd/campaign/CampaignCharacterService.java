@@ -185,6 +185,43 @@ public class CampaignCharacterService {
         return toView(row);
     }
 
+    // ---------- 拉人时可选的玩家角色卡（契约 §147） ----------
+
+    /**
+     * **店家搜到玩家后，列出他名下可被拉进本战役的角色卡**（批次 157 / 契约 §147）。
+     *
+     * <p>范围：该玩家**已启用**的 `PLAYER` 卡，且**还没有**在本战役里（同卡同战役唯一）。
+     * `activeElsewhere = true` 表示这张卡在别的未结束战役里在用（校验 14）——仍列出，
+     * 但拉进来会落 `INACTIVE`（§18.3 R6 不报错只降级），前端据此提示。
+     *
+     * <p>权限：本战役店家 / 管理员（`40411` / `40302`）；目标必须是玩家账号（否则 `40000`）。
+     */
+    @Transactional(readOnly = true)
+    public List<CampaignCharacterDtos.PlayerCardCandidateView> playerCardCandidates(
+            String campaignId, String operatorId, String userId) {
+        requireCampaignForShopWrite(campaignId, operatorId);                                  // 40411 / 40302
+        UserEntity target = userRepository.findById(userId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "用户不存在"));      // 40400
+        if (!Roles.PLAYER.equals(target.getUserType())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "只能拉玩家账号进战役");        // 40000
+        }
+        List<CampaignCharacterDtos.PlayerCardCandidateView> views = new ArrayList<>();
+        for (CharacterEntity card : characterRepository
+                .findByUserIdAndCharacterKindOrderByCreatedAtDesc(userId, CharacterKinds.PLAYER)) {
+            if (!CharacterStatuses.CHARACTER_ACTIVE.equals(card.getStatus())) {
+                continue;   // 未启用的卡放不进战役（§18.3 R4）
+            }
+            if (repository.existsByCampaignIdAndCharacterId(campaignId, card.getCharacterId())) {
+                continue;   // 已经在本战役里：不出现在候选里
+            }
+            views.add(new CampaignCharacterDtos.PlayerCardCandidateView(
+                    card.getCharacterId(), card.getCharacterName(), card.getLevel(),
+                    card.getPortraitUrl(), false,
+                    hasActiveInOtherOpenCampaign(card.getCharacterId(), campaignId)));
+        }
+        return views;
+    }
+
     // ---------- 成员回归（R10 的反向） ----------
 
     /**

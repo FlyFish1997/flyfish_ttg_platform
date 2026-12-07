@@ -2924,6 +2924,22 @@ export interface InitiativeEntry {
  * `currentActorCampaignCharacterId` 是**结算后重算**的战役层行动者（本回合已 `END_TURN` 的会被跳过），
  * `null` = 本回合所有人都已行动。
  */
+/**
+ * **拉人时可选的玩家角色卡**（批次 157 / 契约 §147，端点
+ * `GET /api/campaigns/{campaignId}/characters/player-cards?userId=`）。
+ *
+ * `activeElsewhere` = 这张卡在别的未结束战役里已在用（校验 14）：拉进来会落 `INACTIVE`，
+ * 前端提示「拉进来先停用」，仍允许拉（服务端只降级、不报错）。
+ */
+export interface PlayerCardCandidateView {
+  characterId: string
+  characterName: string | null
+  level: number | null
+  portraitUrl: string | null
+  inCampaign: boolean
+  activeElsewhere: boolean
+}
+
 export interface CampaignInitiativeView {
   campaignId: string
   roundNo: number | null

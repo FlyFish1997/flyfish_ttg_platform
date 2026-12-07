@@ -12,6 +12,7 @@ import type {
   CampaignView,
   ChapterSummary,
   PlayerBriefView,
+  PlayerCardCandidateView,
   SessionAttendanceView
 } from '../../../api/types'
 import { dict } from '../../../stores/dict'
@@ -80,6 +81,15 @@ const playerOptions = ref<PlayerBriefView[]>([])
 const playerSearching = ref(false)
 const playerSearchError = ref('')
 const selectedPlayer = ref<PlayerBriefView | null>(null)
+/**
+ * **拉人时可选的玩家角色卡**（批次 157 / 契约 §147）。
+ *
+ * 用户口径（2026-12-08）：「搜索到玩家后，应展示玩家名下所有可被拉进战役的角色卡，
+ * 选中具体角色卡后再将玩家角色卡拉进战役，否则如果玩家名下有多个角色卡就不知道该拉哪个了。」
+ */
+const cardOptions = ref<PlayerCardCandidateView[]>([])
+const cardLoading = ref(false)
+const addCardId = ref('')
 
 const createSessionVisible = ref(false)
 const sessionForm = reactive<{ plannedStartAt: string; plannedEndAt: string }>({
@@ -584,6 +594,8 @@ function openAdd(): void {
   selectedPlayer.value = null
   playerOptions.value = []
   playerSearchError.value = ''
+  addCardId.value = ''
+  cardOptions.value = []
   addVisible.value = true
 }
 
@@ -615,6 +627,33 @@ async function searchPlayers(keyword: string): Promise<void> {
 
 function onPlayerPicked(userId: string): void {
   selectedPlayer.value = playerOptions.value.find((p) => p.userId === userId) ?? null
+  addCardId.value = ''
+  cardOptions.value = []
+  if (userId) {
+    void loadPlayerCards(userId)
+  }
+}
+
+/** 搜到玩家后拉他的角色卡候选（只列已启用、且还没在本战役里的玩家卡）。 */
+async function loadPlayerCards(userId: string): Promise<void> {
+  cardLoading.value = true
+  try {
+    cardOptions.value = (await campaignCharacterApi.playerCards(campaignId.value, userId)) ?? []
+    if (cardOptions.value.length === 0) {
+      playerSearchError.value = '这个玩家没有可拉进本战役的角色卡（未启用 / 已在本战役里）'
+    }
+  } catch (e) {
+    cardOptions.value = []
+    playerSearchError.value = errText(e)
+  } finally {
+    cardLoading.value = false
+  }
+}
+
+/** 角色卡候选的副标题：等级 + 「在别的未结束战役里在用」（拉进来会先停用）。 */
+function cardOptionNote(card: PlayerCardCandidateView): string {
+  const level = card.level === null || card.level === undefined ? '等级 —' : `等级 ${card.level}`
+  return card.activeElsewhere ? `${level} · 在别的未结束战役里在用（拉进来会先停用）` : level
 }
 
 /** 拉人：**只有店家能做**；目标必须是玩家（选人接口只返回玩家账号）。 */
@@ -624,14 +663,32 @@ async function doAddMember(): Promise<void> {
     ElMessage.warning('请先在下面的下拉里选中一个玩家账号')
     return
   }
+  const card = cardOptions.value.find((c) => c.characterId === addCardId.value)
+  if (!card) {
+    ElMessage.warning('请选中一张要拉进战役的角色卡')
+    return
+  }
   await run(async () => {
-    await campaignApi.addMember(campaignId.value, userId)
+    try {
+      await campaignApi.addMember(campaignId.value, userId)
+    } catch (e) {
+      // 已经在团（40912）：不当作失败——本次动作的主目的是把选中的卡拉进来
+      if (!(e instanceof ApiError && e.code === 40912)) {
+        throw e
+      }
+    }
+    const added = await campaignCharacterApi.add(campaignId.value, card.characterId)
+    const who = selectedPlayer.value?.nickname ?? selectedPlayer.value?.loginName ?? userId
     ElMessage.success(
-      `已把「${selectedPlayer.value?.nickname ?? selectedPlayer.value?.loginName ?? userId}」拉进战役`
+      added.status === 'ACTIVE'
+        ? `已把「${who}」和角色卡「${card.characterName ?? card.characterId}」拉进战役`
+        : `已把「${who}」和角色卡「${card.characterName ?? card.characterId}」拉进战役（先停用：${cardOptionNote(card)}）`
     )
     addVisible.value = false
     addUserId.value = ''
     selectedPlayer.value = null
+    addCardId.value = ''
+    cardOptions.value = []
     await loadMembers()
     await refreshCampaign()
   })
@@ -1295,7 +1352,7 @@ watch(
       <el-alert
         type="warning"
         :closable="false"
-        title="战役拉人只能由店家发起，玩家没有自助报名入口。选人接口只返回玩家账号（关键字 ≥ 2 字，最多 20 条）。"
+        title="战役拉人只能由店家发起，玩家没有自助报名入口。选人接口只返回玩家账号（关键字 ≥ 2 字，最多 20 条）；选中玩家后还要选中一张角色卡，拉入时人与卡一起进战役。"
         class="alert"
       />
       <el-form label-width="120px">
@@ -1326,6 +1383,32 @@ watch(
             <CopyableIdText :value="selectedPlayer.userId" testid="campaign-add-selected-user-id" name="用户ID" />
           </div>
         </el-form-item>
+        <!--
+          批次 157（契约 §147 / 用户 2026-12-08）：「拉人」必须**先选具体角色卡**——
+          玩家名下可能有多张卡，只拉人不拉卡的话根本无法知道该拉哪一张。
+        -->
+        <el-form-item v-if="selectedPlayer" label="角色卡" required>
+          <div v-loading="cardLoading" class="card-pick" data-testid="campaign-add-card-list">
+            <el-radio-group v-model="addCardId" class="card-pick-group">
+              <el-radio
+                v-for="card in cardOptions"
+                :key="card.characterId"
+                :value="card.characterId"
+                :data-testid="'campaign-add-card-' + card.characterId"
+              >
+                <span class="name-cell">
+                  <el-text>{{ card.characterName ?? card.characterId }}</el-text>
+                  <el-text size="small" type="info">{{ cardOptionNote(card) }}</el-text>
+                </span>
+              </el-radio>
+            </el-radio-group>
+            <el-empty
+              v-if="!cardLoading && cardOptions.length === 0"
+              description="这个玩家没有可拉进本战役的角色卡"
+              :image-size="50"
+            />
+          </div>
+        </el-form-item>
       </el-form>
       <el-alert
         v-if="playerSearchError"
@@ -1336,7 +1419,7 @@ watch(
       />
       <template #footer>
         <el-button @click="addVisible = false">取消</el-button>
-        <el-button type="primary" :loading="acting" :disabled="!addUserId" @click="doAddMember">
+        <el-button type="primary" :loading="acting" :disabled="!addUserId || !addCardId" data-testid="campaign-add-submit" @click="doAddMember">
           拉入
         </el-button>
       </template>
@@ -1648,6 +1731,19 @@ watch(
 }
 .form-top {
   margin-top: 12px;
+}
+/* 批次 157（契约 §147）：拉人弹窗的角色卡单选列表 */
+.card-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+.card-pick-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
 }
 .name-cell {
   display: flex;

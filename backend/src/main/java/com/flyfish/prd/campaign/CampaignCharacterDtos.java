@@ -142,4 +142,20 @@ public final class CampaignCharacterDtos {
                     entity.getVisionSharedToPlayers() == null ? 0 : entity.getVisionSharedToPlayers());
         }
     }
+
+    /**
+     * **拉人时可选的玩家角色卡**（批次 157 / 契约 §147）：店家搜到玩家后先选卡，再把「人 + 卡」一起拉进战役。
+     *
+     * <p>`activeElsewhere` = 这张卡在**别的未结束战役**里已在用（校验 14）——拉进来会落 `INACTIVE`；
+     * 前端据此提示「拉进来先停用」，仍允许拉（服务层不报错，只降级，§18.3 R6）。
+     * 已在本战役的卡不出现在候选里（`inCampaign` 只作兼容字段，当前恒 false）。
+     */
+    public record PlayerCardCandidateView(
+            String characterId,
+            String characterName,
+            Integer level,
+            String portraitUrl,
+            boolean inCampaign,
+            boolean activeElsewhere) {
+    }
 }

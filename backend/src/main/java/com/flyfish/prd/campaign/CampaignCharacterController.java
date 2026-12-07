@@ -8,6 +8,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -61,6 +62,21 @@ public class CampaignCharacterController {
             @PathVariable String campaignId,
             @Valid @RequestBody CampaignCharacterDtos.CreateCampaignCharacterRequest request) {
         return ApiResponse.ok(campaignCharacterService.add(campaignId, CurrentUser.id(), request));
+    }
+
+    /**
+     * **拉人时可选的玩家角色卡**（批次 157 / 契约 §147）：`GET .../characters/player-cards?userId=`。
+     *
+     * <p>店家 / 管理员专属；只返回该玩家**已启用、且还没有**在本战役里的 `PLAYER` 卡，
+     * 并标出「在别的未结束战役里已在用」（拉进来会先停用）。
+     */
+    @GetMapping("/player-cards")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<List<CampaignCharacterDtos.PlayerCardCandidateView>> playerCards(
+            @PathVariable String campaignId,
+            @RequestParam String userId) {
+        return ApiResponse.ok(campaignCharacterService.playerCardCandidates(
+                campaignId, CurrentUser.id(), userId));
     }
 
     /** 该战役的**全部**角色卡（含已停用）。店家或在团成员可见。 */

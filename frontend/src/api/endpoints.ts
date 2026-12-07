@@ -30,6 +30,7 @@ import type {
   CampaignHistoryView,
   CampaignInitiativeView,
   PlaceCampaignCharacterView,
+  PlayerCardCandidateView,
   CampaignMemberView,
   CampaignSessionView,
   CampaignSkillCooldownsView,
@@ -1565,6 +1566,17 @@ export const mapCellTypeAssetApi = {
 export const campaignCharacterApi = {
   add: (campaignId: string, characterId: string) =>
     http.post<CampaignCharacterView>(`/api/campaigns/${campaignId}/characters`, { characterId }),
+
+  /**
+   * **拉人时可选的玩家角色卡**（批次 157 / 契约 §147）：
+   * `GET /api/campaigns/{campaignId}/characters/player-cards?userId=`。
+   *
+   * 只返回该玩家**已启用、且还没有**在本战役里的玩家卡；`activeElsewhere` 表示在别的未结束战役里在用。
+   */
+  playerCards: (campaignId: string, userId: string) =>
+    http.get<PlayerCardCandidateView[]>(
+      `/api/campaigns/${campaignId}/characters/player-cards?userId=${encodeURIComponent(userId)}`
+    ),
 
   /** 该战役**全部**角色卡（含已停用）。店家或在团成员可见。 */
   list: (campaignId: string) =>
