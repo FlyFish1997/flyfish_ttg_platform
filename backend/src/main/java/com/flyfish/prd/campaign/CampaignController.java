@@ -35,9 +35,18 @@ import java.util.List;
 public class CampaignController {
 
     private final CampaignService campaignService;
+    /**
+     * 成员回归（批次 153 / 契约 §144.6）：拉人后要把该成员此前的玩家卡恢复在用（R10 的反向）。
+     *
+     * <p>为什么编排放在 {@link CampaignCharacterService}：它本来就依赖 `CampaignService`（借可见性），
+     * 反向注入会成环；控制器同时持有两边，只负责选入口。
+     */
+    private final CampaignCharacterService campaignCharacterService;
 
-    public CampaignController(CampaignService campaignService) {
+    public CampaignController(CampaignService campaignService,
+                              CampaignCharacterService campaignCharacterService) {
         this.campaignService = campaignService;
+        this.campaignCharacterService = campaignCharacterService;
     }
 
     /** 建战役：`shop_id` = 当前店家；剧本必须在这个店家的书架上（校验 2）。 */
@@ -114,7 +123,10 @@ public class CampaignController {
     public ApiResponse<CampaignDtos.CampaignMemberView> addMember(
             @PathVariable String campaignId,
             @Valid @RequestBody CampaignDtos.AddMemberRequest request) {
-        return ApiResponse.ok(campaignService.addMember(campaignId, CurrentUser.id(), request.userId()));
+        // 批次 153 / 契约 §144.6：拉回一个曾经退团的玩家时，R10 停用的玩家卡要一并恢复在用
+        // （否则「人在团里、角色栏没有他的卡」）。入口仍只有这一个。
+        return ApiResponse.ok(campaignCharacterService.rejoinMember(
+                campaignId, CurrentUser.id(), request.userId()));
     }
 
     /** 成员列表（含登录名与昵称）。店家或成员可见。 */

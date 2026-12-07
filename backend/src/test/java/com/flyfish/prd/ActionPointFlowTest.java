@@ -7,6 +7,7 @@ import org.springframework.http.ResponseEntity;
 
 import java.util.HashMap;
 import java.util.List;
+import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.UUID;
 
@@ -178,6 +179,7 @@ class ActionPointFlowTest extends AbstractApiTest {
         String npc = newNpcCard(world.token(), "回合回满NPC", 9);   // 上限 = 0 + 0 + 1 = 1
         String cc = addNpcCardOk(world.token(), world.campaignId(), npc);
         setSnapshotColumn(cc, "action_point", 0);
+        place(npc, world.mapId(), 0, 0);
         setTurnOrder(cc, 1);
         int roundBefore = campaignRoundNo(world.campaignId());
 
@@ -200,6 +202,7 @@ class ActionPointFlowTest extends AbstractApiTest {
         String npc = newNpcCard(world.token(), "升级行动点NPC", 9);
         String cc = addNpcCardOk(world.token(), world.campaignId(), npc);
         assertThat(snapshotColumn(cc, "action_point")).as("拉卡时初始化为上限 1").isEqualTo(1);
+        place(npc, world.mapId(), 0, 0);
 
         awardExp(world, cc, 4500);                       // 9 → 10 的累计门槛 = 50 × 9 × 10 = 4500
         levelUp(world.token(), world.campaignId(), cc);
@@ -227,6 +230,7 @@ class ActionPointFlowTest extends AbstractApiTest {
         assertThat(characterColumn(actor.characterId(), "action_point")).as("拉卡时初始化为上限 1")
                 .isEqualTo(1);
         setCharacterColumn(actor.characterId(), "action_point", 0);
+        place(actor.characterId(), world.mapId(), 0, 0);
         setTurnOrder(actor.campaignCharacterId(), 1);
 
         endTurn(world, actor.campaignCharacterId(), actor.token());
@@ -375,7 +379,8 @@ class ActionPointFlowTest extends AbstractApiTest {
 
     // ==================== 夹具：世界 ====================
 
-    private record World(String token, String campaignId, String scenarioId) {
+    /** `mapId` = 第 1 章的地图（批次 153 起「在战役里就必在图上」，行动前要能落位）。 */
+    private record World(String token, String campaignId, String scenarioId, String mapId) {
     }
 
     /** 一个玩家账号 + 他的玩家卡（卡主是玩家自己）+ 该卡在本战役的战役角色行。 */
@@ -400,7 +405,10 @@ class ActionPointFlowTest extends AbstractApiTest {
         String campaignId = data(post("/api/campaigns",
                 body("campaignName", "行动点团_" + UUID.randomUUID(), "scenarioId", scenarioId), token))
                 .get("campaignId").toString();
-        return new World(token, campaignId, scenarioId);
+        String mapId = data(post("/api/maps", body(
+                "chapterId", chapterId, "mapName", "行动点地图_" + UUID.randomUUID(),
+                "rowCount", 3, "colCount", 3, "mapType", "OUTDOOR"), token)).get("mapId").toString();
+        return new World(token, campaignId, scenarioId, mapId);
     }
 
     // ==================== 夹具：角色 ====================
@@ -503,6 +511,18 @@ class ActionPointFlowTest extends AbstractApiTest {
         ResponseEntity<Map> resp = post("/api/campaigns/" + world.campaignId() + "/actions",
                 body("actionType", "END_TURN", "actorCampaignCharacterId", campaignCharacterId), token);
         assertThat(resp.getStatusCode()).as("结束回合应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+    }
+
+    /**
+     * 直插一条 ON_MAP 位置行（批次 153 / 契约 §144.1：在战役中的角色必须在地图上有确切位置，
+     * 否则不参与行动排序，也就当不成当前行动者）。
+     */
+    private void place(String characterId, String mapId, int rowNo, int colNo) {
+        jdbc.update("insert into public.t_character_position"
+                        + " (position_id, character_id, map_id, row_no, col_no, status, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, 'ON_MAP', ?, ?)",
+                UUID.randomUUID().toString().replace("-", "").substring(0, 32),
+                characterId, mapId, rowNo, colNo, LocalDateTime.now(), LocalDateTime.now());
     }
 
     /** 战役角色行的行动顺序（直插库：本批目的只是造「谁先行动」这个前置状态）。 */

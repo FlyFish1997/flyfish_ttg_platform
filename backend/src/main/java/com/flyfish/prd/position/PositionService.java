@@ -257,12 +257,40 @@ public class PositionService {
                                                       Integer rowNo, Integer colNo) {
         MapEntity map = mapRepository.findById(mapId)
                 .orElseThrow(() -> new BizException(ErrorCode.MAP_NOT_FOUND));   // 40407
-        return placeInto(characterId, map, rowNo, colNo);
+        return placeInto(characterId, map, rowNo, colNo, true);
+    }
+
+    /**
+     * **战役级「新角色落位」**（批次 153 / 契约 §144.2）：主持人把**还没上过图**的角色第一次放上地图。
+     *
+     * <p>与 {@link #placeForCampaign} 的唯一差别：**不按格扣体力**。落位是主持人的安排，
+     * 不是角色「走进」这一格——玩家卡建卡时体力常常是 0（演示库就是这样），
+     * 扣体力会让「刚加入战役的玩家卡永远放不上图」。
+     *
+     * <p>其余判定（待审闸门 / 越界 / 通行 / 同格 / 建筑内外 / 跨图唯一）与移动同一份实现，
+     * 不在这里另写一遍。
+     */
+    @Transactional
+    public PositionDtos.PositionView placeForCampaignWithoutStamina(String characterId, String mapId,
+                                                                    Integer rowNo, Integer colNo) {
+        MapEntity map = mapRepository.findById(mapId)
+                .orElseThrow(() -> new BizException(ErrorCode.MAP_NOT_FOUND));   // 40407
+        return placeInto(characterId, map, rowNo, colNo, false);
     }
 
     /** {@link #place} / {@link #placeForCampaign} 的共同实现（地图已解析、权限已判完）。 */
     private PositionDtos.PositionView placeInto(String characterId, MapEntity map,
                                                 Integer rowNo, Integer colNo) {
+        return placeInto(characterId, map, rowNo, colNo, true);
+    }
+
+    /**
+     * 同上，外加「这次落位要不要扣体力」。
+     *
+     * @param chargeStamina {@code false} = 主持人的搬运（新角色落位 / 换章落位口径），不扣体力
+     */
+    private PositionDtos.PositionView placeInto(String characterId, MapEntity map,
+                                                Integer rowNo, Integer colNo, boolean chargeStamina) {
         String mapId = map.getMapId();
         // （契约 §47.2）：待审窗口内不得改变在团角色的现场状态。
         requireNoPendingAiDecisionsOf(List.of(map));
@@ -307,7 +335,7 @@ public class PositionService {
         // ---- （契约 §16）③：体力（40915）。"进入目标格"才扣：原地重放同一格不算进入 ----
         // （D162，契约 §132）：固定物建筑不受地图格属性影响，也就不按格扣体力（它不是"走进去"的）。
         boolean fixedBuilding = fixedBuildingSupport.isFixedBuildingCharacter(characterId);
-        boolean entersCell = isEntering(position, rowNo, colNo) && !fixedBuilding;
+        boolean entersCell = chargeStamina && isEntering(position, rowNo, colNo) && !fixedBuilding;
         CharacterStaminaStore.Stamina stamina = entersCell ? staminaStore.of(characterId) : null;
         assertStaminaEnough(stamina, traits, rowNo, colNo);
 

@@ -917,32 +917,34 @@ async function main() {
     if (!/40951|只能往前/.test(String(e.message))) stats.skipped.push('推进章节：' + e.message.slice(0, 120))
   }
 
-  // NPC 站位：分布在 8 张图上
-  // 站位是「移动」：重跑会扣体力，体力耗尽后 40915。所以已在目标图上的角色直接跳过。
-  const onMap = async (mapId, characterId) =>
-    (await get('/api/maps/' + mapId + '/characters')).some((c) => c.characterId === characterId)
+  // 角色落位（批次 153 / 契约 §144.1）：**战役里的每个角色都必须有确切地图位置**。
+  // 统一走主持人「新角色落位」（POST /actions/place-character）：只收还没上图的角色、
+  // 不扣体力（玩家卡建卡时体力常常是 0，旧的 PUT position 会被 40915 拦下）、不结束回合。
+  // 一张图一个角色轮着放：先按棋盘式分散，避免全堆在第一张图。
   const takenSpots = new Set()
-  for (let i = 0; i < npcIds.length; i++) {
-    const mapId = mapIds[i % mapIds.length]
+  const placementBoard = await get('/api/campaigns/' + campaignId + '/board')
+  const unplaced = (placementBoard.characters || []).filter((c) => !c.mapId)
+  for (let i = 0; i < unplaced.length; i++) {
+    const chapterNo = (i % mapIds.length) + 1
+    const mapId = mapIds[chapterNo - 1]
     try {
-      if (await onMap(mapId, npcIds[i])) continue
       const spot = await freeSpot(mapId, takenSpots)
-      await put('/api/characters/' + npcIds[i] + '/position', { mapId, ...spot })
+      await post('/api/campaigns/' + campaignId + '/actions/place-character', {
+        campaignCharacterId: unplaced[i].campaignCharacterId,
+        chapterNo,
+        rowNo: spot.rowNo,
+        colNo: spot.colNo
+      })
     } catch (e) {
-      stats.skipped.push('NPC 站位（' + npcNames[i] + '）：' + e.message.slice(0, 100))
+      stats.skipped.push('角色落位（' + unplaced[i].characterName + '）：' + e.message.slice(0, 100))
     }
   }
-
-  // 固定物建筑：引入后放到不同地图（各自一格）
-  for (let i = 0; i < fixedCampaignCharacterIds.length; i++) {
-    const mapId = mapIds[i % mapIds.length]
-    try {
-      const spot = await freeSpot(mapId, takenSpots)
-      await post('/api/campaigns/' + campaignId + '/characters/' + fixedCampaignCharacterIds[i]
-        + '/fixed-building-place', { mapId, ...spot })
-    } catch (e) {
-      stats.skipped.push('固定物建筑落位（' + (i + 1) + '）：' + e.message.slice(0, 100))
-    }
+  // 落位是**必需部分**：还有角色没位置时，「开始战役」会被 40970 拒，演示库就不完整。
+  const afterPlacement = await get('/api/campaigns/' + campaignId + '/board')
+  const stillUnplaced = (afterPlacement.characters || []).filter((c) => !c.mapId)
+  if (stillUnplaced.length > 0) {
+    fail('角色落位', '还有 ' + stillUnplaced.length + ' 个角色没有地图位置：'
+      + stillUnplaced.map((c) => c.characterName).join('、'))
   }
 
   // 天赋 / 技能授予：给每个 NPC 2 天赋 + 2 技能（轮流分配，保证覆盖面）

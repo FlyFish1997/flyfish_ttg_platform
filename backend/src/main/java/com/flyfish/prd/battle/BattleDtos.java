@@ -251,6 +251,36 @@ public final class BattleDtos {
     }
 
     /**
+     * **新角色落位请求**（批次 153 / 契约 §144.2，端点
+     * `POST /api/campaigns/{campaignId}/actions/place-character`）。
+     *
+     * <p>形状：`{ campaignCharacterId, chapterNo, rowNo, colNo }`——与换章换位同形，
+     * 但它的语义是「第一次把角色放上地图」，不消耗回合、不扣体力。
+     */
+    public record PlaceCampaignCharacterRequest(
+            String campaignCharacterId,
+            Integer chapterNo,
+            Integer rowNo,
+            Integer colNo) {
+    }
+
+    /**
+     * **新角色落位响应**（批次 153 / 契约 §144.2）。
+     *
+     * <p>`participatesFromRoundNo` = 这个角色**从第几回合开始**参与行动排序：
+     * 战役已经排过顺序时是「当前回合 + 1」（用户口径：放置后的下一个回合），
+     * 战役还没开始（全场 turn_order 为空）时是 `null`——由「开始战役」一次排完。
+     */
+    public record PlaceCampaignCharacterView(
+            String campaignCharacterId,
+            Integer chapterNo,
+            Integer rowNo,
+            Integer colNo,
+            Integer roundNo,
+            Integer participatesFromRoundNo) {
+    }
+
+    /**
      * 战役级「结算行动顺序」的响应（契约 §1.3，端点
      * `POST /api/campaigns/{campaignId}/initiative`）。
      *

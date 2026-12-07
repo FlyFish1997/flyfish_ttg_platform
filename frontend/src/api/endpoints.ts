@@ -29,6 +29,7 @@ import type {
   FixedBuildingHealthView,
   CampaignHistoryView,
   CampaignInitiativeView,
+  PlaceCampaignCharacterView,
   CampaignMemberView,
   CampaignSessionView,
   CampaignSkillCooldownsView,
@@ -1100,6 +1101,22 @@ export const campaignApi = {
       roundNo: number | null
       nextActorCampaignCharacterId: string | null
     }>(`/api/campaigns/${campaignId}/actions/transfer-chapter`, body),
+
+  /**
+   * **主持人「新角色落位」**（批次 153 / 契约 §144.2）：
+   * `POST /api/campaigns/{id}/actions/place-character`。
+   *
+   * 只收**还没有地图位置**的角色（已经落位过 → `40971`）；不消耗回合、不扣体力；
+   * 参与行动排序从**下一个回合**开始（响应里的 `participatesFromRoundNo`）。
+   */
+  placeCharacter: (
+    campaignId: string,
+    body: { campaignCharacterId: string; chapterNo: number; rowNo: number; colNo: number }
+  ) =>
+    http.post<PlaceCampaignCharacterView>(
+      `/api/campaigns/${campaignId}/actions/place-character`,
+      body
+    ),
 
   /** **不允许换剧本**（会让已有场次的进度章节悬空）。 */
   update: (

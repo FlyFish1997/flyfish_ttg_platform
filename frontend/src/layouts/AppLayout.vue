@@ -255,7 +255,19 @@ function goMyAuthorizations(): void {
       <div class="brand">flyfish_prd</div>
       <!-- `data-testid` 给端到端脚本用：`el-sub-menu` 会再渲染出嵌套的 `.el-menu--inline`，
            冒烟里 `page.locator('.el-menu')` 会命中 6 个元素（strict mode 报错），根菜单必须有稳定选择器。 -->
-      <el-menu :default-active="activeMenu" :mode="menuMode" router class="menu" data-testid="app-menu">
+      <!--
+        批次 153（用户 2026-12-07 第 9 条）：`unique-opened` = **同时只展开一个大类**。
+        点开第二个大类时 Element Plus 会自动收起上一个；当前页所在的大类由 `default-activate`
+        在挂载时展开，仍然只会有它一个。
+      -->
+      <el-menu
+        :default-active="activeMenu"
+        :mode="menuMode"
+        unique-opened
+        router
+        class="menu"
+        data-testid="app-menu"
+      >
         <!--
           窄屏（`.el-menu--horizontal`）**退回平铺**：横排模式只认 `.el-menu > li`，
           分组的 `<li>` 里再套一层 `<ul>` 会被压成两列，反而更难用。

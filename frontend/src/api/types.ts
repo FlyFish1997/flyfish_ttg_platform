@@ -1339,6 +1339,12 @@ export interface CampaignBoardCharacterView {
   /** 该角色当前所在地图（批次 132）；没有位置行 → null。 */
   mapId?: string | null
   /**
+   * 该角色**当前所在地图属于第几章**（批次 153 / 契约 §144.5）；没有位置行 → `null`。
+   *
+   * 用途：点行动顺序立绘要「跳到它所在的地图」——`/board` 一次只画一张图，据这一项切 `chapterNo`。
+   */
+  mapChapterNo?: number | null
+  /**
    * **视野距离**（批次 148 / 契约 §140.3；业务规则 §84 R1）：桌面能看多远，缺省 5。
    *
    * NPC / 固定物建筑读镜像副本、玩家卡读实际卡；**空按 5**。
@@ -2923,6 +2929,22 @@ export interface CampaignInitiativeView {
   roundNo: number | null
   currentActorCampaignCharacterId: string | null
   order: InitiativeEntry[]
+}
+
+/**
+ * **新角色落位**的响应（批次 153 / 契约 §144.2，端点
+ * `POST /api/campaigns/{campaignId}/actions/place-character`）。
+ *
+ * `participatesFromRoundNo` = 这个角色**从第几回合开始**参与行动排序：
+ * 战役已经排过顺序 → 当前回合 + 1；战役还没开始（全场 turn_order 为空）→ `null`（由「开始战役」一次排完）。
+ */
+export interface PlaceCampaignCharacterView {
+  campaignCharacterId: string
+  chapterNo: number
+  rowNo: number
+  colNo: number
+  roundNo: number | null
+  participatesFromRoundNo: number | null
 }
 
 /**

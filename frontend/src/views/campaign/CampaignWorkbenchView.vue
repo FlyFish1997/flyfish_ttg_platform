@@ -28,6 +28,8 @@ import type {
 import { dict } from '../../stores/dict'
 import { auth } from '../../stores/auth'
 import CampaignBoardCanvas from '../../components/campaign/CampaignBoardCanvas.vue'
+// 批次 153（契约 §144.2 / §144.7）：换章落位与「新角色落位」共用同一个「战役桌面式」点位选择器。
+import CampaignPlacePicker from '../../components/campaign/CampaignPlacePicker.vue'
 // （契约 §56.3）：当前行动者的背包 / 状态 / 装备三块（桌面下方）。
 import CampaignBagPanel from '../../components/campaign/CampaignBagPanel.vue'
 import CampaignStatePanel from '../../components/campaign/CampaignStatePanel.vue'
@@ -497,13 +499,61 @@ const buffPanelVisible = ref(false)
  * （`40948` 没轮到 / `40950` 本回合已行动 / `40952` 该章没推进到 / `40000` 目标格不可用 / `40913` 该格有人）。
  */
 const transferVisible = ref(false)
-/** 目标章节（默认 = 当前正在看的那章；契约不禁止换到同一章，所以不做排除）。 */
-const transferChapterNo = ref<number | null>(null)
-/** 行列按位置接口的坐标口径：0 起，第 0 行 / 第 0 列是左上角（见 `40003` 文案）。 */
-const transferRowNo = ref(0)
-const transferColNo = ref(0)
+/**
+ * 在「战役桌面式选择器」里点中的位置（批次 153 / 用户 2026-12-07 第 6 条）。
+ *
+ * 旧实现是「第几行 / 第几列」两个数字输入框；用户要求改成**战役桌面的立体形式、鼠标点选**。
+ * 坐标口径不变：0 起的 `rowNo` / `colNo`（与位置接口、`40003` 文案同一套）。
+ */
+const transferPick = ref<{ chapterNo: number; rowNo: number; colNo: number } | null>(null)
 const transferActing = ref(false)
 const transferError = ref('')
+
+/**
+ * **新角色落位**弹窗（批次 153 / 契约 §144.2，用户第 7 条）。
+ *
+ * 只服务「刚加入战役、还没有确切地图位置」的角色（玩家 / NPC / 固定物建筑）；
+ * 与换章落位的差别：不结束任何人的回合、不扣体力、参与排序从**下一个回合**开始。
+ */
+const placeVisible = ref(false)
+/** 要落位的战役角色卡（只能从「还没落位」的候选里选）。 */
+const placeTargetId = ref('')
+const placePick = ref<{ chapterNo: number; rowNo: number; colNo: number } | null>(null)
+const placeActing = ref(false)
+const placeError = ref('')
+
+/**
+ * 还没确定地图位置的在用角色（`mapId === null` = 库里没有任何 `ON_MAP` 行；批次 132 起由 `/board` 带出）。
+ *
+ * 为什么按 `=== null` 而不是 `!char.mapId`：老后端没有这个字段时是 `undefined`——那不该被误判成「没落位」，
+ * 「开始战役」会因此被一个不存在的原因禁用（真拦在服务端，40970）。
+ */
+const positionlessCharacters = computed(() =>
+  characters.value.filter((char) => char.status === 'ACTIVE' && char.mapId === null)
+)
+
+/** 「新角色落位」按钮能不能点；`''` = 能点，否则是不能点的原因（显示在按钮旁边）。 */
+const placeBlockedReason = computed(() => {
+  if (!shopMode.value) {
+    return '只有店家 / 管理员能用「新角色落位」'
+  }
+  if (!board.value) {
+    return '桌面还没加载出来'
+  }
+  if (positionlessCharacters.value.length === 0) {
+    return '本战役没有还没确定位置的在场角色'
+  }
+  return ''
+})
+
+/** 点选器回报的格（`rowNo < 0` = 用户点了「清除选择」）。 */
+function onTransferPick(payload: { chapterNo: number; rowNo: number; colNo: number }): void {
+  transferPick.value = payload.rowNo < 0 ? null : payload
+}
+
+function onPlacePick(payload: { chapterNo: number; rowNo: number; colNo: number }): void {
+  placePick.value = payload.rowNo < 0 ? null : payload
+}
 
 /** 要换章的角色 = **当前行动者**（批次 113 起不再回落：没有当前行动者就不能换章）。 */
 const transferActor = computed<CampaignBoardCharacterView | null>(() => panelActor.value)
@@ -565,6 +615,14 @@ const startCampaignBlockedReason = computed(() => {
   // `/board` 的 `characters[]` 只含**在用（ACTIVE）**的卡；空 = 后端会回 `40902`（契约 §1.1 第 5 条）
   if (characters.value.length === 0) {
     return '本战役没有在用的角色卡，无法开始战役'
+  }
+  // 批次 153 / 契约 §144.3（用户第 3 条）：有没落位的角色时不许开始战役（后端 40970 的同一判据）。
+  if (positionlessCharacters.value.length > 0) {
+    const names = positionlessCharacters.value
+      .slice(0, 5)
+      .map((char) => char.characterName ?? char.campaignCharacterId)
+      .join('、')
+    return `还有 ${positionlessCharacters.value.length} 个角色没有确定地图位置（${names}）：先用「新角色落位」把他们放上地图`
   }
   // 批次 124（契约 §117）：只在**还不存在行动顺序**时可点；已排过就不能再重算。
   if (anyTurnOrderSettled.value) {
@@ -1210,6 +1268,13 @@ const visionShareRows = computed(() =>
       visionRange: Number(char.visionRange ?? 5)
     }))
 )
+
+/**
+ * 视野共享面板是否展开（批次 153 / 契约 §144.7，用户第 5 条）。
+ *
+ * 默认展开：第一次打开桌面就要能看到这个面板的样子；收起只是**视图状态**，不落库、不影响共享开关。
+ */
+const visionPanelOpen = ref(true)
 
 /** 正在切换共享开关的战役角色卡（防连点）。 */
 const visionShareBusy = ref<string | null>(null)
@@ -1871,6 +1936,20 @@ const targetCharacterIds = computed(() => {
     return [picked]
   }
   return targetCandidateList.value.map((char) => char.campaignCharacterId)
+})
+
+/**
+ * 画布到底圈哪些角色 = 「选目标」的候选 **∪** 「从行动顺序立绘跳过来」的那个角色。
+ *
+ * 合并成一个 computed 而不是给两个渲染器各加一个 prop：高亮本来就是同一个渲染层（紫色环），
+ * 两个来源合成一个数组不会互相覆盖，也不用改 3D / 2D 两套组件。
+ */
+const boardTargetCharacterIds = computed<string[]>(() => {
+  const ids = new Set(targetCharacterIds.value)
+  if (focusedCharacterId.value) {
+    ids.add(focusedCharacterId.value)
+  }
+  return [...ids]
 })
 
 // ---------- 释放点 + 作用范围预览（契约 §76.5 / 业务规则 §33）----------
@@ -3589,11 +3668,35 @@ function openTurnRosterContextMenu(payload: {
   }
 }
 
-/** 回合条左键立绘：直达角色详情抽屉（与菜单里的「查看详情」同一个模块、同一份数据）。 */
-function openTurnRosterDetail(campaignCharacterId: string): void {
-  contextMenu.value = null
-  detailTarget.value = { x: 0, y: 0, kind: 'character', campaignCharacterId, rowNo: null, colNo: null }
-  detailVisible.value = true
+/**
+ * 回合条左键立绘（批次 153 / 契约 §144.5，用户 2026-12-07 第 4 条）：**跳到它所在地图并高亮它**。
+ *
+ * 用户原话：「点击行动顺序中的角色图标时，战役桌面自动跳转到选中角色所在的地图，并高亮选中的角色。」
+ * 所以左键不再是「打开详情抽屉」——详情仍可从右键菜单里看（同一模块，批次 127 的口径没丢）。
+ *
+ * 跳法：`/board` 一次只画一张图，用角色的 `mapChapterNo` 把章节选择器切到那一章并重拉；
+ * 高亮走画布的 `targetCharacterIds`（紫色环，与「选目标」同一个渲染实现）。
+ */
+const focusedCharacterId = ref<string | null>(null)
+
+async function focusTurnRosterCharacter(campaignCharacterId: string): Promise<void> {
+  const char = characters.value.find((row) => row.campaignCharacterId === campaignCharacterId)
+  if (!char) {
+    return
+  }
+  if (char.mapId === null || char.mapChapterNo === null || char.mapChapterNo === undefined) {
+    ElMessage.warning(`「${char.characterName ?? char.campaignCharacterId}」还没有放上地图：先用「新角色落位」放好`)
+    return
+  }
+  focusedCharacterId.value = campaignCharacterId
+  if (char.mapChapterNo !== boardChapterNo.value) {
+    // 手动切章 = 跳到它所在的地图（跟随模式下会随行动者变化，这里必须显式指定）
+    chapterSelection.value = char.mapChapterNo
+    await loadBoard()
+  }
+  ElMessage.info(
+    `已跳到「${char.characterName ?? char.campaignCharacterId}」所在的第 ${char.mapChapterNo} 章地图，并高亮它`
+  )
 }
 
 /** 点页面其它地方 / 按 Esc 都用它关菜单（不关抽屉——抽屉有自己的关闭按钮）。 */
@@ -3672,6 +3775,11 @@ function charactersAtCell(rowNo: number, colNo: number): BoardCanvasToken[] {
  *
  * 类别中文用字典 `CHARACTER_KIND`；字典没加载时退回码值原文（与 `characterDetailRows` 同一写法）。
  */
+/** 类别中文（字典 `CHARACTER_KIND`；没加载时退回码值）——「新角色落位」下拉用。 */
+function kindLabelOf(kind: string | null | undefined): string {
+  return dict.label('CHARACTER_KIND', kind) || kind || '—'
+}
+
 function cellCharactersText(rowNo: number, colNo: number): string {
   const rows = charactersAtCell(rowNo, colNo)
   if (rows.length === 0) {
@@ -4139,17 +4247,27 @@ function transferErrText(e: unknown): string {
   return e instanceof Error ? e.message : '换章落位失败，请稍后再试'
 }
 
-/** 打开「换章落位」弹窗：角色固定为**面板行动者**、目标章默认**当前展示的那一章**（跟随模式下即行动者所在地图章节）、坐标默认 0/0。 */
+/** 打开「换章落位」弹窗：角色固定为**面板行动者**；目标位置在弹窗里的战役桌面上点选。 */
 function openTransfer(): void {
   if (transferBlockedReason.value) {
     ElMessage.warning(transferBlockedReason.value)
     return
   }
-  transferChapterNo.value = boardChapterNo.value ?? boardChapters.value[0]?.chapterNo ?? null
-  transferRowNo.value = 0
-  transferColNo.value = 0
+  transferPick.value = null
   transferError.value = ''
   transferVisible.value = true
+}
+
+/** 打开「新角色落位」弹窗：默认选第一个还没落位的角色。 */
+function openPlace(): void {
+  if (placeBlockedReason.value) {
+    ElMessage.warning(placeBlockedReason.value)
+    return
+  }
+  placeTargetId.value = positionlessCharacters.value[0]?.campaignCharacterId ?? ''
+  placePick.value = null
+  placeError.value = ''
+  placeVisible.value = true
 }
 
 /**
@@ -4164,8 +4282,9 @@ async function submitTransfer(): Promise<void> {
     transferError.value = transferBlockedReason.value || '本战役没有可换章的角色卡'
     return
   }
-  if (transferChapterNo.value === null) {
-    transferError.value = '请选择目标章节'
+  const pick = transferPick.value
+  if (!pick) {
+    transferError.value = '请先在下面的战役桌面上点一格，选择目标位置'
     return
   }
   transferActing.value = true
@@ -4173,9 +4292,9 @@ async function submitTransfer(): Promise<void> {
   try {
     const result = await campaignApi.transferChapter(campaignId.value, {
       actorCampaignCharacterId: actor.campaignCharacterId,
-      chapterNo: transferChapterNo.value,
-      rowNo: transferRowNo.value,
-      colNo: transferColNo.value
+      chapterNo: pick.chapterNo,
+      rowNo: pick.rowNo,
+      colNo: pick.colNo
     })
     // 回执文案按用户口径逐字给：「已把 X 换到第 N 章 (r,c)，该角色本回合结束」
     ElMessage.success(
@@ -4189,6 +4308,50 @@ async function submitTransfer(): Promise<void> {
     transferError.value = transferErrText(e)
   } finally {
     transferActing.value = false
+  }
+}
+
+/**
+ * 提交「新角色落位」：`POST /campaigns/{id}/actions/place-character`（契约 §144.2）。
+ *
+ * 回执按用户口径说清两件事：放在哪、**从第几回合开始参与行动排序**（战役还没开始时由「开始战役」排）。
+ */
+async function submitPlace(): Promise<void> {
+  const target = positionlessCharacters.value.find(
+    (char) => char.campaignCharacterId === placeTargetId.value
+  )
+  if (!target) {
+    placeError.value = '请选择要落位的角色'
+    return
+  }
+  const pick = placePick.value
+  if (!pick) {
+    placeError.value = '请先在下面的战役桌面上点一格，选择落位位置'
+    return
+  }
+  placeActing.value = true
+  placeError.value = ''
+  try {
+    const result = await campaignApi.placeCharacter(campaignId.value, {
+      campaignCharacterId: target.campaignCharacterId,
+      chapterNo: pick.chapterNo,
+      rowNo: pick.rowNo,
+      colNo: pick.colNo
+    })
+    const name = target.characterName ?? target.campaignCharacterId
+    const fromRound = result.participatesFromRoundNo
+    ElMessage.success(
+      `已把 ${name} 放到第 ${result.chapterNo} 章 (${result.rowNo}, ${result.colNo})；` +
+        (fromRound === null
+          ? '战役还没开始：点「开始战役」时一并排入行动顺序'
+          : `从第 ${fromRound} 回合开始参与行动排序`)
+    )
+    placeVisible.value = false
+    await loadBoard()
+  } catch (e) {
+    placeError.value = errText(e)
+  } finally {
+    placeActing.value = false
   }
 }
 
@@ -4498,7 +4661,7 @@ const dialogueEmptyText = computed(() => {
           :current-id="board?.currentActorCampaignCharacterId ?? null"
           :empty-text="turnStripHint"
           @context-menu="openTurnRosterContextMenu"
-          @open-detail="openTurnRosterDetail"
+          @open-detail="focusTurnRosterCharacter"
         >
           <template #trailing>
             <!-- 「轮到我」的强提示（玩家模式专用；店家恒可操作，所以不对店家亮） -->
@@ -4567,6 +4730,28 @@ const dialogueEmptyText = computed(() => {
         与「站位」面板（卡主写口、不消耗回合）是两条不同出口。
       -->
       <div class="host-tools">
+        <!--
+          批次 153（契约 §144.2 / 用户 2026-12-07 第 7 条）：「新角色落位」——
+          只给「刚加入战役、还没有确切地图位置」的角色（玩家 / NPC / 固定物建筑）第一次放上地图。
+          与「换章落位」并排：两者都是主持人的搬运，但前者不结束回合、不扣体力。
+        -->
+        <el-button
+          type="success"
+          plain
+          :disabled="!!placeBlockedReason"
+          data-testid="board-place-character"
+          @click="openPlace"
+        >
+          新角色落位
+        </el-button>
+        <el-text v-if="placeBlockedReason" size="small" type="info" data-testid="board-place-character-blocked">
+          {{ placeBlockedReason }}
+        </el-text>
+        <el-text v-else size="small" type="info" data-testid="board-place-character-note">
+          把刚加入战役、还没有位置的 {{ positionlessCharacters.length }} 个角色放到地图上（不结束回合；下一回合起参与行动排序）
+        </el-text>
+      </div>
+      <div class="host-tools">
         <el-button
           type="warning"
           plain
@@ -4613,10 +4798,23 @@ const dialogueEmptyText = computed(() => {
           按敏捷 → 力量 → 体质 → 魅力 → 精神排出全场行动顺序（战役开始后按行动顺序轮流行动）
         </el-text>
       </div>
-      <el-tabs data-testid="board-host-tabs">
-        <!-- 批次 148（契约 §140.4 / 业务规则 §84 R2）：把指定 NPC 的视野共享给玩家。 -->
-        <el-tab-pane label="视野共享" name="vision">
-          <div data-testid="board-host-vision">
+      <!--
+        批次 153（契约 §144.7 / 用户第 5 条）：视野共享面板要能**展开 / 收起**——
+        原来是一张常驻页签，NPC 多时把主持区撑得很长。现在标题行带折叠按钮，内容默认展开。
+      -->
+      <div class="host-section">
+        <div class="host-section-head">
+          <el-text strong>视野共享</el-text>
+          <el-button
+            link
+            type="primary"
+            data-testid="board-host-vision-toggle"
+            @click="visionPanelOpen = !visionPanelOpen"
+          >
+            {{ visionPanelOpen ? '收起' : '展开' }}
+          </el-button>
+        </div>
+        <div v-show="visionPanelOpen" data-testid="board-host-vision">
             <el-text size="small" type="info">
               打开后，玩家能看到这个 NPC 视野内的格子；玩家之间默认共享各自全部角色的视野。
             </el-text>
@@ -4637,9 +4835,8 @@ const dialogueEmptyText = computed(() => {
                 @change="onVisionShareChange(row, $event)"
               />
             </div>
-          </div>
-        </el-tab-pane>
-      </el-tabs>
+        </div>
+      </div>
     </el-card>
 
     <!-- ---------------- 中间画布 + 右侧行动面板 ---------------- -->
@@ -4679,7 +4876,7 @@ const dialogueEmptyText = computed(() => {
           :effect-cells="boardEffectCells"
           :reachable-label="boardReachableLabel"
           :path="pathCells"
-          :target-character-ids="targetCharacterIds"
+          :target-character-ids="boardTargetCharacterIds"
           :vision="canvasVision"
           :busy="acting"
           @cell-click="onBoardCellClick"
@@ -4699,7 +4896,7 @@ const dialogueEmptyText = computed(() => {
           :effect-cells="boardEffectCells"
           :reachable-label="boardReachableLabel"
           :path="pathCells"
-          :target-character-ids="targetCharacterIds"
+          :target-character-ids="boardTargetCharacterIds"
           :vision="canvasVision"
           :busy="acting"
           @cell-click="onBoardCellClick"
@@ -5542,7 +5739,7 @@ const dialogueEmptyText = computed(() => {
     <el-dialog
       v-model="transferVisible"
       title="换章落位（会结束该角色本回合）"
-      width="520px"
+      width="720px"
       data-testid="board-transfer-dialog"
     >
       <el-alert
@@ -5553,38 +5750,26 @@ const dialogueEmptyText = computed(() => {
         class="alert"
         data-testid="board-transfer-error"
       />
-      <el-form label-width="110px">
+      <el-form label-width="90px">
         <el-form-item label="角色">
           <el-text data-testid="board-transfer-actor">
             {{ transferActor?.characterName ?? '—' }}
           </el-text>
           <el-text size="small" type="info" class="inline-note">待换章的角色（换完本回合结束）</el-text>
         </el-form-item>
-        <el-form-item label="目标章节">
-          <el-select
-            v-model="transferChapterNo"
-            class="transfer-select"
-            placeholder="选择章节"
-            data-testid="board-transfer-chapter-select"
-          >
-            <el-option
-              v-for="ch in transferChapterOptions"
-              :key="ch.chapterNo"
-              :label="chapterOptionLabel(ch)"
-              :value="ch.chapterNo"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="第几行">
-          <el-input-number v-model="transferRowNo" :min="0" :step="1" data-testid="board-transfer-row" />
-          <el-text size="small" type="info" class="inline-note">从 0 开始（与「站位」面板同一口径）</el-text>
-        </el-form-item>
-        <el-form-item label="第几列">
-          <el-input-number v-model="transferColNo" :min="0" :step="1" data-testid="board-transfer-col" />
-          <el-text size="small" type="info" class="inline-note">从 0 开始</el-text>
-        </el-form-item>
       </el-form>
-      <el-text size="small" type="info">
+      <!--
+        批次 153（契约 §144.7 / 用户 2026-12-07 第 6 条）：位置选择改成**战役桌面的立体形式**，
+        由鼠标点选；服务端接口与坐标口径（0 起 rowNo / colNo）逐字不变。
+      -->
+      <CampaignPlacePicker
+        :campaign-id="campaignId"
+        :chapters="transferChapterOptions"
+        :initial-chapter-no="boardChapterNo"
+        data-testid="board-transfer-picker"
+        @pick="onTransferPick"
+      />
+      <el-text size="small" type="info" class="inline-note">
         换章落位是主持人的搬运：不扣体力，但会写一条换章记录并「结束该角色本回合」。
         前置由后端判定（没轮到 / 本回合已行动 / 该章没推进到 / 目标格不可用 / 该格已有人）。
       </el-text>
@@ -5593,10 +5778,74 @@ const dialogueEmptyText = computed(() => {
         <el-button
           type="primary"
           :loading="transferActing"
+          :disabled="!transferPick"
           data-testid="board-transfer-submit"
           @click="submitTransfer"
         >
           确认换章
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!--
+      批次 153（契约 §144.2 / 用户 2026-12-07 第 7 条）：「新角色落位」弹窗。
+      角色只能从「还没落位」的候选里选；位置同样在战役桌面上点选（与换章落位同一个选择器）。
+    -->
+    <el-dialog
+      v-model="placeVisible"
+      title="新角色落位（不结束回合；从下一回合起参与行动排序）"
+      width="760px"
+      data-testid="board-place-dialog"
+    >
+      <el-alert
+        v-if="placeError"
+        :title="placeError"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="board-place-error"
+      />
+      <el-form label-width="90px">
+        <el-form-item label="角色">
+          <el-select
+            v-model="placeTargetId"
+            class="place-target-select"
+            placeholder="选择要落位的角色"
+            data-testid="board-place-target"
+          >
+            <el-option
+              v-for="char in positionlessCharacters"
+              :key="char.campaignCharacterId"
+              :label="`${char.characterName ?? char.campaignCharacterId}（${kindLabelOf(char.characterKind)}）`"
+              :value="char.campaignCharacterId"
+            />
+          </el-select>
+          <el-text size="small" type="info" class="inline-note">
+            只列「还没有地图位置」的在用角色（玩家 / NPC / 固定物建筑）
+          </el-text>
+        </el-form-item>
+      </el-form>
+      <CampaignPlacePicker
+        :campaign-id="campaignId"
+        :chapters="boardChapters"
+        :initial-chapter-no="boardChapterNo"
+        data-testid="board-place-picker"
+        @pick="onPlacePick"
+      />
+      <el-text size="small" type="info" class="inline-note">
+        落位是主持人的安排：不扣体力、不结束任何人的回合；
+        这个角色从「放置后的下一个回合」开始参与行动排序（战役还没开始时由「开始战役」一并排入）。
+      </el-text>
+      <template #footer>
+        <el-button data-testid="board-place-cancel" @click="placeVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="placeActing"
+          :disabled="!placePick || !placeTargetId"
+          data-testid="board-place-submit"
+          @click="submitPlace"
+        >
+          确认落位
         </el-button>
       </template>
     </el-dialog>
@@ -5799,6 +6048,22 @@ const dialogueEmptyText = computed(() => {
 }
 .chapter-select {
   width: 220px;
+}
+/* 「主持」区里的新角色落位 / 换章落位入口（按钮 + 原因说明） */
+/* 批次 153：视野共享改成可折叠区块（标题行 + 展开 / 收起） */
+.host-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+.host-section-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.place-target-select {
+  width: 320px;
 }
 /* 「主持」区里的换章落位入口（按钮 + 原因说明） */
 .host-tools {

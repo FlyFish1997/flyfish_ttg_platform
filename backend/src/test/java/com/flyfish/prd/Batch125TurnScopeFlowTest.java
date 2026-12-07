@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * | 用例 | 契约 |
  * |---|---|
- * | 玩家角色永远参与（不看站位） | §118 R1：玩家卡无位置行也进 turn_order |
+ * | 无位置角色的玩家卡被「开始战役」拒绝（批次 153） | §144.1 / §144.3：40970，且不写 turn_order |
  * | NPC 在已解锁章节图上 → 参与 | §118 R2：turn_order 有值、能被轮到时认可 |
  * | NPC 站在未解锁章节图上 → 不参与 | §118 R2：turn_order 保持空、桌面 turnOrder 显示空 |
  * | NPC 走进已解锁章节图 → 自动参与（读侧动态） | §118 R3：不重排也会加入轮转 |
@@ -38,17 +38,24 @@ class Batch125TurnScopeFlowTest extends AbstractApiTest {
 
     // ==================== R1 玩家角色永远参与 ====================
 
-    /** §118 R1：玩家卡**没有位置行**也参与行动排序（turn_order 有值、能被排进 order）。 */
+    /**
+     * 批次 153 / 契约 §144.1、§144.3（用户 2026-12-07 第 2、3 条）：玩家卡**没有位置行**时
+     * 不参与行动排序；而且战役里只要有这种角色，「开始战役」直接拒绝（40970、一行都不写）。
+     * 补上位置之后才排得出来。
+     */
     @Test
-    void playerCardAlwaysJoinsTurnOrderEvenWithoutPosition() {
+    void playerCardWithoutPositionBlocksSettleAndJoinsAfterPlaced() {
         World world = newWorld("player");
         startCampaign(world);
         String player = newPlayerCard(world.token(), "无站位玩家");
         String cc = campaignCharacter(world, player, null);
 
-        Map<String, Object> view = data(settle(world));
+        assertCode(settle(world), HttpStatus.CONFLICT, ErrorCode.CAMPAIGN_CHARACTER_POSITION_REQUIRED);
+        assertThat(turnOrderOf(cc)).as("被拒时一行都不写").isNull();
 
-        assertThat(orderIds(view)).as("玩家卡必须在 order 里").contains(cc);
+        place(player, world.mapId(1), 0, 0);
+        Map<String, Object> view = data(settle(world));
+        assertThat(orderIds(view)).as("补上位置后玩家卡进入 order").contains(cc);
         assertThat(turnOrderOf(cc)).as("玩家卡被写入 turn_order").isEqualTo(1);
         assertThat(data(get(boardPath(world), world.token())).get("currentActorCampaignCharacterId"))
                 .as("玩家卡是当前行动者").isEqualTo(cc);
@@ -103,6 +110,8 @@ class Batch125TurnScopeFlowTest extends AbstractApiTest {
         advanceTo(world, 2);
         String player = newPlayerCard(world.token(), "先手玩家");
         String playerCc = campaignCharacter(world, player, null);
+        // （批次 153 / 契约 §144.1）：玩家卡也要有确切位置才参与排序
+        place(player, world.mapId(1), 0, 1);
         String npc = newNpcCard(world.token(), "后到NPC");
         String npcCc = campaignCharacter(world, npc, null);
         // 一开始 NPC 站在未解锁的第 3 章图 → 只有玩家参与

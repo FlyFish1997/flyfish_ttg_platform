@@ -33,6 +33,10 @@ class CampaignFixedBuildingActionFlowTest extends AbstractCampaignActionTest {
         place(moverCard, world.mapId(), 0, 0);
         String buildingCard = newFixedBuildingCard(world.token(), "石像");
         String buildingCc = addCard(world, buildingCard);
+        // （批次 153 / 契约 §144.1）：在战役中的角色必须有确切位置，否则「开始战役」会被 40970 拒
+        assertThat(post("/api/campaigns/" + world.campaignId() + "/characters/" + buildingCc
+                + "/fixed-building-place", body("mapId", world.mapId(), "rowNo", 2, "colNo", 2),
+                world.token()).getStatusCode()).as("固定物建筑落位应当成功").isEqualTo(HttpStatus.OK);
 
         settleInitiative(world);
 

@@ -14946,6 +14946,53 @@ await check('批次65+113：行动顺序未排时「换章落位」禁用并说�
 })
 
 // =====================================================================================
+// 批次 153（契约 §144.7 / 用户 2026-12-07 第 5、9 条）：主持区「新角色落位」入口存在、
+// 视野共享面板可展开 / 收起、侧边栏同时只展开一个大类（unique-opened）。
+// 只验**界面存在与交互**，不改数据：本战役此刻是否还有未落位角色取决于冒烟库，不断言按钮禁用态。
+// =====================================================================================
+await check(
+  '批次153：主持区有「新角色落位」、视野共享可展开/收起、侧边栏同时只展开一个大类',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const campaignId = await b64AcceptanceCampaignId()
+    const progressNo = b85ProgressChapterNo(await b64Board(campaignId))
+    await b65OpenBoardAtChapter(campaignId, progressNo)
+
+    // ① 主持区「新角色落位」
+    const placeButton = page.locator('[data-testid="board-place-character"]')
+    await placeButton.waitFor({ state: 'visible', timeout: 20000 })
+    must(
+      (await placeButton.count()) === 1,
+      '主持区应有「新角色落位」按钮（契约 §144.2 / 用户第 7 条）'
+    )
+
+    // ② 视野共享展开 / 收起
+    const visionToggle = page.locator('[data-testid="board-host-vision-toggle"]')
+    await visionToggle.waitFor({ state: 'visible', timeout: 15000 })
+    const visionContent = page.locator('[data-testid="board-host-vision"]')
+    await visionContent.waitFor({ state: 'visible', timeout: 15000 })
+    await visionToggle.click()
+    await visionContent.waitFor({ state: 'hidden', timeout: 15000 })
+    must(true, '视野共享面板应收起')
+    await visionToggle.click()
+    await visionContent.waitFor({ state: 'visible', timeout: 15000 })
+
+    // ③ 侧边栏同时只展开一个大类
+    const titles = page.locator('[data-testid="app-menu"] .el-sub-menu__title')
+    must((await titles.count()) >= 2, '侧栏应至少有两个大类：实际 ' + (await titles.count()))
+    await titles.nth(0).click()
+    await titles.nth(1).click()
+    const opened = await page.locator('[data-testid="app-menu"] .el-sub-menu.is-opened').count()
+    must(opened === 1, '侧边栏同时只应展开一个大类（unique-opened）：实际 ' + opened)
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '批次153 界面这条链路不该有未捕获异常：' + errs.join(' | '))
+    await page.screenshot({ path: path.join(OUT, '153-b153-ui.png') })
+  }
+)
+
+// =====================================================================================
 // 契约 §18.1 #4 / 待办 D85：
 // 主持人「开始战役」（原「结算行动顺序」，批次 124 改名）——**不建战斗**也能把战役层 `turn_order` 排出来。
 //
@@ -19683,7 +19730,7 @@ const B85B_NPC_B_NAME = `批次85回退NPC-B-${RUN}`
 const B85B_NPC_C_NAME = `批次85回退NPC-C-${RUN}`
 
 await check(
-  '131（批次 85，契约 §82）：turn_order 全空 → 回退当前进度章节图（mapSource=ACTOR_FALLBACK）→ 行动者 C 没站位行仍回退 → 手动选第 1 章（mapSource=CHAPTER + 显示第 1 章图）→ 选回「跟随行动者」恢复跟随 → 结束回合让 A 行动后跟到 A 所在的第 1 章图（D107）',
+  '131（批次 85 / 批次 153 校正，契约 §82 / §144.3）：turn_order 全空 → 回退当前进度章节图（mapSource=ACTOR_FALLBACK）→ 未落位角色在场时「开始战役」被 40970 拒 → 用「新角色落位」放好 C 后结算（C 先手、跟到第 2 章图）→ 手动选第 1 章（mapSource=CHAPTER + 显示第 1 章图）→ 选回「跟随行动者」恢复跟随 → 结束回合让 A 行动后跟到 A 所在的第 1 章图（D107）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -19703,7 +19750,8 @@ await check(
     )
     const { campaignId, map1Id, map2Id } = fixture
 
-    // 敏捷：C 4 > A 2 > B 1 → 结算后 C 先行动；C **故意不放位**，用来验「行动者没有位置行 → 回退」
+    // 敏捷：C 4 > A 2 > B 1 → 结算后 C 先行动；C **先不放位**，用来验「未落位角色在场 → 开始战役 40970」，
+    // 再用「新角色落位」放好（批次 153 / 契约 §144.1、§144.3）。
     const npcAId = await b31CreateNpc(B85B_NPC_A_NAME, {
       strength: 1,
       constitution: 1,
@@ -19782,7 +19830,25 @@ await check(
       'turn_order 全空时'
     )
 
-    // ---------- ④ 结算行动顺序 → C 先手（敏捷 4）但**没有位置行** → 仍回退进度章图 ----------
+    // ---------- ④ 未落位角色在场 → 「开始战役」40970（批次 153 / 契约 §144.3）；落位后再结算 ----------
+    const rejected = await apiProbe(page, `/api/campaigns/${campaignId}/initiative`, 'POST')
+    must(
+      rejected.status === 409 &&
+        rejected.body?.code === 40970 &&
+        String(rejected.body?.message ?? '').includes(B85B_NPC_C_NAME),
+      `未落位角色在场时「开始战役」应被 40970 拒并点名 C：实际 ${JSON.stringify({
+        status: rejected.status,
+        code: rejected.body?.code,
+        message: rejected.body?.message
+      })}`
+    )
+    await b31Ok(
+      page,
+      `/api/campaigns/${campaignId}/actions/place-character`,
+      'POST',
+      { campaignCharacterId: ccC, chapterNo: 2, rowNo: 0, colNo: 0 },
+      'C 用「新角色落位」放到第 2 章图 (0,0)'
+    )
     const initiative = await b31Ok(page, `/api/campaigns/${campaignId}/initiative`, 'POST', undefined, '结算行动顺序')
     const order = initiative.order ?? []
     must(
@@ -19793,19 +19859,17 @@ await check(
       initiative.currentActorCampaignCharacterId === ccC,
       `结算后当前行动者应是 C：实际 ${JSON.stringify(initiative.currentActorCampaignCharacterId)}`
     )
-    const boardNoPosition = await b64Board(campaignId)
+    const boardPlaced = await b64Board(campaignId)
     must(
-      boardNoPosition.currentActorCampaignCharacterId === ccC,
-      `当前行动者应是 C（他在战役里，但没有站位行）：实际 ${JSON.stringify(
-        boardNoPosition.currentActorCampaignCharacterId
-      )}`
+      boardPlaced.currentActorCampaignCharacterId === ccC,
+      `当前行动者应是 C：实际 ${JSON.stringify(boardPlaced.currentActorCampaignCharacterId)}`
     )
     must(
-      boardNoPosition.mapSource === 'ACTOR_FALLBACK' &&
-        boardNoPosition.mapId === map2Id &&
-        boardNoPosition.chapterNo === 2,
-      `行动者 C 没有 ON_MAP 位置行 → 默认 /board 应回退进度章图（ACTOR_FALLBACK、第 2 章图）：实际 ${JSON.stringify(
-        { mapSource: boardNoPosition.mapSource, mapId: boardNoPosition.mapId, chapterNo: boardNoPosition.chapterNo }
+      boardPlaced.mapSource === 'ACTOR' &&
+        boardPlaced.mapId === map2Id &&
+        boardPlaced.chapterNo === 2,
+      `C 已在第 2 章图 → 默认 /board 应跟随行动者（ACTOR、第 2 章图）：实际 ${JSON.stringify(
+        { mapSource: boardPlaced.mapSource, mapId: boardPlaced.mapId, chapterNo: boardPlaced.chapterNo }
       )}`
     )
 
@@ -19831,12 +19895,12 @@ await check(
       )}`
     )
 
-    // ---------- ⑥ 选回「跟随行动者」：请求不带 chapterNo，恢复跟随（C 无位置 → 仍回退）----------
+    // ---------- ⑥ 选回「跟随行动者」：请求不带 chapterNo，恢复跟随（C 落在第 2 章图）----------
     await b85ExpectBoardRequest(campaignId, null, '选回「跟随行动者」', () =>
       pickSelectByText(page, select, '跟随行动者')
     )
     await b85AssertBoardShown(
-      { mapSource: 'ACTOR_FALLBACK', sourceText: '地图回退：当前进度章节', chapterNo: 2, mapName: B85B_MAP2_NAME },
+      { mapSource: 'ACTOR', sourceText: '地图跟随当前行动者', chapterNo: 2, mapName: B85B_MAP2_NAME },
       '选回跟随行动者后'
     )
 
@@ -20154,6 +20218,15 @@ await check(
     const campaignId = fresh.campaignId
     const npcId = await b86CreateNpc(B86B_NPC_NAME, B86_NPC_LEVEL, B86_ATTRIBUTES)
     const ccNpc = await b31PlaceCard(page, campaignId, npcId, '行动点升级 NPC')
+    // （批次 153 / 契约 §144.1）：「在战役中」就必须有确切位置，否则「结算行动顺序」会被 40970 拒。
+    // 走「新角色落位」而不是 PUT position：本用例的卡是刚建的，不扣体力才是落位的正确语义。
+    await b31Ok(
+      page,
+      `/api/campaigns/${campaignId}/actions/place-character`,
+      'POST',
+      { campaignCharacterId: ccNpc, chapterNo: 1, rowNo: 0, colNo: 0 },
+      '行动点升级 NPC 落到第 1 章图 (0,0)'
+    )
 
     // 建卡 / 入战役初始化：等级 9 → cap 1，当前值 = cap
     const npcView = await b32Npc(npcId)
@@ -25402,15 +25475,31 @@ await check('批次127：回合条显示回合数 + 参与排序角色的立绘�
   await page.keyboard.press('Escape')
   await drawer.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => undefined)
 
-  // ---------- ⑦ 左键立绘：直达**同一个**详情模块（不必先右键） ----------
+  // ---------- ⑦ 左键立绘（批次 153 / 契约 §144.5 / 用户 2026-12-07 第 4 条）：
+  //   **跳到它所在地图并高亮**；不再直接打开详情（详情仍走右键菜单，⑥ 已验证）。 ----------
+  const focusedChar = chars.find((c) => c.campaignCharacterId === targetId)
   await page.locator('[data-cc-id="' + targetId + '"]').first().click()
-  await drawer.waitFor({ state: 'visible', timeout: 15000 })
+  const focusToast = page.locator('.el-message').filter({ hasText: '并高亮它' }).last()
+  await focusToast.waitFor({ state: 'visible', timeout: 15000 })
+  const focusText = ((await focusToast.innerText()) ?? '').replace(/\s+/g, ' ').trim()
   must(
-    (await page.locator('[data-testid="board-detail-character"]').count()) === 1,
-    '左键立绘打开的详情也应复用同一模块（board-detail-character）'
+    focusText.includes(focusedChar?.characterName ?? targetId),
+    '左键立绘应提示「已跳到 X 所在地图并高亮它」：实际「' + focusText + '」'
   )
+  must(
+    (await drawer.isVisible()) === false,
+    '左键立绘不再直接打开详情抽屉（批次 153 起改为跳图 + 高亮，详情走右键菜单）'
+  )
+  if (typeof focusedChar?.mapChapterNo === 'number') {
+    const shownChapter = Number(
+      await page.locator('[data-testid="board-canvas-card"]').getAttribute('data-chapter-no')
+    )
+    must(
+      shownChapter === focusedChar.mapChapterNo,
+      '左键立绘后桌面应显示它所在的第 ' + focusedChar.mapChapterNo + ' 章地图：实际第 ' + shownChapter + ' 章'
+    )
+  }
   await page.keyboard.press('Escape')
-  await drawer.waitFor({ state: 'hidden', timeout: 15000 }).catch(() => undefined)
 
   const errs = pageErrors.slice(before)
   must(errs.length === 0, '回合条立绘带链路不该有未捕获异常：' + errs.join(' | '))

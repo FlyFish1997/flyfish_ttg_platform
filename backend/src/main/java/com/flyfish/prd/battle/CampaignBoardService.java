@@ -518,6 +518,14 @@ public class CampaignBoardService {
                         + " (select p.map_id from public.t_character_position p"
                         + "    where p.character_id = cc.character_id and p.status = 'ON_MAP'"
                         + "    order by p.updated_at desc, p.position_id limit 1) as on_map_id,"
+                        // （批次 153 / 契约 §144.5）：角色当前所在地图**属于第几章**——
+                        // 桌面点行动顺序立绘要「跳到它所在的地图」，而 `/board` 一次只返回一张图，
+                        // 前端必须知道该切到哪一章。没有位置行 → null（= 还没落位）。
+                        + " (select ch.chapter_no from public.t_character_position p"
+                        + "    join public.t_map m on m.map_id = p.map_id"
+                        + "    join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                        + "    where p.character_id = cc.character_id and p.status = 'ON_MAP'"
+                        + "    order by p.updated_at desc, p.position_id limit 1) as on_map_chapter_no,"
                         // （D167 / 契约 §140.3）：视野距离（实际卡列）与共享开关（本战役行自己的列）
                         + " c.vision_range, cc.vision_shared_to_players"
                         + " from public.t_campaign_character cc"
@@ -550,6 +558,7 @@ public class CampaignBoardService {
                         rs.getString("portrait_dead_url"),
                         rs.getString("gender"), rs.getString("race_name"),
                         rs.getString("background"), rs.getString("on_map_id"),
+                        rs.getObject("on_map_chapter_no", Integer.class),
                         rs.getObject("vision_range", Integer.class),
                         rs.getObject("vision_shared_to_players", Integer.class)),
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE);
@@ -686,7 +695,7 @@ public class CampaignBoardService {
                     // （批次 86，契约 §83.3）：当前行动点（NULL 已兜底为上限；这是 §88.2 的唯一例外）
                     actionPointValue, actionPointCapValue,
                     // （批次 118）：角色介绍（生效值；空按空串）
-                    backgroundValue, row.onMapId(),
+                    backgroundValue, row.onMapId(), row.onMapChapterNo(),
                     // （批次 147 口径①②）派生值：没有气泡时两项都是 null
                     speechText, speechRoundNo,
                     // （D167 / 契约 §140.3）视野距离：NPC / 固定物建筑读镜像、玩家卡读实际卡；空按 5
@@ -796,6 +805,8 @@ public class CampaignBoardService {
                                 String background,
                                 // （批次 132）：角色当前所在地图（最近一条 ON_MAP 行）
                                 String onMapId,
+                                // （批次 153）：角色当前所在地图属于第几章（没有位置行 → null）
+                                Integer onMapChapterNo,
                                 // （D167 / 契约 §140.3）：视野距离（实际卡列）与共享开关（本战役行）
                                 Integer visionRange, Integer visionSharedToPlayers) {
     }

@@ -83,4 +83,20 @@ public class CampaignActionController {
             @Valid @RequestBody BattleDtos.TransferChapterRequest request) {
         return ApiResponse.ok(battleService.transferChapter(campaignId, CurrentUser.id(), request));
     }
+
+    /**
+     * **新角色落位**（批次 153 / 契约 §144.2）：主持人把刚加入战役、还没有地图位置的角色
+     * （玩家角色 / NPC / 固定物建筑）第一次放上某一章的某一格。
+     *
+     * <p>与「换章落位」分开的两个理由：额度不同（只收第一次落位）、副作用不同
+     * （不结束任何人的回合；参与排序从**下一个回合**开始）。玩家调 → `40300`；
+     * 别店店家在服务层 → `40302`。
+     */
+    @PostMapping("/campaigns/{campaignId}/actions/place-character")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<BattleDtos.PlaceCampaignCharacterView> placeCharacter(
+            @PathVariable String campaignId,
+            @Valid @RequestBody BattleDtos.PlaceCampaignCharacterRequest request) {
+        return ApiResponse.ok(battleService.placeCampaignCharacter(campaignId, CurrentUser.id(), request));
+    }
 }

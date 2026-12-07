@@ -185,6 +185,76 @@ public class CampaignCharacterService {
         return toView(row);
     }
 
+    // ---------- 成员回归（R10 的反向） ----------
+
+    /**
+     * **拉人进战役 + 把这个人此前的玩家卡恢复在用**（批次 153 / 契约 §144.6）。
+     *
+     * <p>用户报告（2026-12-07 第 8 条）：「店家对玩家移出战役，再将玩家拉回战役，发现战役中角色栏
+     * 不存在玩家。」原因是移出时 §18.3 R10 把他的玩家卡批量置了 `INACTIVE`，而拉回只改成员行状态，
+     * 没有任何一步把卡恢复——桌面 `/board.characters[]` 只返回 `ACTIVE` 行，于是人回来了、卡不见了。
+     *
+     * <p>本方法是「拉人」的唯一入口：先走 {@link CampaignService#addMember}（原判序一字不改：
+     * 权限 / 终态 / 玩家类型 / 同组 / 重复拉 40912），再按**同一套校验 19 → 14** 恢复该成员的玩家卡。
+     * 恢复不了（他在本战役已有另一张在用玩家卡 / 这张卡在别的未结束战役里在用）就保持 `INACTIVE`——
+     * 那是校验 14 / 19 的正常结果，不是错误，玩家回到战役后可以自己再启用。
+     */
+    @Transactional
+    public CampaignDtos.CampaignMemberView rejoinMember(String campaignId, String shopId, String targetUserId) {
+        CampaignDtos.CampaignMemberView view = campaignService.addMember(campaignId, shopId, targetUserId);
+        reactivateReturningMemberCards(campaignId, targetUserId);
+        return view;
+    }
+
+    /**
+     * 把**刚回归的成员**在本战役里的玩家卡恢复为 `ACTIVE`（R10 的反向；只恢复一张）。
+     *
+     * <p>判定复用本类已有的两个私有方法（校验 19 / 14），不另写一份：
+     * <ul>
+     *   <li>19：他在本战役**已经有**一张在用玩家卡 → 不再恢复第二张（只认第一张）；</li>
+     *   <li>14：这张卡在别的未结束战役里在用 → 保持停用（它被另一场战役占着）。</li>
+     * </ul>
+     * 顺序按 §18.2 的同一口径（`created_at` → `campaign_character_id`），所以「哪一张被恢复」是确定的。
+     */
+    private void reactivateReturningMemberCards(String campaignId, String userId) {
+        List<CampaignCharacterEntity> rows = new ArrayList<>(repository.findByCampaignIdAndStatus(
+                campaignId, CampaignCharacterStatuses.INACTIVE));
+        if (rows.isEmpty()) {
+            return;
+        }
+        rows.sort(Comparator
+                .comparing(CampaignCharacterEntity::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(CampaignCharacterEntity::getCampaignCharacterId,
+                        Comparator.nullsLast(Comparator.naturalOrder())));
+        Map<String, CharacterEntity> cards = new HashMap<>();
+        for (CharacterEntity card : characterRepository.findAllById(rows.stream()
+                .map(CampaignCharacterEntity::getCharacterId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList())) {
+            cards.put(card.getCharacterId(), card);
+        }
+        LocalDateTime now = LocalDateTime.now();
+        boolean restored = false;
+        for (CampaignCharacterEntity row : rows) {
+            CharacterEntity card = cards.get(row.getCharacterId());
+            if (card == null || !CharacterKinds.PLAYER.equals(card.getCharacterKind())
+                    || !userId.equals(card.getUserId())) {
+                continue;
+            }
+            if (restored) {
+                continue;   // 校验 19：一个玩家在本战役只恢复一张在用玩家卡
+            }
+            if (hasActiveInOtherOpenCampaign(card.getCharacterId(), campaignId)) {
+                continue;   // 校验 14：这张卡在别的未结束战役里还在用
+            }
+            row.setStatus(CampaignCharacterStatuses.ACTIVE);
+            row.setUpdatedAt(now);
+            repository.save(row);
+            restored = true;
+        }
+    }
+
     // ---------- 读 ----------
 
     /** 该战役的**全部**角色卡行（含已停用，§18.1）。店家或在团成员可见。 */

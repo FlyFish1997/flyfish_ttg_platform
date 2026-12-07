@@ -35,6 +35,9 @@ class CampaignBuffActionFlowTest extends AbstractCampaignActionTest {
         setChar(firstCard, "max_health_point", 20);
         String firstCc = campaignCharacter(world, firstCard);
         String secondCc = campaignCharacter(world, secondCard);
+        // （批次 153 / 契约 §144.1）：参与行动排序的前提是「有确切地图位置」
+        place(firstCard, world.mapId(), 0, 0);
+        place(secondCard, world.mapId(), 0, 1);
         setTurnOrder(firstCc, 1);
         setTurnOrder(secondCc, 2);
         String buffId = newBuff(world, "战前祝福", "BUFF", 2,

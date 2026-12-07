@@ -59,6 +59,8 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
         String actorCc = campaignCharacter(world, actorCharacter, 1);
         String nextCc = campaignCharacter(world, nextCharacter, 2);
         insertOnMapRow(actorCharacter, world.mapId(1), 0, 0);
+        // （批次 153 / 契约 §144.1）：下一位也要有确切位置，否则它不参与行动排序、回合会直接推进
+        insertOnMapRow(nextCharacter, world.mapId(1), 0, 1);
         Integer staminaBefore = staminaOf(actorCharacter);
 
         Map<String, Object> view = data(transfer(world, actorCc, 2, 1, 2));
@@ -99,8 +101,8 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
                 Integer.class, world.campaignId(), "END_TURN", actorCc))
                 .as("同 actor 一条 END_TURN").isEqualTo(1);
 
-        // 桌面跟随：行动者换成 cc2
-        Map<String, Object> board = data(get(boardPath(world), world.token()));
+        // 桌面跟随：行动者换成 cc2（它的位置在第 1 章，所以默认地图是第 1 章；这里显式看第 2 章）
+        Map<String, Object> board = data(get(boardPath(world) + "?chapterNo=2", world.token()));
         assertThat(board.get("currentActorCampaignCharacterId")).isEqualTo(nextCc);
         assertThat(board.get("roundNo")).isEqualTo(1);
         assertThat(staminaOf(actorCharacter)).as("不扣体力（换章不是移动）").isEqualTo(staminaBefore);
@@ -120,6 +122,8 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
         String second = newNpcCard(world.token(), "后手角色");
         String firstCc = campaignCharacter(world, first, 1);
         String secondCc = campaignCharacter(world, second, 2);
+        // （批次 153 / 契约 §144.1）：先手角色也要在图上，否则只有后手参与排序、"不是它的回合"不可观测
+        insertOnMapRow(first, world.mapId(1), 0, 1);
         insertOnMapRow(second, world.mapId(1), 0, 0);
 
         assertCode(transfer(world, secondCc, 2, 1, 1),
@@ -286,6 +290,8 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
         String currentCharacter = newNpcCard(world.token(), "当前行动者");
         String unorderedCharacter = newNpcCard(world.token(), "未结算顺序角色");
         campaignCharacter(world, currentCharacter, 1);
+        // （批次 153 / 契约 §144.1）：当前行动者必须有位置，否则「当前行动者为空 → 放行」会掩盖本用例
+        insertOnMapRow(currentCharacter, world.mapId(1), 0, 0);
         String unorderedCc = campaignCharacterWithTurnOrder(world, unorderedCharacter, null);
 
         assertCode(transfer(world, "it_b64_no_such_cc_" + suffix, 2, 1, 1),

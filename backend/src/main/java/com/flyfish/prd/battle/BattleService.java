@@ -30,6 +30,7 @@ import com.flyfish.prd.movement.MovementManager;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
 import com.flyfish.prd.position.CharacterStaminaStore;
+import com.flyfish.prd.position.PositionService;
 import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.skill.SkillStatuses;
 import com.flyfish.prd.talent.TalentStatuses;
@@ -293,6 +294,16 @@ public class BattleService {
      */
     private final CampaignCharacterEventService campaignCharacterEventService;
 
+    /**
+     * （批次 153 / 契约 §144.2）**新角色落位**的位置写入口。
+     *
+     * <p>为什么在战役层调它、而不是让前端直接调 `PUT /characters/{id}/position`：
+     * 落位必须判「角色属于本战役」「只收第一次落位」「章节已解锁」，这三条只有战役上下文能判；
+     * 位置规则本身（越界 / 通行 / 同格 / 建筑内外 / 跨图唯一）仍只走它那一份实现。
+     * 依赖方向单向：位置模块不依赖 battle，注入不成环。
+     */
+    private final PositionService positionService;
+
     public BattleService(CampaignActionRepository actionRepository,
                          JdbcTemplate jdbc,
                          CharacterStaminaStore staminaStore,
@@ -316,7 +327,8 @@ public class BattleService {
                          BuildingZoneLookup buildingZoneLookup,
                          CampaignVisibilityGuard campaignVisibilityGuard,
                          CampaignDialogueService campaignDialogueService,
-                         CampaignCharacterEventService campaignCharacterEventService) {
+                         CampaignCharacterEventService campaignCharacterEventService,
+                         PositionService positionService) {
         this.actionRepository = actionRepository;
         this.jdbc = jdbc;
         this.staminaStore = staminaStore;
@@ -341,6 +353,7 @@ public class BattleService {
         this.campaignVisibilityGuard = campaignVisibilityGuard;
         this.campaignDialogueService = campaignDialogueService;
         this.campaignCharacterEventService = campaignCharacterEventService;
+        this.positionService = positionService;
     }
 
     // ==================== 战役级结算行动顺序（契约 §1） ====================
@@ -389,6 +402,10 @@ public class BattleService {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
                     "本战役没有在用的角色卡，无法结算行动顺序");
         }
+        // ---- 4-2（批次 153 / 契约 §144.3，用户 2026-12-07 第 1、3 条）----
+        // 只要还有「在用但没有任何 ON_MAP 位置行」的角色（玩家 / NPC / 固定物建筑都算），
+        // 就不允许开始战役：这类角色既排不进回合，也会让「谁在场」有两个答案（40970）。
+        requireAllCampaignCharactersPlaced(campaignId);
         // 必然先手三路（无战斗增益路）：与 resolveInitiative 同源；每个候选只查一次，
         // 排序器只读结果（原因同 resolveInitiative：比较器会被反复调用）。
         Map<String, Boolean> guaranteed = new HashMap<>();
@@ -487,6 +504,38 @@ public class BattleService {
                     spirit + resident.spirit()));
         }
         return rows;
+    }
+
+    /**
+     * （批次 153 / 契约 §144.1、§144.3）**战役里每个在用角色都必须有确切地图位置**。
+     *
+     * <p>用户原话（2026-12-07）：「造数逻辑中不允许造出【角色在战役中，却不在任意地图位置】的数据」，
+     * 且「存在这种角色时，不允许点击『开始战役』」。所以「开始战役」在排序**之前**先查一遍：
+     * 只要有一张「在用 + 没有任何 ON_MAP 位置行」的角色卡（玩家卡 / NPC / 固定物建筑都算），
+     * 就抛 {@link ErrorCode#CAMPAIGN_CHARACTER_POSITION_REQUIRED}（40970），并把缺口角色名列进文案，
+     * 前端据此把按钮禁用并指引「新角色落位」。
+     *
+     * <p>为什么固定物建筑也算：它同样「在战役中」，同样要落在某一格上才看得见
+     * （契约 §144.1 的对象就是「战役中的角色」这一整类）；它只是不参与行动排序。
+     */
+    private void requireAllCampaignCharactersPlaced(String campaignId) {
+        List<String> names = jdbc.queryForList(
+                "select coalesce(c.character_name, cc.character_id) from public.t_campaign_character cc"
+                        + " left join public.t_character c on c.character_id = cc.character_id"
+                        + " where cc.campaign_id = ? and cc.status = ?"
+                        + " and not exists (select 1 from public.t_character_position p"
+                        + "                   where p.character_id = cc.character_id and p.status = ?)"
+                        + " order by cc.created_at, cc.campaign_character_id",
+                String.class, campaignId, CAMPAIGN_CHARACTER_ACTIVE, POSITION_ON_MAP);
+        if (names.isEmpty()) {
+            return;
+        }
+        String listed = names.size() <= 5
+                ? String.join("、", names)
+                : String.join("、", names.subList(0, 5)) + " 等 " + names.size() + " 个角色";
+        throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_POSITION_REQUIRED,
+                "还有 " + names.size() + " 个角色没有确定地图位置（" + listed
+                        + "）：请先用「新角色落位」把角色放上地图，再点「开始战役」");
     }
 
     // ==================== 行动（契约 §58：唯一入口在战役层） ====================
@@ -1226,13 +1275,14 @@ public class BattleService {
                         + " where cc.campaign_id = ? and cc.status = ? and cc.turn_order is not null"
                         // （D162，契约 §132）：固定物建筑不参与行动顺序——它永远不是当前行动者。
                         + " and coalesce(c.character_kind, '') <> ?"
-                        // ① 玩家角色：全部参与（不看站位）
+                        // （批次 153 / 契约 §144.1、§144.2；用户 2026-12-07 第 2 条）**没有确切地图位置的角色
+                        // 不参与行动排序**：位置是参与排序的前提，玩家卡也不再例外（旧口径「玩家卡不看站位」已废止）。
+                        + " and exists (select 1 from public.t_character_position p1"
+                        + "             where p1.character_id = cc.character_id and p1.status = ?)"
+                        // ① 玩家角色：有位置即全部参与（不看它站在哪一章的图上）
                         + " and (coalesce(c.character_kind, '') = ?"
-                        // ② NPC：看**现在的位置**——还没有任何位置行（还没上岗）时放行；有位置行时，
-                        //    必须有一条落在**已解锁章节**（本剧本、chapter_no <= 当前进度章）的 ON_MAP 行上；
-                        //    位置全在未解锁章 / 别组剧本 → 不参与本轮行动。
-                        + "   or not exists (select 1 from public.t_character_position p0"
-                        + "                   where p0.character_id = cc.character_id)"
+                        // ② NPC：必须有一条落在**已解锁章节**（本剧本、chapter_no <= 当前进度章）的 ON_MAP 行上；
+                        //    站在未解锁章 / 别组剧本的图 → 不参与本轮行动。
                         + "   or exists (select 1 from public.t_character_position p"
                         + "                join public.t_map m on m.map_id = p.map_id"
                         + "                join public.t_chapter ch on ch.chapter_id = m.chapter_id"
@@ -1245,6 +1295,7 @@ public class BattleService {
                         rs.getString("campaign_character_id"), rs.getString("character_id"),
                         rs.getString("combat_status"), rs.getObject("turn_order", Integer.class)),
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.FIXED_BUILDING,
+                POSITION_ON_MAP,
                 CharacterKinds.PLAYER,
                 POSITION_ON_MAP, scope.scenarioId(), scope.currentChapterNo());
     }
@@ -1605,6 +1656,91 @@ public class BattleService {
         return new BattleDtos.TransferChapterView(
                 actor.campaignCharacterId(), chapterNo, rowNo, colNo,
                 campaignRoundNo(campaignId), currentActorCampaignCharacterId(campaignId));
+    }
+
+    // ==================== 新角色落位（契约 §144.2） ====================
+
+    /**
+     * **新角色落位**（`POST /api/campaigns/{campaignId}/actions/place-character`，契约 §144.2）。
+     *
+     * <p>用户原话（2026-12-07 第 7 条）：「新增【新角色落位】按钮，功能类似于【换章落位】，
+     * 但其仅限于店家用于放置【刚加入】战役、还未在战役中存在确切位置的玩家角色、NPC 角色、
+     * 固定物建筑。从【放置后】的下一个回合开始，如该角色能参与行动排序，才开始参与行动排序。」
+     *
+     * <p>与「换章落位」（{@link #transferChapter}）的三点差别，也是本方法不复制它执行顺序的原因：
+     * <ol>
+     *   <li>**只收第一次落位**：角色已经有 `ON_MAP` 位置行 → 40971（换格 / 换章走换章落位）；</li>
+     *   <li>**不消耗回合**：不写 `END_TURN`，不改当前行动者；落位是主持人的安排，不是角色的行动；</li>
+     *   <li>**从下一个回合开始参与排序**：这里不写 `turn_order`——回合推进时由
+     *       {@link #assignPendingTurnOrder} 统一补号（见那一处的口径）。</li>
+     * </ol>
+     *
+     * <p>判定顺序：归属（40411 / 40302）→ 终态战役（40902）→ 待审窗口（40942）→
+     * 角色卡在本战役且在用（40414）→ 是否已有位置（40971）→ 章节范围（40952）→ 章节有图（40000）→
+     * 目标格与位置规则（40000 / 40003 / 40009 / 40913 / 40909，全部由位置模块判）。
+     */
+    @Transactional
+    public BattleDtos.PlaceCampaignCharacterView placeCampaignCharacter(
+            String campaignId, String viewerId, BattleDtos.PlaceCampaignCharacterRequest request) {
+        // ---- 1. 归属与闸门（与其它战役写端点同形） ----
+        CampaignRef campaign = requireCampaign(campaignId);                       // 40411
+        requireCampaignWritable(campaign, viewerId);                              // 40302 / 40411
+        if (CampaignStatuses.isTerminal(campaign.status())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已经是 " + campaign.status() + "，不能再给角色落位");     // 40902
+        }
+        aiPendingGuard.requireClear(campaignId);                                  // 40942
+
+        // ---- 2. 角色卡在本战役且在用（40414） ----
+        String campaignCharacterId = request == null ? null : request.campaignCharacterId();
+        CampaignCharacterRef row = campaignCharacterId == null ? null : findCampaignCharacter(campaignCharacterId);
+        if (row == null || !campaignId.equals(row.campaignId())
+                || !CAMPAIGN_CHARACTER_ACTIVE.equals(row.status())) {
+            throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND,
+                    "这个角色卡不在本战役里，或已停用");                          // 40414
+        }
+
+        // ---- 3. 只收第一次落位（40971）----
+        // 站位按卡存：NPC（有镜像）只看「本剧本章节图」上的行（跨战役解耦，与换章同一口径），
+        // 玩家卡全局唯一。已有任何 ON_MAP 行 = 已经在图上，换位请走「换章落位」。
+        boolean npcDualTrack = campaignSnapshotManager.hasSnapshot(row.campaignCharacterId());
+        List<TransferOriginRow> origins = npcDualTrack
+                ? onMapRowsOfScenarioMaps(row.characterId(), campaign.scenarioId())
+                : onMapRowsOf(row.characterId());
+        if (!origins.isEmpty()) {
+            throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_ALREADY_PLACED);   // 40971
+        }
+
+        // ---- 4. 目标章节：1 ≤ chapterNo ≤ 进度章（40952），且这一章必须有图（40000） ----
+        Integer chapterNo = request.chapterNo();
+        if (chapterNo == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "chapterNo 必填");   // 40000
+        }
+        int currentChapterNo = campaign.currentChapterNo() == null ? 1 : campaign.currentChapterNo();
+        if (chapterNo < 1 || chapterNo > currentChapterNo) {
+            throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
+                    "第 " + chapterNo + " 章尚未推进到（本战役当前进度是第 " + currentChapterNo + " 章）");   // 40952
+        }
+        MapRef targetMap = mapOfChapterNo(campaign.scenarioId(), chapterNo);
+        if (targetMap == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "目标章节还没有地图（第 " + chapterNo + " 章）");             // 40000
+        }
+        Integer rowNo = request.rowNo();
+        Integer colNo = request.colNo();
+        if (rowNo == null || colNo == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "rowNo / colNo 必填");   // 40000
+        }
+
+        // ---- 5. 落位：规则全由位置模块判；**不扣体力**（主持人安排，不是角色走进去） ----
+        positionService.placeForCampaignWithoutStamina(row.characterId(), targetMap.mapId(), rowNo, colNo);
+
+        // ---- 6. 参与排序的起点：战役已开始 → 下一个回合；未开始 → 由「开始战役」一次排完 ----
+        Integer participatesFromRoundNo = campaignTurnResolved(campaignId)
+                ? campaignRoundNo(campaignId) + 1 : null;
+        return new BattleDtos.PlaceCampaignCharacterView(
+                campaignCharacterId, chapterNo, rowNo, colNo,
+                campaignRoundNo(campaignId), participatesFromRoundNo);
     }
 
     /** 剧本 + 章节序号 → 章节地图（`uq_t_map_chapter` 保证最多一张）；没有章节或没有地图 → `null`。 */
@@ -2513,9 +2649,10 @@ public class BattleService {
                         + " where cc.campaign_id = ? and cc.status = ? and cc.turn_order is not null"
                         // （D162，契约 §132）：固定物建筑不参与行动顺序
                         + " and coalesce(c.character_kind, '') <> ?"
+                        // （批次 153 / 契约 §144.1、§144.2）：没有确切地图位置的角色不参与行动排序
+                        + " and exists (select 1 from public.t_character_position p1"
+                        + "             where p1.character_id = cc.character_id and p1.status = ?)"
                         + " and (coalesce(c.character_kind, '') = ?"
-                        + "   or not exists (select 1 from public.t_character_position p0"
-                        + "                   where p0.character_id = cc.character_id)"
                         + "   or exists (select 1 from public.t_character_position p"
                         + "                join public.t_map m on m.map_id = p.map_id"
                         + "                join public.t_chapter ch on ch.chapter_id = m.chapter_id"
@@ -2525,6 +2662,7 @@ public class BattleService {
                         + "                 and ch.chapter_no <= ?))",
                 String.class,
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.FIXED_BUILDING,
+                POSITION_ON_MAP,
                 CharacterKinds.PLAYER,
                 POSITION_ON_MAP, scope.scenarioId(), scope.currentChapterNo()));
     }
@@ -2583,6 +2721,12 @@ public class BattleService {
             }
         }
 
+        // （批次 153 / 契约 §144.2）**新角色从下一个回合开始参与行动排序**：
+        // 「新角色落位」只把位置放上去，turn_order 留空；到这一步（round_no 已 +1）才把
+        // 「在用 + 有确切位置 + 不是固定物建筑 + 还没顺序号」的卡追加到队尾。
+        // 必须在下面算「当前行动者」之前——否则本回合第一位仍是老的第一个，新加入的要再等一轮。
+        assignPendingTurnOrder(campaignId, now);
+
         // （契约 §78.4 第 2~3 条 / 业务规则 §35 R3 + R4）：**新回合开始**——
         // 先对全部在用角色挂载「被动技能自身行（无限 -1）」+「持有物品自身 HOLD 行」，
         // **只挂不结算**；再结算本回合**第一位行动者**身上的全部 CHARACTER 级增减益。
@@ -2616,6 +2760,44 @@ public class BattleService {
                         + "     where s.campaign_character_id = cc.campaign_character_id)))",
                 CharacterStates.EXPIRED, CharacterStates.ACTIVE, now,
                 CharacterStates.ACTIVE, campaignId, "PLAYER");
+    }
+
+    /**
+     * （批次 153 / 契约 §144.2）**把「新加入、已有位置、还没有顺序号」的角色追加到行动顺序队尾**。
+     *
+     * <p>用户口径：「从【放置后】的下一个回合开始，如该角色能参与行动排序，才开始参与行动排序。」
+     * 所以「新角色落位」不写 `turn_order`；回合推进（`round_no + 1`）之后由本方法统一补号——
+     * 语义上正好是「从下一个回合开始参与」。
+     *
+     * <p>三条边界：
+     * <ul>
+     *   <li>**战役还没开始过**（全场 `turn_order` 皆空）→ 不补：由「开始战役」一次排完；</li>
+     *   <li>**固定物建筑不参与行动排序**（D162 / 契约 §132）→ 不补号；</li>
+     *   <li>**没有确切地图位置的角色不参与**（契约 §144.1）→ 不补号，等它被放上地图后的下一个回合。</li>
+     * </ul>
+     */
+    private void assignPendingTurnOrder(String campaignId, LocalDateTime now) {
+        Integer maxOrder = jdbc.queryForObject(
+                "select max(turn_order) from public.t_campaign_character where campaign_id = ?",
+                Integer.class, campaignId);
+        if (maxOrder == null) {
+            return;   // 还没开始过战役：由「开始战役」一次排完
+        }
+        List<String> pending = jdbc.queryForList(
+                "select cc.campaign_character_id from public.t_campaign_character cc"
+                        + " left join public.t_character c on c.character_id = cc.character_id"
+                        + " where cc.campaign_id = ? and cc.status = ? and cc.turn_order is null"
+                        + " and coalesce(c.character_kind, '') <> ?"
+                        + " and exists (select 1 from public.t_character_position p"
+                        + "             where p.character_id = cc.character_id and p.status = ?)"
+                        + " order by cc.created_at, cc.campaign_character_id",
+                String.class, campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.FIXED_BUILDING,
+                POSITION_ON_MAP);
+        int next = maxOrder;
+        for (String campaignCharacterId : pending) {
+            jdbc.update("update public.t_campaign_character set turn_order = ?, updated_at = ?"
+                    + " where campaign_character_id = ?", ++next, now, campaignCharacterId);
+        }
     }
 
 
