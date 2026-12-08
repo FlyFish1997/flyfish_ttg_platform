@@ -131,6 +131,9 @@ public class BattleService {
     /** 格子加成主体：地图底色格（字典 `ATTR_OWNER_TYPE`）。 */
     private static final String OWNER_MAP_CELL = "MAP_CELL";
 
+    /** 格子加成主体：落位（建筑）物化格（字典 `ATTR_OWNER_TYPE`）——脚下是建筑格时用它。 */
+    private static final String OWNER_MAP_BUILDING_CELL = "MAP_BUILDING_CELL";
+
     /** 字典 `CAMPAIGN_CHARACTER_STATUS` 的「在用」。 */
     private static final String CAMPAIGN_CHARACTER_ACTIVE = "ACTIVE";
     /** 字典 `SKILL_HOLD_STATUS` 的「已装配」。 */
@@ -3125,7 +3128,7 @@ public class BattleService {
         }
         com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Cell cell =
                 mirror.cellAt(map.mapSnapshotId(), rowNo, colNo);
-        return cell == null ? null : new CellRef(cell.sourceMapCellId(),
+        return cell == null ? null : new CellRef(cell.sourceMapCellId(), cell.sourceMapBuildingCellId(),
                 cell.passable() == null ? 0 : cell.passable(),
                 cell.moveCost() == null ? 0 : cell.moveCost(),
                 cell.rowNo(), cell.colNo());
@@ -3192,12 +3195,12 @@ public class BattleService {
      * 读角色**所在格**的加成：出手方格用 `HIT` / `DAMAGE`、目标格用 `DODGE` / `DAMAGE_REDUCTION` /
      * `DEFENSE`（契约 §52.4：`DEFENSE` 与 `DAMAGE_REDUCTION` 同向叠加成「目标减免」）。
      *
-     * <p>（批次 159 / 契约 §149.3）**只读镜像**：这一格的地图格 id 取
-     * {@code T_CAMPAIGN_MAP_CELL_SNAPSHOT.source_map_cell_id}（属性表 {@code T_ATTR_VALUE} 按
-     * `owner_type = MAP_CELL` + 来源格 id 挂）。镜像表没有保存物化格的
-     * `map_building_cell_id`，所以被建筑覆盖的格按**底色格**属性读——这是镜像结构决定的既有边界
-     * （建筑格自己的属性加成在战役内不再生效，实际物删除后也无法反查）。几何 / 通行 / 建筑身份
-     * 仍按镜像生效地形（{@link #transferCellAt}）。
+     * <p>（批次 159 / 契约 §149.3）**只读镜像**：这一格的来源 id 取自镜像格快照——
+     * 被建筑覆盖的格读 {@code source_map_building_cell_id}（{@code owner_type = MAP_BUILDING_CELL}），
+     * 其余格读 {@code source_map_cell_id}（{@code owner_type = MAP_CELL}），与「实际卡有副本就写副本」
+     * 同一形状：**建筑格自己的属性加成在战役内照样生效**，且实际物删除后仍能读到（值来自镜像列，
+     * 不回查实际 {@code T_MAP_BUILDING_CELL}）。几何 / 通行 / 建筑身份仍按镜像生效地形
+     * （{@link #transferCellAt}）。
      *
      * <p>角色在这张图上**没有位置**时不报错、按无加成处理：攻击本身不要求双方都已落位。
      */
@@ -3207,16 +3210,25 @@ public class BattleService {
             return CellBonus.NONE;
         }
         CellRef cell = mapCell(campaignId, mapId, position.rowNo(), position.colNo());
-        if (cell == null || cell.mapCellId() == null) {
+        if (cell == null) {
             return CellBonus.NONE;
         }
+        // 建筑格优先（与实际卡旧实现同序）：有落位格镜像 id 就用它，否则回到底色格。
+        String ownerType = OWNER_MAP_CELL;
         String ownerId = cell.mapCellId();
+        if (cell.mapBuildingCellId() != null && !cell.mapBuildingCellId().isBlank()) {
+            ownerType = OWNER_MAP_BUILDING_CELL;
+            ownerId = cell.mapBuildingCellId();
+        }
+        if (ownerId == null) {
+            return CellBonus.NONE;
+        }
         return new CellBonus(
-                attrValue(OWNER_MAP_CELL, ownerId, ATTR_HIT),
-                attrValue(OWNER_MAP_CELL, ownerId, ATTR_DAMAGE),
-                attrValue(OWNER_MAP_CELL, ownerId, ATTR_DODGE),
-                attrValue(OWNER_MAP_CELL, ownerId, ATTR_DAMAGE_REDUCTION),
-                attrValue(OWNER_MAP_CELL, ownerId, ATTR_DEFENSE));
+                attrValue(ownerType, ownerId, ATTR_HIT),
+                attrValue(ownerType, ownerId, ATTR_DAMAGE),
+                attrValue(ownerType, ownerId, ATTR_DODGE),
+                attrValue(ownerType, ownerId, ATTR_DAMAGE_REDUCTION),
+                attrValue(ownerType, ownerId, ATTR_DEFENSE));
     }
 
     /** 一条启用中的属性值；没有就是 0（`num_value` 的小数部分直接截断——本批没有小数的口径）。 */
@@ -3403,7 +3415,8 @@ public class BattleService {
                           String mapSnapshotId) {
     }
 
-    private record CellRef(String mapCellId, int passable, int moveCost, int rowNo, int colNo) {
+    private record CellRef(String mapCellId, String mapBuildingCellId, int passable, int moveCost,
+                           int rowNo, int colNo) {
     }
 
     private record PositionRef(int rowNo, int colNo) {

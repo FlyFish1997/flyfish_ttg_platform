@@ -256,10 +256,12 @@ public class CampaignMirrorReader {
      *
      * @param sourceMapCellId       来源地图格 id（增减益实例的 {@code target_id} 按它存）
      * @param sourceMapBuildingId   来源落位 id（空 = 不是落位物化格）
+     * @param sourceMapBuildingCellId 来源落位格 id（空 = 不是落位物化格；格子加成按它读
+     *                              {@code T_ATTR_VALUE} 的 {@code owner_type = MAP_BUILDING_CELL}）
      */
     public record Cell(String sourceMapCellId, int rowNo, int colNo, String cellType,
                        Integer passable, Integer moveCost, Integer isEntrance,
-                       String sourceMapBuildingId, Integer ruinFlag) {
+                       String sourceMapBuildingId, String sourceMapBuildingCellId, Integer ruinFlag) {
     }
 
     /** 一张镜像地图的全部格子（按行列升序）。 */
@@ -269,7 +271,7 @@ public class CampaignMirrorReader {
         }
         return jdbc.query(
                 "select source_map_cell_id, row_no, col_no, cell_type, passable, move_cost,"
-                        + " is_entrance, map_building_id, ruin_flag"
+                        + " is_entrance, map_building_id, source_map_building_cell_id, ruin_flag"
                         + " from public.t_campaign_map_cell_snapshot"
                         + " where map_snapshot_id = ? order by row_no, col_no",
                 (rs, rowNum) -> new Cell(
@@ -280,6 +282,7 @@ public class CampaignMirrorReader {
                         rs.getObject("move_cost", Integer.class),
                         rs.getObject("is_entrance", Integer.class),
                         rs.getString("map_building_id"),
+                        rs.getString("source_map_building_cell_id"),
                         rs.getObject("ruin_flag", Integer.class)),
                 mapSnapshotId);
     }
@@ -291,7 +294,7 @@ public class CampaignMirrorReader {
         }
         List<Cell> rows = jdbc.query(
                 "select source_map_cell_id, row_no, col_no, cell_type, passable, move_cost,"
-                        + " is_entrance, map_building_id, ruin_flag"
+                        + " is_entrance, map_building_id, source_map_building_cell_id, ruin_flag"
                         + " from public.t_campaign_map_cell_snapshot"
                         + " where map_snapshot_id = ? and row_no = ? and col_no = ?",
                 (rs, rowNum) -> new Cell(
@@ -302,6 +305,7 @@ public class CampaignMirrorReader {
                         rs.getObject("move_cost", Integer.class),
                         rs.getObject("is_entrance", Integer.class),
                         rs.getString("map_building_id"),
+                        rs.getString("source_map_building_cell_id"),
                         rs.getObject("ruin_flag", Integer.class)),
                 mapSnapshotId, rowNo, colNo);
         return rows.isEmpty() ? null : rows.get(0);
@@ -314,7 +318,7 @@ public class CampaignMirrorReader {
         }
         return jdbc.query(
                 "select source_map_cell_id, row_no, col_no, cell_type, passable, move_cost,"
-                        + " is_entrance, map_building_id, ruin_flag"
+                        + " is_entrance, map_building_id, source_map_building_cell_id, ruin_flag"
                         + " from public.t_campaign_map_cell_snapshot"
                         + " where map_snapshot_id = ? and map_building_id = ?"
                         + " order by row_no, col_no",
@@ -326,6 +330,7 @@ public class CampaignMirrorReader {
                         rs.getObject("move_cost", Integer.class),
                         rs.getObject("is_entrance", Integer.class),
                         rs.getString("map_building_id"),
+                        rs.getString("source_map_building_cell_id"),
                         rs.getObject("ruin_flag", Integer.class)),
                 mapSnapshotId, sourceMapBuildingId);
     }

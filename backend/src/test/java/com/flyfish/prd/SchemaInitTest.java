@@ -1838,6 +1838,7 @@ class SchemaInitTest {
                         "镜像时这一格的属性对战斗的影响（规则相关，先用文本描述）",
                         "镜像时是否出入口：0 不是 / 1 是（从落位物化格复制）",
                         "来源落位（存落位的 map_building_id；为空 = 本格不是落位物化出来的建筑格）",
+                        "来源落位格（存落位物化格的 map_building_cell_id；为空 = 本格不是落位物化出来的建筑格。只作溯源，运行时用它在 T_ATTR_VALUE 里按 owner_type = MAP_BUILDING_CELL 读格子加成）",
                         "镜像时是否废墟：0 不是 / 1 是（cell_type = RUINS 即 1；废墟格的通行性看 passable 列，F1）",
                         "镜像时间", "最后修改时间")),
                 // （批次 159 / 契约 §149.2）：战役建筑镜像（14 列）——建筑定义随地图镜像一起冻结。
@@ -3310,7 +3311,7 @@ class SchemaInitTest {
      * `GET /api/maps/{mapId}/characters` 1 个 → 接口 251 → **252**（见 `MapEditorNpcFlowTest`）。
      *
      * （D95，契约 §72.2）：四张快照新表 `T_CAMPAIGN_SCENARIO_SNAPSHOT` **15 列** +
-     * `T_CAMPAIGN_MAP_SNAPSHOT` **15 列** + `T_CAMPAIGN_MAP_CELL_SNAPSHOT` **14 列** +
+     * `T_CAMPAIGN_MAP_SNAPSHOT` **15 列** + `T_CAMPAIGN_MAP_CELL_SNAPSHOT` **15 列** +
      * `T_CAMPAIGN_CHARACTER_SNAPSHOT` **33 列** → 801 + 77 = **878**；表 **63 → 67**
      * （字典与接口数不动：本批只落表结构，镜像读写端点归 task-2 / task-3）。
      *
@@ -3378,7 +3379,9 @@ class SchemaInitTest {
                 // （D168 / 批次 150 遗留）：删 T_BATTLE（14）/ T_BATTLE_PARTICIPANT（12）/ T_BATTLE_BUFF（14）
                 // 三表 40 列 + T_CAMPAIGN_ACTION.battle_id + T_AI_DECISION.battle_id 2 列 → 1112 − 42 = 1070。
                 // （批次 159 / 契约 §149.2）：T_CAMPAIGN_BUILDING_SNAPSHOT 14 列 → 1070 + 14 = 1084。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1084);
+                // （批次 159 追加 / 契约 §149.2）：T_CAMPAIGN_MAP_CELL_SNAPSHOT 加
+                // source_map_building_cell_id 1 列 → 1084 + 1 = 1085。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1085);
     }
 
     /**

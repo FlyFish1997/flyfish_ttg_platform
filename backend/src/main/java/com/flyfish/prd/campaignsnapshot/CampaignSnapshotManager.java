@@ -249,7 +249,7 @@ public class CampaignSnapshotManager {
         // ---- 生效落位的物化格（覆盖同坐标的底色格）----
         java.util.Map<String, PlacementCell> placements = new java.util.HashMap<>();
         jdbc.query(
-                "select b.map_building_id, bc.row_no, bc.col_no, bc.cell_type,"
+                "select b.map_building_id, bc.map_building_cell_id, bc.row_no, bc.col_no, bc.cell_type,"
                         + " bc.is_entrance, bc.passable, bc.move_cost, bc.effect_desc"
                         + " from public.t_map_building b"
                         + " join public.t_map_building_cell bc"
@@ -257,7 +257,8 @@ public class CampaignSnapshotManager {
                         + " where b.map_id = ? and b.status in (?, ?)",
                 rs -> {
                     placements.put(rs.getInt("row_no") + "," + rs.getInt("col_no"),
-                            new PlacementCell(rs.getString("map_building_id"), rs.getString("cell_type"),
+                            new PlacementCell(rs.getString("map_building_id"),
+                                    rs.getString("map_building_cell_id"), rs.getString("cell_type"),
                                     rs.getObject("is_entrance", Integer.class),
                                     rs.getObject("passable", Integer.class),
                                     rs.getObject("move_cost", Integer.class),
@@ -278,7 +279,7 @@ public class CampaignSnapshotManager {
         for (CellRow cell : cells) {
             insertCellSnapshot(mapSnapshotId, cell.mapCellId(), cell.rowNo(), cell.colNo(),
                     cell.cellType(), cell.passable(), cell.moveCost(), cell.effectDesc(),
-                    null, null, placements, now);
+                    null, null, null, placements, now);
             mirrored.add(cell.rowNo() + "," + cell.colNo());
         }
         // 落位物化格里超出底色格清单的坐标（数据不一致的历史库）也镜像，不丢格
@@ -288,7 +289,8 @@ public class CampaignSnapshotManager {
                 insertCellSnapshot(mapSnapshotId, null, Integer.parseInt(xy[0]), Integer.parseInt(xy[1]),
                         entry.getValue().cellType(), entry.getValue().passable(),
                         entry.getValue().moveCost(), entry.getValue().effectDesc(),
-                        entry.getValue().mapBuildingId(), entry.getValue().isEntrance(), null, now);
+                        entry.getValue().mapBuildingId(), entry.getValue().isEntrance(),
+                        entry.getValue().sourceMapBuildingCellId(), null, now);
             }
         }
         // （批次 159 / 契约 §149.2 / 业务规则 §90 R1）：同一时机镜像该图生效落位对应的**建筑定义**
@@ -304,7 +306,7 @@ public class CampaignSnapshotManager {
     private void insertCellSnapshot(String mapSnapshotId, String sourceMapCellId,
                                     Integer rowNo, Integer colNo, String cellType,
                                     Integer passable, Integer moveCost, String effectDesc,
-                                    String mapBuildingId, Integer isEntrance,
+                                    String mapBuildingId, Integer isEntrance, String sourceMapBuildingCellId,
                                     java.util.Map<String, PlacementCell> placements,
                                     LocalDateTime now) {
         String key = rowNo + "," + colNo;
@@ -317,6 +319,9 @@ public class CampaignSnapshotManager {
             passable = placement.passable();
             mapBuildingId = placement.mapBuildingId();
             isEntrance = placement.isEntrance();
+            // （批次 159 追加 / 契约 §149.2）：镜像落位格自己的 id —— 战役内读格子加成时
+            // 用它在 T_ATTR_VALUE 里按 owner_type = MAP_BUILDING_CELL 取属性（建筑格自己的加成）。
+            sourceMapBuildingCellId = placement.sourceMapBuildingCellId();
             if (placement.moveCost() != null) {
                 moveCost = placement.moveCost();
             }
@@ -327,11 +332,11 @@ public class CampaignSnapshotManager {
         jdbc.update("insert into public.t_campaign_map_cell_snapshot"
                         + " (cell_snapshot_id, map_snapshot_id, source_map_cell_id, row_no, col_no,"
                         + " cell_type, passable, move_cost, effect_desc, is_entrance,"
-                        + " map_building_id, ruin_flag, created_at, updated_at)"
-                        + " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + " map_building_id, source_map_building_cell_id, ruin_flag, created_at, updated_at)"
+                        + " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 UserService.newId(), mapSnapshotId, sourceMapCellId, rowNo, colNo,
                 cellType, passable, moveCost, effectDesc, isEntrance,
-                mapBuildingId,
+                mapBuildingId, sourceMapBuildingCellId,
                 com.flyfish.prd.map.MapCellTypes.RUINS.equals(cellType) ? 1 : 0,
                 now, now);
     }
@@ -435,8 +440,8 @@ public class CampaignSnapshotManager {
     }
 
     /** 生效落位物化格的取值行（覆盖同坐标底色格用；含生效地形的 move_cost / effect_desc）。 */
-    private record PlacementCell(String mapBuildingId, String cellType, Integer isEntrance,
-                                 Integer passable, Integer moveCost, String effectDesc) {
+    private record PlacementCell(String mapBuildingId, String sourceMapBuildingCellId, String cellType,
+                                 Integer isEntrance, Integer passable, Integer moveCost, String effectDesc) {
     }
 
     /** 建筑镜像的取值行（生效落位 join 建筑定义）。 */

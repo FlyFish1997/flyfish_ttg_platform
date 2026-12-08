@@ -15,6 +15,7 @@
     { "name": "effect_desc", "desc": "镜像时这一格的属性对战斗的影响（规则相关，先用文本描述）", "type": "字符型", "length": 2000 },
     { "name": "is_entrance", "desc": "镜像时是否出入口：0 不是 / 1 是（从落位物化格复制）", "type": "整型" },
     { "name": "map_building_id", "desc": "来源落位（存落位的 map_building_id；为空 = 本格不是落位物化出来的建筑格）", "type": "字符型", "length": 32 },
+    { "name": "source_map_building_cell_id", "desc": "来源落位格（存落位物化格的 map_building_cell_id；为空 = 本格不是落位物化出来的建筑格。只作溯源，运行时用它在 T_ATTR_VALUE 里按 owner_type = MAP_BUILDING_CELL 读格子加成）", "type": "字符型", "length": 32 },
     { "name": "ruin_flag", "desc": "镜像时是否废墟：0 不是 / 1 是（cell_type = RUINS 即 1；废墟格的通行性看 passable 列，F1）", "type": "整型" },
     { "name": "created_at", "desc": "镜像时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" }

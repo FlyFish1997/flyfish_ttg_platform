@@ -1120,6 +1120,7 @@ create table if not exists public.t_campaign_map_cell_snapshot (
     effect_desc varchar(2000),
     is_entrance int,
     map_building_id varchar(32),
+    source_map_building_cell_id varchar(32),
     ruin_flag int,
     created_at timestamp,
     updated_at timestamp
@@ -1137,6 +1138,7 @@ comment on column public.t_campaign_map_cell_snapshot.move_cost is '镜像时进
 comment on column public.t_campaign_map_cell_snapshot.effect_desc is '镜像时这一格的属性对战斗的影响（规则相关，先用文本描述）';
 comment on column public.t_campaign_map_cell_snapshot.is_entrance is '镜像时是否出入口：0 不是 / 1 是（从落位物化格复制）';
 comment on column public.t_campaign_map_cell_snapshot.map_building_id is '来源落位（存落位的 map_building_id；为空 = 本格不是落位物化出来的建筑格）';
+comment on column public.t_campaign_map_cell_snapshot.source_map_building_cell_id is '来源落位格（存落位物化格的 map_building_cell_id；为空 = 本格不是落位物化出来的建筑格。只作溯源，运行时用它在 T_ATTR_VALUE 里按 owner_type = MAP_BUILDING_CELL 读格子加成）';
 comment on column public.t_campaign_map_cell_snapshot.ruin_flag is '镜像时是否废墟：0 不是 / 1 是（cell_type = RUINS 即 1；废墟格的通行性看 passable 列，F1）';
 comment on column public.t_campaign_map_cell_snapshot.created_at is '镜像时间';
 comment on column public.t_campaign_map_cell_snapshot.updated_at is '最后修改时间';
