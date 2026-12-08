@@ -162,6 +162,24 @@ public class VisionService {
         return new VisionDtos.ExploreView(missing.size(), known.size() + missing.size());
     }
 
+    // ==================== 探索记忆删除 ====================
+
+    /**
+     * 删除**一张地图**上的全部探索记忆（批次 158：删除地图的级联清理）。
+     *
+     * <p>为什么放在这个服务里：`T_CAMPAIGN_VISION_EXPLORED` 没有实体 / 仓储（读、写两条路径
+     * 本来就是这里的裸 SQL），表知识的唯一出口就在本类；地图模块只调用，不另写一份 SQL。
+     *
+     * <p>只按 `map_id` 删：记忆按「战役 × 地图 × 格」存（D167），图被删掉之后这些格已无意义；
+     * 同一战役其它地图的记忆不受影响。
+     *
+     * @return 删除的行数（删除地图的调用方不关心这个数，返回它是为了让测试 / 排查能直接对账）
+     */
+    @Transactional
+    public int deleteExploredOfMap(String mapId) {
+        return jdbc.update("delete from public.t_campaign_vision_explored where map_id = ?", mapId);
+    }
+
     // ==================== 共享开关 ====================
 
     /**

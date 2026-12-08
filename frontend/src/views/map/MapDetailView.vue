@@ -16,6 +16,7 @@ import {
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import MapCanvasEditor from '../../components/map/MapCanvasEditor.vue'
+import MapCanvasEditor3D from '../../components/map/MapCanvasEditor3D.vue'
 import {
   buffErrText,
   categoryLabelOf,
@@ -76,6 +77,8 @@ const placements = ref<MapBuildingDetailView[]>([])
 const myBuildings = ref<BuildingView[]>([])
 
 const loading = ref(false)
+/** 删除地图请求进行中（按钮 loading + 防重复点击）。 */
+const deleting = ref(false)
 const errorText = ref('')
 const savingMeta = ref(false)
 const savingCells = ref(false)
@@ -124,7 +127,26 @@ async function loadCellTypeCosts(): Promise<void> {
   }
 }
 
-const canvasRef = ref<InstanceType<typeof MapCanvasEditor> | null>(null)
+/**
+ * 主编辑面（批次 158）：**默认 3D 立体编辑器**（与战役桌面同一套 three.js 观感），
+ * 只有浏览器拿不到 WebGL2 时才降级回原来的 2D 平面画布。
+ *
+ * 两套组件的 props / emits / defineExpose 完全相同（这是契约），所以页面只按 `use3d` 切换标签，
+ * 其余动线（待保存 diff、放建筑、放 NPC、落位操作）一行都不分支。
+ */
+const canvasRef = ref<InstanceType<typeof MapCanvasEditor> | InstanceType<typeof MapCanvasEditor3D> | null>(null)
+
+/** WebGL2 可用性（只在浏览器里探测一次；探测失败按不可用处理 → 走 2D 降级）。 */
+const use3d = ref<boolean>((() => {
+  try {
+    if (typeof document === 'undefined') {
+      return false
+    }
+    return !!document.createElement('canvas').getContext('webgl2')
+  } catch {
+    return false
+  }
+})())
 const selectedPlacementId = ref('')
 const placeShape = ref<PlaceShape | null>(null)
 const placeBuildingId = ref('')
@@ -611,11 +633,12 @@ async function onCanvasNpcCell(payload: { rowNo: number; colNo: number }): Promi
             colNo: payload.colNo
           })
     const label = card?.characterName ?? characterId
-    // 固定物建筑不扣体力（口径 §134 / §132）：别给它显示体力，否则用户以为"建筑也走体力"。
+    // 固定物建筑本来就不走体力；普通 NPC / 玩家卡在地图编辑里放 / 移也不扣体力（批次 158 用户口径：
+    // 「地图编辑中放置 NPC 不应扣除 NPC 体力」）。体力仍按只读展示，避免用户以为没生效。
     ElMessage.success(
       card?.characterKind === 'FIXED_BUILDING'
         ? `${label} 已放在 (${placed.rowNo}, ${placed.colNo})（可以继续点其它格子放置更多）`
-        : `${label} 已站在 (${placed.rowNo}, ${placed.colNo})；体力 ${placed.staminaPoint ?? '—'} / ${placed.maxStaminaPoint ?? '—'}`
+        : `${label} 已站在 (${placed.rowNo}, ${placed.colNo})（地图编辑期放 / 移不扣体力、不判建筑出入口；当前体力 ${placed.staminaPoint ?? '—'} / ${placed.maxStaminaPoint ?? '—'}）`
     )
     await loadMapCharacters()
   } catch (e) {
@@ -1139,6 +1162,39 @@ function fmtPassable(v: number | null): string {
   return v === 1 ? '可通行' : '不可通行'
 }
 
+/**
+ * 删除地图（批次 158）：物理删除 + 自动清理级联（用户 2026-12-08 拍板）。
+ * 后端一次事务内删掉：格子 / 落位建筑与物化格 / 格增减益挂靠 / 战役探索记忆；图上角色位置行改「离场」。
+ * 成功后就地回列表页——那张图已经不存在，留在详情页只会读出一片 40407。
+ */
+async function deleteMap(): Promise<void> {
+  const m = map.value
+  if (!m) {
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确定删除地图「${m.mapName}」吗？\n\n删除后不可恢复：\n• 这张图的全部格子（${rowCountSafe.value} × ${colCountSafe.value}）会删除；\n• 图上的落位建筑、格增减益挂靠、战役探索记忆会一并删除；\n• 图上的角色会自动离场（位置行保留为历史）。\n\n删除后该章节可以重新建图。`,
+      '删除地图',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  deleting.value = true
+  try {
+    await mapApi.delete(props.mapId)
+    ElMessage.success('地图已删除；该章节可以重新建图')
+    await router.push('/maps')
+  } catch (e) {
+    ElMessage.error(
+      e instanceof ApiError ? `${e.message}（错误码 ${e.code}）` : '删除地图失败，请稍后再试'
+    )
+  } finally {
+    deleting.value = false
+  }
+}
+
 onMounted(() => {
   void load()
   // ：进入编辑时读一次「格类型体力」，供画布落笔自动带入 move_cost
@@ -1162,6 +1218,13 @@ onMounted(() => {
           <div>
             <el-button @click="router.push('/maps')">返回列表</el-button>
             <el-button :loading="loading" @click="refreshAll">刷新全部</el-button>
+          <!--
+            批次 158：删除地图（用户口径「地图编辑中允许删除地图」；物理删除 + 自动清理级联）。
+            这是唯一一个不可恢复的地图动作，所以二次确认里把「会删什么 / 角色会怎样」写清楚。
+          -->
+          <el-button type="danger" plain :loading="deleting" data-testid="map-delete" @click="deleteMap">
+            删除地图
+          </el-button>
           </div>
         </div>
       </template>
@@ -1216,10 +1279,13 @@ onMounted(() => {
       <template #header>
         <div class="head">
           <span>
-            图形化格子编辑（canvas 主编辑面）
+            图形化格子编辑（{{ use3d ? '3D 立体' : '2D 平面（无 WebGL2 降级）' }}主编辑面）
             <el-text size="small" type="info">
               {{ rowCountSafe }} × {{ colCountSafe }} = {{ rowCountSafe * colCountSafe }} 格
             </el-text>
+            <el-tag size="small" :type="use3d ? 'success' : 'info'" data-testid="map-editor-mode">
+              {{ use3d ? '3D 立体' : '2D 降级' }}
+            </el-tag>
           </span>
           <div class="pending-panel">
             <el-tag :type="pendingCount > 0 ? 'warning' : 'info'" size="small" effect="dark">
@@ -1339,7 +1405,34 @@ onMounted(() => {
 
       <!-- 画布始终挂载（v-show）：切到表格视图再切回来不该丢掉待保存集合 -->
       <div v-show="view === 'canvas'">
+        <!--
+          批次 158：默认 3D 立体编辑器；无 WebGL2 时降级回 2D。两套组件接口完全相同，
+          props / 事件 / ref 方法（setTool / select / clearPending / paintCell）都一致。
+        -->
+        <MapCanvasEditor3D
+          v-if="use3d"
+          ref="canvasRef"
+          :cells="cells"
+          :placements="visiblePlacements"
+          :row-count="rowCountSafe"
+          :col-count="colCountSafe"
+          :place-shape="placeShape"
+          :selection-blocked="selectionBlocked"
+          :restoring-all="restoringAll"
+          :cell-type-costs="cellTypeCosts"
+          :characters="mapCharacters"
+          @update:pending="onPending"
+          @place="onCanvasPlace"
+          @destroy="onCanvasDestroy"
+          @remove="onCanvasRemove"
+          @ruin="onCanvasRuin"
+          @restore="onCanvasRestore"
+          @restore-all="onCanvasRestoreAll"
+          @select="onSelectPlacement"
+          @npc-cell="onCanvasNpcCell"
+        />
         <MapCanvasEditor
+          v-else
           ref="canvasRef"
           :cells="cells"
           :placements="visiblePlacements"

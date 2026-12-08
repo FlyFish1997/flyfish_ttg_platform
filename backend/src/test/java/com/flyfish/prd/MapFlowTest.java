@@ -26,7 +26,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * - 归属：地图编辑权 = 章节归属方（含**剧本转让后归属跟着走**），别人的图一律 40407；
  * - ：**废墟格通行性逐格可选、缺省不可通行**，且移动真的按它判（`ruin` 缺省 → 40009；
  *   `ruin?passable=1` → 能走进去且 `insideBuilding = false`）；
- * - `T_ATTR_VALUE` 没有任何写入口。
+ * - `T_ATTR_VALUE` 没有任何写入口；
+ * - 删除地图（批次 158）：**物理删除 + 按表级联清理**（位置行按"离场"处理、不删行），
+ *   删完同一章节可重新建图（不再 40904）。
  *
  * 数据用 {@link AbstractApiTest#suffix} 隔离：库是同一个 `mvn test` 内共享的。
  */
@@ -676,6 +678,151 @@ class MapFlowTest extends AbstractApiTest {
         return new RuinsFixture(token, mapId, placementId, newNpc(token, "废墟试走"));
     }
 
+    // ---------- 删除地图（批次 158：物理删除 + 自动清理级联）----------
+
+    /**
+     * 店家删自己的图：**物理删除**——读接口 40407、「我的地图」不再返回、库里地图行没了，
+     * 而且**同一章节能重新建图**（`uq_t_map_chapter` 因为行已删，不再撞 40904）。
+     */
+    @Test
+    void ownerCanDeleteMapAndSameChapterCanBeRecreated() {
+        String token = createShopAndLogin("it_map_del1_" + suffix);
+        String chapterId = createStandaloneChapter(token, "可删的章节");
+        String mapId = createMap(token, chapterId, "待删的图", 2, 2);
+        assertThat(dataList(get("/api/maps/mine", token)).stream()
+                .map(row -> row.get("mapId").toString()).toList()).contains(mapId);
+
+        ResponseEntity<Map> resp = post("/api/maps/" + mapId + "/delete", null, token);
+        assertThat(resp.getStatusCode()).as("删除应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat(resp.getBody().get("code")).as("ApiResponse.ok() 的 code 是 0").isEqualTo(0);
+        assertThat(resp.getBody().get("data")).as("返回 ApiResponse<Void>").isNull();
+
+        // 读口退化成"图不存在"（与"别人的图"同一个答案，不新增探测通道）
+        assertThat(get("/api/maps/" + mapId, token).getBody().get("code"))
+                .isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+        assertThat(get("/api/maps/" + mapId + "/cells", token).getBody().get("code"))
+                .isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+        // 「我的地图」不再返回它
+        assertThat(dataList(get("/api/maps/mine", token)).stream()
+                .map(row -> row.get("mapId").toString()).toList()).doesNotContain(mapId);
+        // 库里地图行真的没了
+        assertThat(countMapsOfChapter(chapterId)).isZero();
+
+        // 同章节可重新建图（不再 40904）
+        String recreated = createMap(token, chapterId, "重建的图", 2, 2);
+        assertThat(recreated).isNotEqualTo(mapId);
+        assertThat(countCells(recreated)).isEqualTo(4);
+        assertThat(countCells(mapId)).as("旧图的格子不该复活").isZero();
+    }
+
+    /**
+     * 级联清理（需求 A 的 6 步）：建筑落位 + 物化格、格增减益挂靠、格子、战役探索记忆全删；
+     * 位置行**变 OFF_MAP 且坐标 / 落位 / enteredAt 清空，但行本身保留**（离场不删行）。
+     *
+     * 每条断言前都先证明**数据真的造出来了**——否则"删空库也能通过"的断言没有否证力。
+     * 另外造一张**不该被牵连**的图：级联只作用于被删的那一张。
+     */
+    @Test
+    void deletingMapCascadesItsBuildingsBuffsCellsPositionsAndVisionMemory() {
+        String token = createShopAndLogin("it_map_del2_" + suffix);
+        String chapterId = createStandaloneChapter(token, "有数据的章节");
+        String mapId = createMap(token, chapterId, "有数据的图", 3, 3);
+        // 同店家的另一张图：删除不该碰它
+        String otherChapterId = createStandaloneChapter(token, "另一张图的章节");
+        String otherMapId = createMap(token, otherChapterId, "不该被牵连的图", 2, 2);
+        String otherBuilding = newBuilding(token, "另一张图的楼", 1,
+                List.of(shapeCell(0, 0, 1), shapeCell(0, 1, 0)));
+        String otherPlacement = placeBuilding(token, otherMapId, otherBuilding, 0, 0);
+
+        // ① 建筑落位 + 物化格（两格）
+        String buildingId = newBuilding(token, "待清理的酒馆", 1,
+                List.of(shapeCell(0, 0, 1), shapeCell(0, 1, 0)));
+        String placementId = placeBuilding(token, mapId, buildingId, 1, 1);
+        // ② 格增减益挂靠（一个已启用的定义，挂到 (0,0)）
+        String buffId = newBuff(token, "待清理的增益");
+        String cellId = cellAt(token, mapId, 0, 0).get("mapCellId").toString();
+        assertThat(put("/api/maps/" + mapId + "/cells/" + cellId + "/buffs/" + buffId,
+                Map.of("durationRounds", 2), token).getStatusCode()).isEqualTo(HttpStatus.OK);
+        // ③ 位置行（放一个 NPC 到 (0,0)）
+        String npc = newNpc(token, "待离场");
+        assertThat(move(token, npc, mapId, 0, 0).getStatusCode()).isEqualTo(HttpStatus.OK);
+        // ④ 战役探索记忆（表没有仓储 / 端点，直插一行）
+        insertVisionExploredRow("it_camp_" + suffix, mapId, 0, 0);
+
+        // 前置：数据真的造出来了
+        assertThat(countCells(mapId)).isEqualTo(9);
+        assertThat(countRows("t_map_building", "map_id", mapId)).isEqualTo(1);
+        assertThat(countRows("t_map_building_cell", "map_building_id", placementId)).isEqualTo(2);
+        assertThat(countRows("t_map_cell_buff", "map_id", mapId)).isEqualTo(1);
+        assertThat(countRows("t_campaign_vision_explored", "map_id", mapId)).isEqualTo(1);
+        assertThat(countPositions(npc, mapId)).isEqualTo(1);
+
+        assertThat(post("/api/maps/" + mapId + "/delete", null, token).getStatusCode())
+                .as("删除应当成功").isEqualTo(HttpStatus.OK);
+
+        // 级联：逐张表清空
+        assertThat(countRows("t_map", "map_id", mapId)).as("地图行").isZero();
+        assertThat(countCells(mapId)).as("地图格子").isZero();
+        assertThat(countRows("t_map_building", "map_id", mapId)).as("建筑落位").isZero();
+        assertThat(countRows("t_map_building_cell", "map_building_id", placementId))
+                .as("落位物化格").isZero();
+        assertThat(countRows("t_map_cell_buff", "map_id", mapId)).as("格增减益挂靠").isZero();
+        assertThat(countRows("t_campaign_vision_explored", "map_id", mapId)).as("战役探索记忆").isZero();
+
+        // 位置行：**行保留**，但已离场且坐标 / 落位 / enteredAt 清空
+        assertThat(countPositions(npc, mapId)).as("离场不删行").isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "select status from public.t_character_position where character_id = ? and map_id = ?",
+                String.class, npc, mapId)).isEqualTo("OFF_MAP");
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_position where character_id = ? and map_id = ?"
+                        + " and (row_no is not null or col_no is not null or map_building_id is not null"
+                        + " or entered_at is not null)",
+                Integer.class, npc, mapId)).as("坐标 / 落位 / enteredAt 清空").isZero();
+
+        // 另一张图一行不少（级联不外溢）
+        assertThat(countCells(otherMapId)).isEqualTo(4);
+        assertThat(countRows("t_map_building", "map_id", otherMapId)).isEqualTo(1);
+        assertThat(countRows("t_map_building_cell", "map_building_id", otherPlacement)).isEqualTo(2);
+        assertThat(countMapsOfChapter(otherChapterId)).isEqualTo(1);
+    }
+
+    /**
+     * 删除的权限与既有地图写口同一口径：**另一个店家 → 40407**（不是他的图）、**玩家 → 40300**、
+     * **不存在的图 → 40407**；本人删过之后**重复删除 → 40407**（删除总是成功，不新增错误码）。
+     */
+    @Test
+    void deletingMapRequiresOwnershipAndIsNotRepeatable() {
+        String owner = createShopAndLogin("it_map_del3_" + suffix);
+        String otherShop = createShopAndLogin("it_map_del3o_" + suffix);
+        String player = createUserAndLogin("it_map_del3p_" + suffix, Roles.PLAYER);
+        String chapterId = createStandaloneChapter(owner, "只有店家能删的章节");
+        String mapId = createMap(owner, chapterId, "只有店家能删的图", 2, 2);
+
+        // 另一店家 → 40407（不能暴露"图存在"），且图还在
+        ResponseEntity<Map> asOther = post("/api/maps/" + mapId + "/delete", null, otherShop);
+        assertThat(asOther.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(asOther.getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+        assertThat(countMapsOfChapter(chapterId)).isEqualTo(1);
+
+        // 玩家 → 40300（控制器 SHOP_OR_ADMIN 兜住）
+        ResponseEntity<Map> asPlayer = post("/api/maps/" + mapId + "/delete", null, player);
+        assertThat(asPlayer.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(asPlayer.getBody().get("code")).isEqualTo(ErrorCode.FORBIDDEN.code());
+        assertThat(countMapsOfChapter(chapterId)).isEqualTo(1);
+
+        // 不存在的图 → 40407
+        assertThat(post("/api/maps/it_no_such_map_" + suffix + "/delete", null, owner)
+                .getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+
+        // 本人删除成功；重复删除 → 40407（幂等语义由 40407 表达，不新增错误码）
+        assertThat(post("/api/maps/" + mapId + "/delete", null, owner).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        ResponseEntity<Map> again = post("/api/maps/" + mapId + "/delete", null, owner);
+        assertThat(again.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(again.getBody().get("code")).isEqualTo(ErrorCode.MAP_NOT_FOUND.code());
+    }
+
     // ---------- 辅助 ----------
 
     private String createStandaloneChapter(String token, String name) {
@@ -767,6 +914,32 @@ class MapFlowTest extends AbstractApiTest {
                 Integer.class, chapterId);
     }
 
+    /** 建一条增减益定义（删除地图的挂靠用例需要一个**已启用**的定义；归属 = 调用者）。 */
+    private String newBuff(String token, String name) {
+        ResponseEntity<Map> resp = post("/api/buffs", Map.of(
+                "buffName", name + "_" + suffix,
+                "buffDesc", "地图删除用例",
+                "buffCategory", "BUFF",
+                "effects", List.of(Map.of("effectTarget", "MIND_POINT", "effectValue", 1))), token);
+        assertThat(resp.getStatusCode()).as("建增减益应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("buffId").toString();
+    }
+
+    /** 冻结表行数（删除级联的"逐张表"对账；表名 / 列名都是本测试自己的字面量）。 */
+    private int countRows(String table, String column, String value) {
+        return jdbc.queryForObject("select count(*) from public." + table + " where " + column + " = ?",
+                Integer.class, value);
+    }
+
+    /** 直插一行战役探索记忆（这张表没有仓储 / 端点，删除级联只能这么造前置数据）。 */
+    private void insertVisionExploredRow(String campaignId, String mapId, int rowNo, int colNo) {
+        jdbc.update("insert into public.t_campaign_vision_explored"
+                        + " (explored_id, campaign_id, map_id, row_no, col_no, explored_at)"
+                        + " values (?, ?, ?, ?, ?, ?)",
+                "vis_" + suffix + "_" + rowNo, campaignId, mapId, rowNo, colNo,
+                java.time.LocalDateTime.now());
+    }
+
     private int attrRowsOf(String mapId) {
         return jdbc.queryForObject("select count(*) from public.t_attr_value where owner_id = ?",
                 Integer.class, mapId);
@@ -793,17 +966,22 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(resp.getStatusCode()).as("逐格变废墟应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
     }
 
-    /** 建 NPC 角色卡——位置接口要一张卡，这里只借它的宿主（位置自身的权限在 PositionFlowTest 覆盖）。 */
+    /**
+     * 建 NPC 角色卡——位置接口要一张卡，这里只借它的宿主（位置自身的权限在 PositionFlowTest 覆盖）。
+     *
+     * <p>（批次 158）夹具刻意把体力写成 **0**：地图编辑的「放 / 移」不扣体力、也不因体力不足报
+     * `40915`，所以 0 点体力也必须放得进去——`mapCharactersListsOnlyOnMapRowsAndGuardsOwnership`
+     * 顺带断言"放完体力仍是 0"（旧口径在这里会直接 `40915`）。
+     */
     private String newNpc(String token, String name) {
         ResponseEntity<Map> resp = post("/api/npc-characters",
                 Map.of("characterName", name + "_" + suffix,
                         "gender", "M", "raceId", fixtureRaceId()), token);
         assertThat(resp.getStatusCode()).as("建 NPC 应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
         String characterId = data(resp).get("characterId").toString();
-        // （批次 95 / 契约 §88.2）数值空值按 0 → 体力 0，`PUT /position` 移动会撞 `40915`。
-        // 本类的位置用例都要真的走进格，所以夹具补一份够付进格的体力（等级 × 2 + 敏捷 = 10）。
+        // 批次 158：放 / 移不扣体力，所以夹具刻意把当前体力写成 0（体力列显式写 0）
         jdbc.update("update public.t_character set level = 5, agility = 0,"
-                        + " stamina_point = 10, max_stamina_point = 10 where character_id = ?", characterId);
+                        + " stamina_point = 0, max_stamina_point = 0 where character_id = ?", characterId);
         return characterId;
     }
 
@@ -841,6 +1019,11 @@ class MapFlowTest extends AbstractApiTest {
         // 放 A 到 (0,0)、B 到 (1,1) → 两行
         assertThat(move(token, npcA, mapId, 0, 0).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(move(token, npcB, mapId, 1, 1).getStatusCode()).isEqualTo(HttpStatus.OK);
+        // （批次 158）放 NPC **不扣体力**：夹具刻意给 0 点体力，放上两张卡之后仍是 0
+        // （旧口径下这一步会先撞 `40915`）。
+        assertThat(jdbc.queryForObject(
+                "select stamina_point from public.t_character where character_id = ?", Integer.class, npcA))
+                .as("放位不扣体力").isZero();
         List<Map<String, Object>> two = dataList(get("/api/maps/" + mapId + "/characters", token));
         assertThat(two).hasSize(2);
         assertThat(two.stream().map(row -> row.get("characterId")).toList())

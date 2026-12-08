@@ -94,16 +94,21 @@ import java.util.Set;
  *      的战役所挂剧本的章节下的地图（链路见 {@link #campaignChapterIdsOf}）。
  *
  * 两者任一不成立都是 **`40407`**（"图不存在 / 不是你的 / 不在你参战剧本下"对外同一个答案）。
- * ⚠️ §15.3：**玩法判定（`40909`–`40911`、进出建筑、废墟不受限）玩家与 NPC 完全同规则**，
- * 本批一个字都没改——判定表就在上面。
+ * ⚠️ §15.3：**玩法判定的其余部分（通行性 / 同格 / 废墟不受限）玩家与 NPC 完全同规则**。
+ * **（批次 158）出入口校验（`40909` / `40910` / `40911`）已从本类的位置端点移除**：
+ * 地图编辑的「放 / 移」不存在"怎么走进去"这回事，只如实记录站进去后的建筑归属；
+ * 该判定保留在**战役层 `MOVE`** 与**新角色落位**（{@link #placeForCampaignWithoutStamina}）上。
  *
  * # 不做什么
  *
  * - **不判断"路径"**：接口是"目标坐标"，没有多步寻路，所以规则 4 的"穿过"只体现在
  *   "踩上去不触发规则"（见判定表）；
- * - **不回满体力**：移动只扣（§16.4）。「回满」只在**战役回合推进**时发生
+ * - **不回满体力**：「回满」只在**战役回合推进**时发生
  *   （{@code BattleService#advanceCampaignRound}，回合是战役层的统一机制、不区分战斗与非战斗），
  *   本类**一行回满代码都没有**；
+ * - **（批次 158，用户 2026-12-08 口径）本类的位置端点不再扣体力**：{@link #place} 是
+ *   **地图编辑的「放 / 移」动线**，按格扣体力（`40915`）已收归战役层 `MOVE`
+ *   （{@code MovementManager} / {@code CharacterStaminaStore}）；体力两列在本类只剩**读出**；
  * - **不做「例外失效后的同格排斥」结算**：例外只能由物品 / 技能 / 天赋声明，那三个模块本批
  *   不做，所以排斥（默认按敏捷顺序分配邻格 / 由店家指定）**本批不产出**——`40914` 先定义、
  *   暂不产出（§16.5、表设计总览第 36 条）。本类只做"同格已有别人 → 拒绝"这一半：
@@ -115,7 +120,7 @@ import java.util.Set;
  * |---|---|---|
  * | ① 通行性 | 目标格这一格的 `passable` 必须是 1 | `40009` |
  * | ② 同格唯一 | 同一张图上 `ON_MAP` 且坐标相同的**别的**角色 | `40913` |
- * | ③ 体力 | 按目标格 `move_cost` 扣；非 NULL 且不足则拒绝，**扣不成负数** | `40915` |
+ * | ③ 体力 | （批次 158 起**本端点不判、不扣**；按格扣体力只在战役层 `MOVE`） | `40915`（战役层） |
  *
  * 顺序是 ① → ② → ③（坐标越界 `40003` 在 ① 之前）：与 §16.2 里 `MOVE` 行动的字段说明
  * 逐字一致（"越界 → `40003`；`passable = 0` → `40009`；已被别的角色占着 → `40913`；
@@ -225,24 +230,36 @@ public class PositionService {
     // ---------- 放置 / 移动 ----------
 
     /**
-     * 放置或移动。服务端按 8 条规则校验，并**自动判定进出建筑**（没有任何"进入/离开"入参）。
+     * 放置或移动（**地图编辑的「放 / 移」动线**：放 NPC / 点邻格移动）。服务端按既有规则校验
+     * （**不含建筑出入口那三条**），并**自动判定落位后的建筑归属**（没有任何"进入/离开"入参）。
      *
-     * 顺序：权限 → 地图 → **待审闸门（契约 §47.2）** → 参数 → **的三道关
-     * （通行性 / 同格唯一 / 体力）** → 建筑内外规则。
+     * 顺序：权限 → 地图 → **待审闸门（契约 §47.2）** → 参数 → **两道关
+     * （通行性 / 同格唯一）** → 建筑归属落值（只写 `mapBuildingId` / `enteredAt`，不判能不能这样进出）。
      * 权限在最前面是刻意的：不该被参数错误盖过去（与 {@code MapService.create} 同一条道理）；
      * 闸门也放在**归属 / 权限之后、其余业务校验之前**（§47.2 第 3 条），这样「不是你的卡」不会被
      * `40942` 掩盖。
      *
-     * 全部校验通过之后才落两处写：位置行（`T_CHARACTER_POSITION`）与**体力扣减**（`T_CHARACTER`）。
-     * 任何一个"拒绝"都在**尚未改动任何一行**时就抛出，所以"拒绝却不留痕"是结构上的结果，
-     * 不是靠记得回滚。
+     * **（批次 158，用户 2026-12-08 口径）本入口不按格扣体力、也不校验建筑出入口**：
+     * 地图编辑里的「放 / 移」是排版动作，不是角色「走进」这一格——
+     * ① 体力 0 也能放位，放完体力不变，不再产出 `40915`；
+     * ② **直接放进建筑内非入口格 / 直接从建筑内放到建筑外都允许**，不再产出
+     *   `40909` / `40910` / `40911`。
+     * 但**建筑归属仍然如实落库**：目标格在完好的落位物化格里 → 写 `mapBuildingId` + `enteredAt`，
+     * 否则清空（见 {@link #applyRules}）——「不判怎么走进去，但如实记录站进去之后在不在楼里」。
+     * 按格扣体力与出入口判定只保留在**战役层 `MOVE`**（`MovementManager`）与
+     * **新角色落位**（{@link #placeForCampaignWithoutStamina}）。
+     *
+     * 全部校验通过之后才落一处写：位置行（`T_CHARACTER_POSITION`）。任何一个"拒绝"都在
+     * **尚未改动任何一行**时就抛出，所以"拒绝却不留痕"是结构上的结果，不是靠记得回滚。
      */
     @Transactional
     public PositionDtos.PositionView place(String characterId, String userId,
                                            String mapId, Integer rowNo, Integer colNo) {
         requireCardOwned(characterId, userId);   // 40406 / 40302（§15.1：归属方即可，不限类别）
         MapEntity map = requireMap(mapId, userId);              // 40407
-        return placeInto(characterId, map, rowNo, colNo);
+        // 批次 158：地图编辑的「放 / 移」不扣体力、也不校验建筑出入口
+        // （chargeStamina = false，checkEntranceRules = false）
+        return placeInto(characterId, map, rowNo, colNo, false, null, false);
     }
 
     /**
@@ -257,7 +274,7 @@ public class PositionService {
                                                       Integer rowNo, Integer colNo) {
         MapEntity map = mapRepository.findById(mapId)
                 .orElseThrow(() -> new BizException(ErrorCode.MAP_NOT_FOUND));   // 40407
-        return placeInto(characterId, map, rowNo, colNo, true);
+        return placeInto(characterId, map, rowNo, colNo, true, null, true);
     }
 
     /**
@@ -289,29 +306,25 @@ public class PositionService {
                                                                     String cleanupScenarioId) {
         MapEntity map = mapRepository.findById(mapId)
                 .orElseThrow(() -> new BizException(ErrorCode.MAP_NOT_FOUND));   // 40407
-        return placeInto(characterId, map, rowNo, colNo, false, cleanupScenarioId);
-    }
-
-    /** {@link #place} / {@link #placeForCampaign} 的共同实现（地图已解析、权限已判完）。 */
-    private PositionDtos.PositionView placeInto(String characterId, MapEntity map,
-                                                Integer rowNo, Integer colNo) {
-        return placeInto(characterId, map, rowNo, colNo, true);
+        return placeInto(characterId, map, rowNo, colNo, false, cleanupScenarioId, true);
     }
 
     /**
-     * 同上，外加「这次落位要不要扣体力」。
+     * {@link #place} / {@link #placeForCampaign} / {@link #placeForCampaignWithoutStamina} 的共同实现
+     * （地图已解析、权限已判完）。两个开关决定"这次落位算不算角色走进这一格"：
      *
-     * @param chargeStamina {@code false} = 主持人的搬运（新角色落位 / 换章落位口径），不扣体力
+     * @param chargeStamina    {@code true} = 战役级放置 / 移动（{@link #placeForCampaign}）：按目标格
+     *                         `move_cost` 扣体力，可能 `40915`；
+     *                         {@code false} = 地图编辑的「放 / 移」（{@link #place}，批次 158）与主持人的搬运
+     *                         （新角色落位 / 换章落位口径）——不扣体力、不判 `40915`
+     * @param cleanupScenarioId 旧 `ON_MAP` 行的清理范围（空 = 全局；非空 = 只清该剧本的章节图，给 NPC 用）
+     * @param checkEntranceRules {@code true} = 校验建筑出入口（`40909` / `40910` / `40911`，战役级放置 /
+     *                         移动与新角色落位）；{@code false} = **跳过该判定但仍如实落建筑归属**
+     *                         （地图编辑的「放 / 移」，{@link #place}，批次 158）
      */
     private PositionDtos.PositionView placeInto(String characterId, MapEntity map,
-                                                Integer rowNo, Integer colNo, boolean chargeStamina) {
-        return placeInto(characterId, map, rowNo, colNo, chargeStamina, null);
-    }
-
-    /** 同上，外加「旧 `ON_MAP` 行的清理范围」（空 = 全局；非空 = 只清该剧本的章节图，给 NPC 用）。 */
-    private PositionDtos.PositionView placeInto(String characterId, MapEntity map,
                                                 Integer rowNo, Integer colNo, boolean chargeStamina,
-                                                String cleanupScenarioId) {
+                                                String cleanupScenarioId, boolean checkEntranceRules) {
         String mapId = map.getMapId();
         // （契约 §47.2）：待审窗口内不得改变在团角色的现场状态。
         requireNoPendingAiDecisionsOf(List.of(map));
@@ -354,6 +367,8 @@ public class PositionService {
         assertCellNotOccupied(map.getMapId(), rowNo, colNo, characterId);
 
         // ---- （契约 §16）③：体力（40915）。"进入目标格"才扣：原地重放同一格不算进入 ----
+        // （批次 158）这一关只对 chargeStamina = true 的战役级放置生效：地图编辑的「放 / 移」
+        // 与主持人搬运 chargeStamina = false，traits / stamina 都不参与判定，也不写体力列。
         // （D162，契约 §132）：固定物建筑不受地图格属性影响，也就不按格扣体力（它不是"走进去"的）。
         boolean fixedBuilding = fixedBuildingSupport.isFixedBuildingCharacter(characterId);
         boolean entersCell = chargeStamina && isEntering(position, rowNo, colNo) && !fixedBuilding;
@@ -368,9 +383,11 @@ public class PositionService {
             position.setCreatedAt(LocalDateTime.now());
         }
 
+        // 建筑归属照旧算（current = 现在在不在楼里、target = 目标格属不属于完好的落位），
+        // 但"能不能这样进出"（40909 / 40910 / 40911）只在 checkEntranceRules = true 时判。
         PlacementRef current = insideRef(position, map);
         PlacementRef target = buildingRefAt(map, rowNo, colNo);
-        applyRules(position, current, target);
+        applyRules(position, current, target, checkEntranceRules);
 
         position.setRowNo(rowNo);
         position.setColNo(colNo);
@@ -440,14 +457,22 @@ public class PositionService {
      *
      * <p>（批次 121）合法性判据收口到 {@link BuildingEntranceRules}（与战役桌面 MOVE 共用唯一实现）；
      * 本方法只负责「合法之后怎么改两个字段」，错误码 / 文案 / 判定顺序与改造前逐字一致。
+     *
+     * <p>（批次 158）{@code checkEntranceRules = false} 时**跳过 40909 / 40910 / 40911 那条判定**，
+     * 但两个字段照旧如实落：目标格在完好的落位物化格里 → {@link #enterBuilding}（写 `mapBuildingId`
+     * + `enteredAt`）；不在 → {@link #leaveBuildingFields}。地图编辑的「放 / 移」走这条
+     * （放 NPC 不受出入口限制）；战役级放置 / 移动与新角色落位仍传 {@code true}，判定一名不差。
      */
-    private void applyRules(PositionEntity position, PlacementRef current, PlacementRef target) {
-        // 统一判据：非法转移直接抛 40909 / 40910 / 40911（与 MovementManager 同一份规则）
-        BuildingEntranceRules.requireAllowed(
-                current == null ? null : current.placementId(),
-                current != null && current.entrance(),
-                target == null ? null : target.placementId(),
-                target != null && target.entrance());
+    private void applyRules(PositionEntity position, PlacementRef current, PlacementRef target,
+                            boolean checkEntranceRules) {
+        if (checkEntranceRules) {
+            // 统一判据：非法转移直接抛 40909 / 40910 / 40911（与 MovementManager 同一份规则）
+            BuildingEntranceRules.requireAllowed(
+                    current == null ? null : current.placementId(),
+                    current != null && current.entrance(),
+                    target == null ? null : target.placementId(),
+                    target != null && target.entrance());
+        }
 
         if (current == null) {
             // ---- 现在在建筑外 —— 目标是建筑外（不动字段）或某栋楼的入口（进门） ----
@@ -728,6 +753,9 @@ public class PositionService {
     }
 
     // ---------- （契约 §16）：按格扣体力（应用层校验第 27 条）----------
+    //
+    // （批次 158）只服务**战役级**放置 / 移动（chargeStamina = true）；地图编辑的「放 / 移」
+    // 走 {@link #place}，不扣体力、不进这一关。
 
     /**
      * 体力够不够。三条口径逐字来自 §16.4 与验收边界：
@@ -737,7 +765,8 @@ public class PositionService {
      * - **恰好等于消耗** → 允许，扣完是 0；
      * - **差 1** → **40915**，且**一行都不写**（所以体力不会被扣成负数）。
      *
-     * 扣减本身在移动被接受之后做（见 {@link #place}）——这里只判。
+     * 扣减本身在移动被接受之后做（见 {@link #placeForCampaign}）——这里只判。
+     * 地图编辑动线（{@link #place}，批次 158）与主持人搬运根本不走到这里（chargeStamina = false）。
      */
     private void assertStaminaEnough(CharacterStaminaStore.Stamina stamina, CellTraits traits,
                                      int rowNo, int colNo) {

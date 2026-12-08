@@ -1,6 +1,7 @@
 package com.flyfish.prd;
 
 import com.flyfish.prd.common.ErrorCode;
+import com.flyfish.prd.map.MapCellTypes;
 import com.flyfish.prd.security.Roles;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -208,6 +209,39 @@ class Batch153PlacementFlowTest extends AbstractCampaignActionTest {
                 .isEqualTo(1);
     }
 
+    /**
+     * 范围边界（批次 158）：**「新角色落位」仍保留建筑出入口校验**（`40909`）。
+     *
+     * <p>用户"地图编辑放 NPC 不受出入口限制"只管 `PUT /api/characters/{id}/position`；
+     * 这条路径走 {@code placeForCampaignWithoutStamina}，判定一名不差（与战役层 MOVE 同口径）。
+     * 同一条用例顺带证明从出入口落位是通的——只验前者的话，"整条路径被跳过"也能通过。
+     */
+    @Test
+    void placeCharacterStillChecksBuildingEntrances() {
+        World world = newWorld(4, 4);
+        startCampaign(world);
+        // 4×4 图上摆一栋楼：形状 2×1 —— 落位原点 (1,1)：那里是普通格，右侧 (1,2) 是出入口
+        String building = newBuilding(world.token(), "落位用的楼",
+                List.of(shapeCell(0, 0, 0), shapeCell(0, 1, 1)));
+        placeBuilding(world.token(), world.mapId(), building, 1, 1);
+
+        String joiner = newNpc(world.token(), "受出入口限制的NPC");
+        String cc = addCard(world, joiner);
+
+        // ① 放到建筑内**非入口格** → 40909，且不留位置行
+        ResponseEntity<Map> rejected = post(placePath(world),
+                body("campaignCharacterId", cc, "chapterNo", 1, "rowNo", 1, "colNo", 1), world.token());
+        expectCode(rejected, HttpStatus.CONFLICT, ErrorCode.OUTSIDE_CANNOT_WALK_BUILDING);
+        assertThat(onMapCount(joiner)).as("被拒的落位不留位置行").isZero();
+
+        // ② 从出入口格落位 → 成功
+        ResponseEntity<Map> entered = post(placePath(world),
+                body("campaignCharacterId", cc, "chapterNo", 1, "rowNo", 1, "colNo", 2), world.token());
+        assertThat(entered.getStatusCode()).as("从出入口落位应当成功：%s", entered.getBody())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(onMapCount(joiner)).isEqualTo(1);
+    }
+
     // ==================== 4. 成员回归恢复玩家卡（§144.6） ====================
 
     @Test
@@ -242,6 +276,28 @@ class Batch153PlacementFlowTest extends AbstractCampaignActionTest {
 
     private String placePath(World world) {
         return "/api/campaigns/" + world.campaignId() + "/actions/place-character";
+    }
+
+    /** 建筑形状里的一个格（默认 GRASS / 可通行 / cost 1，只区分是否出入口）。 */
+    private Map<String, Object> shapeCell(int rowNo, int colNo, int isEntrance) {
+        return Map.of("rowNo", rowNo, "colNo", colNo, "cellType", MapCellTypes.GRASS,
+                "passable", 1, "moveCost", 1, "isEntrance", isEntrance);
+    }
+
+    private String newBuilding(String token, String label, List<Map<String, Object>> cells) {
+        ResponseEntity<Map> resp = post("/api/buildings", body(
+                "buildingName", label + "_" + suffix,
+                "buildingDesc", "新角色落位的出入口边界用例",
+                "destructible", 1,
+                "cells", cells), token);
+        assertThat(resp.getStatusCode()).as("建建筑应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
+        return data(resp).get("buildingId").toString();
+    }
+
+    private void placeBuilding(String token, String mapId, String buildingId, int originRow, int originCol) {
+        ResponseEntity<Map> resp = post("/api/maps/" + mapId + "/buildings",
+                body("buildingId", buildingId, "originRow", originRow, "originCol", originCol), token);
+        assertThat(resp.getStatusCode()).as("落位应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
     }
 
     private String boardPath(World world) {

@@ -261,8 +261,9 @@ class DemoCampaignSeedTest extends AbstractApiTest {
                 .as("两张演示卡必须落在不同格（同格会撞 place 的 40913）")
                 .isNotEqualTo(cellKeyOf(playerCardId, demoMapId));
 
-        // 补位后体力必须是满的：`place` 进格按 §16.4 扣 move_cost，而升级路径（老演示库）
-        // 没有「加参战者时回满」那一步；战役桌面按体力算可达格，少 1 点会让演示算错（P3）。
+        // 补位后体力必须是满的：战役桌面按体力算可达格，少 1 点会让演示算错（P3）。
+        // （批次 158）`put /position` 已不扣体力，但升级路径（老演示库）仍保留「补位后回满」那一步——
+        // 老库里的体力可能已经被旧版本扣过，不回满照样会让演示算错。
         assertThat(jdbc.queryForObject(
                 "select stamina_point from public.t_character where character_id = ?",
                 Integer.class, npcCardId))

@@ -1727,7 +1727,7 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
         }}
       </el-text>
       <el-text v-else-if="tool === 'npc'" size="small" type="info" data-testid="map-npc-tool-hint">
-        「放 NPC」：在上方下拉选一个我名下的 NPC，再点画布放位 / 移动；判定全在服务端（同格 40913、体力 40915、进出建筑 40909/40910/40911）
+        「放 NPC」：在上方下拉选一个我名下的 NPC，再点画布放位 / 移动；地图编辑期**不扣体力、不判建筑出入口**（只判越界 / 不可通行 / 同格占用 / 跨图唯一），判定全在服务端
       </el-text>
       <el-text v-else size="small" type="info">
         点落位格子选中：整栋给「摧毁 / 撤下」（已摧毁的还有「整体复原」），被建筑占用的那一格给「变成废墟 / 恢复原状」

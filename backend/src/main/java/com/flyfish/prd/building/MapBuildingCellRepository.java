@@ -1,6 +1,8 @@
 package com.flyfish.prd.building;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
@@ -17,4 +19,15 @@ public interface MapBuildingCellRepository extends JpaRepository<MapBuildingCell
 
     Optional<MapBuildingCellEntity> findByMapBuildingIdAndRowNoAndColNo(String mapBuildingId,
                                                                        Integer rowNo, Integer colNo);
+
+    /**
+     * 删除一次落位的全部物化格（批次 158：删除地图的级联）。
+     *
+     * 本表**没有 `map_id`**（只有 `map_building_id` + 绝对坐标），所以按图删除必须先经
+     * {@code T_MAP_BUILDING} 拿到这张图上的落位、再逐个按落位删（见 {@code MapService#deleteMap}）。
+     * 派生删除必须显式标 {@code @Modifying}；{@code @Transactional} 同 `MapCellBuffRepository` 的理由。
+     */
+    @Modifying
+    @Transactional
+    int deleteByMapBuildingId(String mapBuildingId);
 }

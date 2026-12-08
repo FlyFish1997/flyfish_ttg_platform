@@ -37,4 +37,14 @@ public interface MapCellBuffRepository extends JpaRepository<MapCellBuffEntity, 
     @Modifying
     @Transactional
     int deleteByMapCellIdAndBuffId(String mapCellId, String buffId);
+
+    /**
+     * 删除一张图的全部挂靠行（批次 158：删除地图的级联；`map_id` 就是这张表上的冗余列）。
+     *
+     * 与上面那条同一套约定：派生删除必须显式标 {@code @Modifying}，{@code @Transactional}
+     * 是为了被独立调用时也有事务；正常路径由 {@code MapService#deleteMap} 的事务覆盖。
+     */
+    @Modifying
+    @Transactional
+    int deleteByMapId(String mapId);
 }

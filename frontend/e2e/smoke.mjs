@@ -4296,67 +4296,101 @@ async function b23PrepareMapWithPlacement(label) {
   }
 }
 
-/**
- * 读「某一格」在 canvas 里的像素统计（真实浏览器取色，不是截图比对）。
- *
- * 换算：canvas 内部像素宽 = CSS 宽 × 设备倍率，所以「每格像素」= canvas.width / 列数，
- * 与格子大小滑杆 / devicePixelRatio 都无关。
- */
-async function b23SampleCell(target, cell, rowCount, colCount) {
-  return target.evaluate(
-    ({ rowNo, colNo, rows, cols }) => {
-      const canvas = document.querySelector('.viewport canvas')
-      const fail = { found: false, white: 0, dark: 0, floor: 0 }
-      if (!canvas) {
-        return fail
-      }
-      const ctx = canvas.getContext('2d')
-      if (!ctx) {
-        return fail
-      }
-      const cellW = canvas.width / cols
-      const cellH = canvas.height / rows
-      const x0 = Math.max(0, Math.round(colNo * cellW))
-      const y0 = Math.max(0, Math.round(rowNo * cellH))
-      const w = Math.max(1, Math.min(canvas.width - x0, Math.round(cellW)))
-      const h = Math.max(1, Math.min(canvas.height - y0, Math.round(cellH)))
-      const img = ctx.getImageData(x0, y0, w, h).data
-      let white = 0
-      let dark = 0
-      let floor = 0
-      for (let i = 0; i < img.length; i += 4) {
-        const r = img[i]
-        const g = img[i + 1]
-        const b = img[i + 2]
-        // 白填：▲ 的 #ffffff 填充
-        if (r >= 245 && g >= 245 && b >= 245) white += 1
-        // 深色描边：#1f2d3d（31/45/61）；边框压暗 / 斜纹压暗都到不了这么深
-        if (r <= 50 && g <= 60 && b <= 70) dark += 1
-        // 偏绿（草地纹理）：用来证明「画布在这一格确实重画过」。批次 134 起地面是图片纹理，
-        // 同一个格子里像素亮度有起伏，所以比「偏绿」而不是比某个精确 RGB。
-        if (g >= 60 && g > r + 20 && g > b + 20) floor += 1
-      }
-      return { found: true, white, dark, floor, cellPx: Math.round(cellW), canvasWidth: canvas.width }
-    },
-    { rowNo: cell.rowNo, colNo: cell.colNo, rows: rowCount, cols: colCount }
-  )
+// =====================================================================================
+// 批次 158：地图编辑器默认改成 **3D 立体**（与战役桌面同一套 three.js；2D 平面只在无 WebGL2 时降级）。
+//
+// 旧的「读 2D canvas 像素」判据整体退役，改为读 3D 编辑器公布的**只读场景标尺**：
+//   - `data-cell-centers`：row-major 的 `[x0,y0,…]`（canvas CSS 坐标，来自真实相机投影）—— 点格用；
+//   - `data-three-ready`：首帧已渲染 = "1"（区分「还没画」与「画了但属性不对」）；
+//   - `data-cell-texture-ready`：已载入的格类型贴图数（批次 134 的「格类型图片」在 3D 下的证据）；
+//   - `data-entrance-cells` / `data-building-cells`：当前画出的出入口 ▲ 数 / 落位覆盖格数
+//     （D32「▲ 与落位状态解耦」的证据：整栋摧毁后仍是 1，撤下后归 0）。
+// 这些属性由编辑器组件发布在根元素或 canvas 上，读取时两者都找。
+// =====================================================================================
+
+/** 读地图编辑器的 3D 场景标尺（找不到编辑器返回 null）。 */
+async function b158MapEditorStats(target) {
+  return target.evaluate(() => {
+    const canvas = document.querySelector('[data-testid="map-editor-canvas"]')
+    const host =
+      document.querySelector('[data-cell-centers]') ??
+      canvas?.closest('[data-testid="map-editor-viewport"]') ??
+      canvas
+    if (!canvas && !host) {
+      return null
+    }
+    const read = (name) => canvas?.getAttribute(name) ?? host?.getAttribute(name) ?? null
+    // 两种发布格式都接受：地图编辑器 3D 版 = 空格分隔的 "x,y x,y"；战役桌面 = 逗号分隔的扁平
+    // "x0,y0,x1,y1"。统一解析成扁平数字数组，下标 = (row×列数 + col)×2。
+    const raw = (read('data-cell-centers') ?? '').trim()
+    const centers =
+      raw === ''
+        ? []
+        : raw.includes(' ')
+          ? raw.split(/\s+/).flatMap((pair) => pair.split(',').map(Number))
+          : raw.split(',').filter((v) => v !== '').map(Number)
+    return {
+      threeReady: read('data-three-ready') === '1',
+      textureReady: Number(read('data-cell-texture-ready') ?? '0'),
+      entranceCells: Number(read('data-entrance-cells') ?? '0'),
+      buildingCells: Number(read('data-building-cells') ?? '0'),
+      rowCount: Number(read('data-row-count') ?? '0'),
+      colCount: Number(read('data-col-count') ?? '0'),
+      centers
+    }
+  })
 }
 
-/**
- * 轮询取色直到满足条件：画布重绘走 requestAnimationFrame，接口返回 ≠ 像素已经变了。
- * 失败时把最后一次取色结果带进报错，红的时候能一眼看出是「没画」还是「颜色不对」。
- */
-async function b23WaitCell(target, cell, rowCount, colCount, predicate, message, timeout = 15000) {
+/** 等 3D 编辑器首帧渲染完成（`data-three-ready=1`），返回场景标尺。 */
+async function b158WaitMapEditorReady(target, timeout = 25000) {
   const deadline = Date.now() + timeout
   let last = null
   while (Date.now() < deadline) {
-    last = await b23SampleCell(target, cell, rowCount, colCount)
-    if (last.found && predicate(last)) {
+    last = await b158MapEditorStats(target)
+    if (last?.threeReady) {
       return last
     }
-    await target.waitForTimeout(100)
+    await target.waitForTimeout(150)
   }
-  throw new Error(`${message}（最后一次取色：${JSON.stringify(last)}）`)
+  throw new Error(`地图编辑器 3D 首帧迟迟未就绪（data-three-ready 期望 "1"）：${JSON.stringify(last)}`)
+}
+
+/** 轮询场景标尺直到满足条件（画布重绘走 requestAnimationFrame，接口返回 ≠ 场景已重画）。 */
+async function b158WaitMapEditorStats(target, predicate, message, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let last = null
+  while (Date.now() < deadline) {
+    last = await b158MapEditorStats(target)
+    if (last && predicate(last)) {
+      return last
+    }
+    await target.waitForTimeout(150)
+  }
+  throw new Error(`${message}（最后一次场景标尺：${JSON.stringify(last)}）`)
+}
+
+/** 3D 格心 → canvas CSS 坐标（row-major，下标 = (row×列数 + col)×2；与战役桌面 b79CellCenter 同口径）。 */
+function b158CellPoint(stats, rowNo, colNo) {
+  const i = (rowNo * stats.colCount + colNo) * 2
+  return { x: stats.centers[i], y: stats.centers[i + 1] }
+}
+
+/**
+ * 点地图编辑画布某格格心：3D 用 `data-cell-centers` 的真实投影坐标；
+ * 2D 降级模式没有该属性时，按「格宽 = 画布 CSS 宽 / 列数」反算（旧口径兜底）。
+ */
+async function b158ClickMapEditorCell(target, editorCanvas, stats, rowNo, colNo) {
+  if (stats && stats.centers.length >= stats.rowCount * stats.colCount * 2 && stats.colCount > 0) {
+    await editorCanvas.click({ position: b158CellPoint(stats, rowNo, colNo) })
+    return
+  }
+  const geom = await editorCanvas.evaluate((el) => ({ w: el.clientWidth, h: el.clientHeight }))
+  await editorCanvas.click({
+    position: {
+      x: ((colNo + 0.5) / stats.colCount) * geom.w,
+      y: ((rowNo + 0.5) / stats.rowCount) * geom.h
+    }
+  })
 }
 
 /** 等落位列表里某栋的状态标签变成期望值（读真实页面 DOM，不读接口）。 */
@@ -4373,28 +4407,72 @@ async function b23WaitRowStatus(target, buildingName, expected, timeout = 15000)
   )
 }
 
-// ---------- 第 40 条（D32）：出入口 ▲ 与落位状态解耦 ----------
+// ---------- 第 40 条（D32）：出入口 ▲ 与落位状态解耦（批次 158 起在 3D 编辑器上验） ----------
 await check(
-  '批次23：整栋摧毁后出入口格（自身 RUINS）仍画 ▲（白填 + 深色描边取色命中），撤下后同区域白填归零（§30.6 / D32-40）',
+  '批次23+158：整栋摧毁后出入口格（自身 RUINS）仍画 ▲（3D 场景 data-entrance-cells 仍 ≥1、覆盖 4 格），撤下后 ▲ 与覆盖层都归零（§30.6 / D32-40）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
     const { mapId, mapBuildingId, entrance } = await b23PrepareMapWithPlacement('a')
 
     await page.goto(`${BASE}/maps/${mapId}`, { waitUntil: 'domcontentloaded' })
-    await page.waitForSelector('.viewport canvas', { timeout: 15000 })
+    const editorCanvas = page.locator('[data-testid="map-editor-canvas"]')
+    await editorCanvas.waitFor({ state: 'visible', timeout: 20000 })
+    const ready = await b158WaitMapEditorReady(page)
+    must(
+      ready.rowCount === B23_MAP_ROWS && ready.colCount === B23_MAP_COLS,
+      `3D 编辑器应公布正确的行列数：期望 ${B23_MAP_ROWS}×${B23_MAP_COLS}，实际 ${ready.rowCount}×${ready.colCount}`
+    )
     await waitForRowText(page, B23_BUILDING_NAME)
     await b23WaitRowStatus(page, B23_BUILDING_NAME, '完好')
     const row = page.locator('.el-table__row').filter({ hasText: B23_BUILDING_NAME }).first()
 
-    // ① 完好时出入口本来就画 ▲：同一套取色器先证明「找的格子对、画布已绘制」（否则后面取到全黑也像通过）
-    const intactSample = await b23WaitCell(
+    // ① 完好时：2×2 落位的出入口 ▲ 必须画出来（1 个），覆盖层 4 格
+    const intact = await b158WaitMapEditorStats(
       page,
-      entrance,
-      B23_MAP_ROWS,
-      B23_MAP_COLS,
-      (s) => s.white >= B23_WHITE_MIN && s.dark >= B23_DARK_MIN,
-      '完好落位的出入口格就该画出 ▲（白填 + 深色描边）'
+      (s) => s.entranceCells >= 1 && s.buildingCells === 4,
+      '完好落位时应画出 1 个出入口 ▲、覆盖 4 格'
+    )
+
+    // 批次 158 用户口径：「地图编辑中，放置 NPC 不需要遵循建筑出入口的限制」。
+    // 正控：直接把 NPC 放进这栋 2×2 建筑的非出入口内部格 —— PUT position 必须成功（不判 40909），
+    // 且位置行如实标记「在建筑内」（map_building_id / insideBuilding），不是把建筑归属也丢掉。
+    const suffix40 = Date.now().toString().slice(-6)
+    const placements40 = await apiProbe(page, `/api/maps/${mapId}/buildings`, 'GET')
+    const intactPlacement40 = (placements40.body?.data ?? []).find((p) => p.mapBuildingId === mapBuildingId)
+    const interior40 = (intactPlacement40?.cells ?? []).find((c) => c.isEntrance === 0)
+    must(!!interior40, `2×2 落位应有非出入口的内部格：${JSON.stringify(intactPlacement40?.cells)}`)
+    const insideNpc40 = await b31CreateNpc(`B158进建筑NPC_${suffix40}`, {
+      strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+    })
+    const insidePlace40 = await apiProbe(page, `/api/characters/${insideNpc40}/position`, 'PUT', {
+      mapId,
+      rowNo: interior40.rowNo,
+      colNo: interior40.colNo
+    })
+    must(
+      insidePlace40.status === 200 && insidePlace40.body?.code === 0,
+      `地图编辑应允许直接把 NPC 放进建筑内部（不判 40909）：${insidePlace40.status}/${JSON.stringify(insidePlace40.body)}`
+    )
+    must(
+      insidePlace40.body?.data?.insideBuilding === true && !!insidePlace40.body?.data?.mapBuildingId,
+      `放进建筑内部后位置行应如实标记在建筑内（mapBuildingId + insideBuilding）：${JSON.stringify(insidePlace40.body?.data)}`
+    )
+    // 负控：再从建筑内部直接放到建筑外 —— 同样不判 40910 / 40911，且建筑归属被清空。
+    const outsideRow40 = B23_MAP_ROWS - 1
+    const outsideCol40 = B23_MAP_COLS - 1
+    const outsidePlace40 = await apiProbe(page, `/api/characters/${insideNpc40}/position`, 'PUT', {
+      mapId,
+      rowNo: outsideRow40,
+      colNo: outsideCol40
+    })
+    must(
+      outsidePlace40.status === 200 && outsidePlace40.body?.code === 0,
+      `从建筑内直接放到建筑外也应成功（不判 40910/40911）：${outsidePlace40.status}/${JSON.stringify(outsidePlace40.body)}`
+    )
+    must(
+      outsidePlace40.body?.data?.insideBuilding === false && !outsidePlace40.body?.data?.mapBuildingId,
+      `放到建筑外后建筑归属应清空：${JSON.stringify(outsidePlace40.body?.data)}`
     )
 
     // ② 整栋摧毁（界面操作，走真实二次确认）
@@ -4419,27 +4497,21 @@ await check(
       )}`
     )
 
-    // ④ 取色：白填与深色描边都要命中足够像素（阈值推导见本节开头）
-    const ruinedSample = await b23WaitCell(
+    // ④ 摧毁后：出入口格自身是 RUINS，但 ▲ 仍要画（与落位状态解耦）——覆盖层仍是 4 格
+    const ruined = await b158WaitMapEditorStats(
       page,
-      entrance,
-      B23_MAP_ROWS,
-      B23_MAP_COLS,
-      (s) => s.white >= B23_WHITE_MIN && s.dark >= B23_DARK_MIN,
-      '整栋摧毁后出入口格（自身 RUINS）仍应画出 ▲（白填 + 深色描边）'
+      (s) => s.entranceCells >= 1 && s.buildingCells === 4,
+      '整栋摧毁后出入口格（自身 RUINS）仍应画出 ▲'
     )
     await page.screenshot({ path: path.join(OUT, '40-d32-entrance-ruins.png') })
 
-    // ⑤ 撤下该落位：同一区域不再有 ▲ 的白填，且地面绿回来（证明画布真重画了这一格）
+    // ⑤ 撤下该落位：▲ 与覆盖层都不再画（证明 3D 场景真跟着接口重画了）
     await row.getByRole('button', { name: '撤下' }).click()
     await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
-    const removedSample = await b23WaitCell(
+    const removedStats = await b158WaitMapEditorStats(
       page,
-      entrance,
-      B23_MAP_ROWS,
-      B23_MAP_COLS,
-      (s) => s.white <= B23_WHITE_ABSENT_MAX && s.floor >= B23_FLOOR_MIN,
-      '撤下后同一格不该再有 ▲ 的白填（且地面色回来）'
+      (s) => s.entranceCells === 0 && s.buildingCells === 0,
+      '撤下后同一区域不该再画 ▲ 或覆盖层'
     )
     const afterRemove = await apiProbe(page, `/api/maps/${mapId}/buildings`, 'GET')
     const removed = (afterRemove.body?.data ?? []).find((p) => p.mapBuildingId === mapBuildingId)
@@ -4449,9 +4521,9 @@ await check(
     )
 
     console.log(
-      `      [第40条取色] 完好=${JSON.stringify(intactSample)} 摧毁=${JSON.stringify(
-        ruinedSample
-      )} 撤下后=${JSON.stringify(removedSample)}`
+      `      [第40条 3D 场景] 完好=${JSON.stringify(intact)} 摧毁=${JSON.stringify(
+        ruined
+      )} 撤下后=${JSON.stringify(removedStats)}`
     )
     const fresh = pageErrors.slice(before)
     must(fresh.length === 0, `D32 出入口判据这条链路不该有未捕获异常：${fresh.join(' | ')}`)
@@ -4588,7 +4660,7 @@ await check(
 //      ——只断言「有像素」不行：改前的纯色实现同样有像素（批次 130 那条教训）。
 // =====================================================================================
 await check(
-  '批次134：地图格按类型显示图片——/api/assets/defaults/cell-types 给 8 个码值且图可匿名取，地图编辑器一格的平均色落在草地纹理色域（D158）',
+  '批次134+158：地图格按类型显示图片——/api/assets/defaults/cell-types 给 8 个码值且图可匿名取，3D 地图编辑器（WebGL2）载入 8 种格类型贴图并公布格心投影标尺（D158）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
@@ -4628,68 +4700,45 @@ await check(
     }
     console.log('      [第134条] 地址表 = ' + JSON.stringify(urlMap))
 
-    // ---------- ② 像素：地图编辑器一格的均值落在草地纹理色域 ----------
+    // ---------- ② 3D 地图编辑器的格类型贴图（批次 158：地图编辑默认 3D 立体） ----------
+    // 批次 134 的旧判据读 2D canvas 一格平均色；地图编辑 3D 化后改为读 3D 编辑器公布的
+    // `data-cell-texture-ready`（已载入的格类型贴图数）——它证明「地面确实贴了格类型图片」，
+    // 而不是只铺了字典色。同时证明默认入口是 3D（WebGL2 canvas），不是 2D 降级。
     const mapId = await b23CreateMap('c134')
     await page.goto(`${BASE}/maps/${mapId}`, { waitUntil: 'domcontentloaded' })
-    await page.waitForSelector('.viewport canvas', { timeout: 15000 })
+    const editorCanvas3d = page.locator('[data-testid="map-editor-canvas"]')
+    await editorCanvas3d.waitFor({ state: 'visible', timeout: 20000 })
+    const ready134 = await b158WaitMapEditorReady(page)
+    must(
+      ready134.centers.length === B23_MAP_ROWS * B23_MAP_COLS * 2,
+      `3D 编辑器应公布 ${B23_MAP_ROWS}×${B23_MAP_COLS} 个格心的投影标尺（${B23_MAP_ROWS * B23_MAP_COLS * 2} 个数字）：实际 ${ready134.centers.length}`
+    )
+    must(
+      (await page.locator('[data-testid="map-editor-mode"]').innerText()).includes('3D'),
+      '地图编辑默认应是 3D 立体模式（map-editor-mode 标签含「3D」）'
+    )
+    const isWebgl2 = await editorCanvas3d.evaluate((el) => {
+      const canvas = el.tagName === 'CANVAS' ? el : el.querySelector('canvas')
+      return !!canvas && !!canvas.getContext('webgl2')
+    })
+    must(isWebgl2, '3D 地图编辑器应是 WebGL2 canvas（不许退化到 2D 平面）')
 
-    /**
-     * 取一格的平均色（逐像素求和，不只取中心一点：纹理的判别力在分布上）。
-     *
-     * 每格像素宽 = canvas.width / cols（与「格子大小滑杆 / devicePixelRatio」都无关，
-     * 与 b23SampleCell 同一换算）。取**格子内侧 60% 的方块**，避开网格线与斜纹。
-     */
-    const sampleCellMean = async (rowNo, colNo, rows, cols) =>
-      page.evaluate(
-        ({ row, col, rs, cs }) => {
-          const canvas = document.querySelector('.viewport canvas')
-          if (!canvas) return null
-          const ctx = canvas.getContext('2d')
-          if (!ctx) return null
-          const cw = canvas.width / cs
-          const ch = canvas.height / rs
-          const inset = 0.2
-          const x0 = Math.max(0, Math.round(col * cw + cw * inset))
-          const y0 = Math.max(0, Math.round(row * ch + ch * inset))
-          const w = Math.max(1, Math.min(canvas.width - x0, Math.round(cw * (1 - 2 * inset))))
-          const h = Math.max(1, Math.min(canvas.height - y0, Math.round(ch * (1 - 2 * inset))))
-          const data = ctx.getImageData(x0, y0, w, h).data
-          let r = 0
-          let g = 0
-          let b = 0
-          let n = 0
-          for (let i = 0; i < data.length; i += 4) {
-            r += data[i]
-            g += data[i + 1]
-            b += data[i + 2]
-            n += 1
-          }
-          return { r: r / n, g: g / n, b: b / n, samples: n, cellPx: Math.round(cw) }
-        },
-        { row: rowNo, col: colNo, rs: rows, cs: cols }
-      )
-
-    // 图片是异步到货的（store 拉一次 + 解码 + revision 触发重绘），所以轮询而不是取一次
-    let mean = null
-    const deadline = Date.now() + 20000
-    while (Date.now() < deadline) {
-      mean = await sampleCellMean(1, 1, B23_MAP_ROWS, B23_MAP_COLS)
-      // 草地纹理色域：R 40~100、G 95~165、B 0~45（字典纯色 #67C23A = 103/194/58 的 G 超出上界）
-      if (mean && mean.r >= 40 && mean.r <= 100 && mean.g >= 95 && mean.g <= 165 && mean.b <= 45) break
+    // 贴图是异步到货的（store 拉一次 + 解码 + 纹理上传），所以轮询而不是取一次。
+    // 判据 = 字典 8 种格类型全部有贴图（批次 134：8 码值各一张）；缺一张就会在这里跌破 8。
+    let textureReady = -1
+    const deadline134 = Date.now() + 20000
+    while (Date.now() < deadline134) {
+      textureReady = (await b158MapEditorStats(page))?.textureReady ?? -1
+      if (textureReady >= 8) {
+        break
+      }
       await page.waitForTimeout(150)
     }
     must(
-      !!mean,
-      '地图编辑器应能取到格子像素（.viewport canvas 存在且有 2D context）'
+      textureReady >= 8,
+      `3D 地面应按格类型贴图：data-cell-texture-ready 期望 ≥ 8（字典 8 种格类型），实际 ${textureReady}`
     )
-    console.log('      [第134条取色] 均值 = ' + JSON.stringify(mean))
-    must(
-      mean.r >= 40 && mean.r <= 100 && mean.g >= 95 && mean.g <= 165 && mean.b <= 45,
-      `草地上应该画出**纹理图**（32×32 均值 ≈ 67/127/8），而不是字典纯色 #67C23A（103/194/58）：实际均值 ${JSON.stringify(
-        { r: Math.round(mean.r), g: Math.round(mean.g), b: Math.round(mean.b) }
-      )}`
-    )
-    // 判别力旁证：纹理内部有色差，纯色填充的 std 恒为 0
+    console.log('      [第134条 3D 贴图] ready=' + textureReady)
     await page.screenshot({ path: path.join(OUT, '134-cell-type-image.png') })
 
     const fresh = pageErrors.slice(before)
@@ -16129,17 +16178,11 @@ await check('批次74-112：地图编辑「放 NPC」——下拉选 NPC 自动�
   // ② 点画布 (0,0) 放位：等 PUT .../position 返回 200 → ◆ 标记出现（/characters 读回 1 行）
   const editorCanvas = page.locator('[data-testid="map-editor-canvas"]')
   await editorCanvas.waitFor({ state: 'visible', timeout: 15000 })
-  /** 点画布某一格格心：编辑器画布的格宽是自动适配的（不可写死像素），从 CSS 实际尺寸反算。 */
+  // 批次 158：地图编辑默认 3D，格心坐标读编辑器公布的 `data-cell-centers` 投影标尺；
+  // 无 WebGL2 的降级 2D 模式没有该属性时，helper 内按 CSS 格宽兜底。
+  const editorStats = await b158WaitMapEditorReady(page)
   async function clickEditorCell(rowNo, colNo) {
-    const geom = await editorCanvas.evaluate((el) => ({ w: el.clientWidth, h: el.clientHeight }))
-    const cols = 4
-    const rows = 3
-    await editorCanvas.click({
-      position: {
-        x: ((colNo + 0.5) / cols) * geom.w,
-        y: ((rowNo + 0.5) / rows) * geom.h
-      }
-    })
+    await b158ClickMapEditorCell(page, editorCanvas, editorStats, rowNo, colNo)
   }
   const waitPlace1 = page.waitForResponse(
     (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/characters/${npcId}/position`
@@ -16163,7 +16206,7 @@ await check('批次74-112：地图编辑「放 NPC」——下拉选 NPC 自动�
     `放位后 /characters 应返回 1 行 ON_MAP 在 (0,0)：${JSON.stringify(marks1.body)}`
   )
 
-  // ③ 再点邻格 (1,0) = 移动（同一端点；体力被扣，状态仍 ON_MAP）
+  // ③ 再点邻格 (1,0) = 移动（同一端点；批次 158 起**地图编辑放 / 移 NPC 都不扣体力**，状态仍 ON_MAP）
   const waitPlace2 = page.waitForResponse(
     (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/characters/${npcId}/position`
   )
@@ -16174,6 +16217,13 @@ await check('批次74-112：地图编辑「放 NPC」——下拉选 NPC 自动�
     place2.status() === 200 && place2Body?.code === 0 &&
       place2Body?.data?.rowNo === 1 && place2Body?.data?.status === 'ON_MAP',
     `再点 (1,0) 应移动成功：${place2.status()}/${JSON.stringify(place2Body)}`
+  )
+  // 用户口径（2026-12-08）：「地图编辑中放置 NPC 时不应扣除 NPC 体力」——放 / 移前后体力必须不变。
+  must(
+    place2Body?.data?.staminaPoint === place1Body?.data?.staminaPoint,
+    `地图编辑放 / 移 NPC 不扣体力：放位后 ${JSON.stringify(place1Body?.data?.staminaPoint)}，移动后 ${JSON.stringify(
+      place2Body?.data?.staminaPoint
+    )}`
   )
   const marks2 = await apiProbe(page, `/api/maps/${fresh.mapId}/characters`, 'GET')
   must(
@@ -25784,11 +25834,9 @@ await check(
     await pickSelectByText(page, mapNpcSelect, buildingName)
     const editorCanvas = page.locator('[data-testid="map-editor-canvas"]')
     await editorCanvas.waitFor({ state: 'visible', timeout: 15000 })
-    const editorGeom = await editorCanvas.evaluate((el) => ({ w: el.clientWidth, h: el.clientHeight }))
-    // 本判据的图是 3×3（b26CreateScenarioCampaignMap 入参）；格心坐标按 CSS 实际尺寸反算。
-    await editorCanvas.click({
-      position: { x: ((1 + 0.5) / 3) * editorGeom.w, y: ((0 + 0.5) / 3) * editorGeom.h }
-    })
+    // 批次 158：默认 3D 编辑器；格心坐标读 `data-cell-centers` 的真实投影标尺。
+    const editorStats145 = await b158WaitMapEditorReady(page)
+    await b158ClickMapEditorCell(page, editorCanvas, editorStats145, 0, 1)
     // 地图编辑走实例化：模板本身不会获得位置，所以判据看「图上角色标记」里出现该名字的实例。
     let mapPlaced = false
     for (let i = 0; i < 20; i++) {
@@ -25801,9 +25849,7 @@ await check(
     }
     must(mapPlaced, '地图编辑应当出现一个落在 (0,1) 的固定物建筑实例')
     // 同一张模板再点另一格 = 第二个实例（地图编辑同样可以多次放置）
-    await editorCanvas.click({
-      position: { x: ((2 + 0.5) / 3) * editorGeom.w, y: ((1 + 0.5) / 3) * editorGeom.h }
-    })
+    await b158ClickMapEditorCell(page, editorCanvas, editorStats145, 1, 2)
     await page.waitForTimeout(800)
     const mapMarks = await b31Ok(page, `/api/maps/${fresh.mapId}/characters`, 'GET', undefined, '读图上角色')
     const sameName = (mapMarks ?? []).filter((m) => m.characterName === buildingName)
@@ -26755,6 +26801,122 @@ await check('批次148：固定物建筑遮挡后方视线（生命归 0 后不�
   const errs = pageErrors.slice(before)
   must(errs.length === 0, '遮挡 / 共享链路不该有未捕获异常：' + errs.join(' | '))
 })
+
+// =====================================================================================
+// 批次 158（用户 2026-12-08）：「地图编辑中允许删除地图」
+//
+// 用户拍板口径：**物理删除 + 自动清理级联**（不是状态隐藏）。一次删除要清掉：
+//   格子 / 落位建筑与物化格 / 格增减益挂靠 / 战役探索记忆；图上的角色位置行改为「离场」（行保留）。
+// 因此本判据的重点是「删完之后真的不存在了，而且该章节还能重新建图」——如果实现成状态隐藏，
+// 唯一约束 uq_t_map_chapter 会让重新建图回 40904，第 ⑤ 步就会红。
+//
+// 判据层次：
+//   ① 编辑页有「删除地图」按钮；② 二次确认写清删除后果；③ 确认后走 POST /api/maps/{id}/delete
+//      并回到列表；④ GET 地图 404/40407、/mine 不再列出、图上角色端点 404/40407；
+//   ⑤ 同章节重新建图成功且新图不继承旧数据（物理删除的直接证据）。
+// =====================================================================================
+await check(
+  '批次158-129：地图编辑「删除地图」——编辑页删除按钮 + 二次确认（写清级联范围）→ 回列表、GET 40407、/mine 不再列出、同章节可重新建图（物理删除 + 自动清理级联）',
+  async () => {
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: `B158删除剧本_${suffix}`,
+      chapterName: `B158删除章节_${suffix}`,
+      campaignName: null,
+      mapName: `B158删除地图_${suffix}`,
+      rowCount: 3,
+      colCount: 3
+    })
+    must(!!fresh.chapterId && !!fresh.mapId, `本轮章节 / 地图应已建好：${JSON.stringify(fresh)}`)
+    const mapId = fresh.mapId
+
+    // 前置：放一个 NPC 在图上。用户口径是「自动清理」而不是「有角色就拒绝删除」，
+    // 所以删除时这个 ON_MAP 行应被自动改成 OFF_MAP，删除本身必须成功。
+    const npcId = await b31CreateNpc(`B158删除NPC_${suffix}`, {
+      strength: 2,
+      constitution: 2,
+      spirit: 2,
+      agility: 2,
+      charm: 2
+    })
+    const placed = await apiProbe(page, `/api/characters/${npcId}/position`, 'PUT', { mapId, rowNo: 0, colNo: 0 })
+    must(
+      placed.status === 200 && placed.body?.code === 0,
+      `前置放 NPC 应成功：${placed.status}/${JSON.stringify(placed.body)}`
+    )
+    const marksBefore = await apiProbe(page, `/api/maps/${mapId}/characters`, 'GET')
+    must(
+      (marksBefore.body?.data ?? []).length === 1,
+      `删除前图上应有 1 个 ON_MAP 角色：${JSON.stringify(marksBefore.body)}`
+    )
+
+    // ① 进入编辑页 → 删除按钮存在
+    await page.goto(`${BASE}/maps/${mapId}`, { waitUntil: 'domcontentloaded' })
+    const deleteBtn = page.locator('[data-testid="map-delete"]')
+    await deleteBtn.waitFor({ state: 'visible', timeout: 20000 })
+
+    // ② 点删除 → 二次确认；确认文案必须写清「删什么 / 角色会怎样」（不可恢复的删除必须让人看懂后果）
+    await deleteBtn.click()
+    const confirmBox = page.locator('.el-message-box').filter({ hasText: '删除地图' })
+    await confirmBox.waitFor({ state: 'visible', timeout: 15000 })
+    const confirmText = ((await confirmBox.innerText()) ?? '').replace(/\s+/g, '')
+    must(confirmText.includes('不可恢复'), `删除二次确认应写明「不可恢复」：实际「${confirmText}」`)
+    must(confirmText.includes('格子'), `删除二次确认应写明会删格子：实际「${confirmText}」`)
+    must(confirmText.includes('离场'), `删除二次确认应写明图上角色会离场：实际「${confirmText}」`)
+
+    // ③ 确认 → 真实动作端点返回 200 → 回列表
+    const deleteResponse = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/maps/${mapId}/delete`,
+      { timeout: 20000 }
+    )
+    await confirmBox.getByRole('button', { name: '确认删除' }).click()
+    const deleted = await deleteResponse
+    must(deleted.status() === 200, `删除地图应走 POST /api/maps/{id}/delete 且成功：实际 HTTP ${deleted.status()}`)
+    await page.waitForURL((url) => new URL(url).pathname === '/maps', { timeout: 15000 })
+
+    // ④ 接口真值：地图不存在（40407）；/mine 不再列出；图上角色端点也 40407（地图是主角）
+    const gone = await apiProbe(page, `/api/maps/${mapId}`, 'GET')
+    must(
+      gone.status === 404 && gone.body?.code === 40407,
+      `删除后 GET 地图应 404/40407：${gone.status}/${JSON.stringify(gone.body)}`
+    )
+    const listMine = await apiProbe(page, '/api/maps/mine', 'GET')
+    must(
+      !(listMine.body?.data ?? []).some((m) => m.mapId === mapId),
+      `删除后 /mine 不应再列出该图：${JSON.stringify((listMine.body?.data ?? []).map((m) => m.mapId))}`
+    )
+    const marksGone = await apiProbe(page, `/api/maps/${mapId}/characters`, 'GET')
+    must(
+      marksGone.status === 404 && marksGone.body?.code === 40407,
+      `删除后图上角色端点应 404/40407：${marksGone.status}/${JSON.stringify(marksGone.body)}`
+    )
+
+    // ⑤ 同章节重新建图成功（物理删除的直接证据：唯一约束不再挡）；新图不继承旧数据
+    const recreate = await apiProbe(page, '/api/maps', 'POST', {
+      chapterId: fresh.chapterId,
+      mapName: `B158重建地图_${suffix}`,
+      rowCount: 2,
+      colCount: 2,
+      mapType: 'OUTDOOR'
+    })
+    must(
+      recreate.status === 200 && recreate.body?.code === 0,
+      `同章节应能重新建图（证明是物理删除而不是状态隐藏）：${recreate.status}/${JSON.stringify(recreate.body)}`
+    )
+    const newMapId = recreate.body.data.mapId
+    const newMarks = await apiProbe(page, `/api/maps/${newMapId}/characters`, 'GET')
+    must(
+      (newMarks.body?.data ?? []).length === 0,
+      `重建的新图不该继承旧图角色标记：${JSON.stringify(newMarks.body)}`
+    )
+
+    await page.screenshot({ path: path.join(OUT, '129-b158-map-delete.png') })
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `删除地图链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
 
 await aiStub.close()
 

@@ -1301,6 +1301,15 @@ export const mapApi = {  /** 建图：服务端**一次性生成 n×m 个格子*
   listMine: () => http.get<MapView[]>('/api/maps/mine'),
   get: (mapId: string) => http.get<MapView>(`/api/maps/${mapId}`),
 
+  /**
+   * （批次 158）删除地图：**物理删除 + 自动清理级联**（用户 2026-12-08 拍板）。
+   *
+   * 一次调用内同时删掉：格子、落位建筑与物化格、格增减益挂靠、战役探索记忆；
+   * 图上的角色位置行改为「离场」（`OFF_MAP`，行保留）。删完该章节可以重新建图。
+   * 不是本人名下的图 → `40407`；玩家 → `40300`。响应是空 `data`。
+   */
+  delete: (mapId: string) => http.post<void>(`/api/maps/${mapId}/delete`),
+
   /** 全部格子（按行列升序）。**这是地图底色**，落位建筑是另一层。 */
   cells: (mapId: string) => http.get<MapCellView[]>(`/api/maps/${mapId}/cells`),
 

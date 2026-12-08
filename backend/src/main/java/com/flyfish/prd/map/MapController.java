@@ -94,6 +94,27 @@ public class MapController {
                 mapService.upsertCells(mapId, CurrentUser.id(), request.cells())));
     }
 
+    // ---------- 删除地图（批次 158，用户口径：物理删除 + 自动清理级联）----------
+
+    /**
+     * 删除地图（**物理删除**地图行，并级联清理这张图自己的数据）。
+     *
+     * <p>路径用 `POST /{mapId}/delete` 而不是 `DELETE`：与既有「删除是动作端点」的惯例一致
+     * （例如 `POST /api/buildings/{buildingId}/delete`）。
+     *
+     * <p>权限沿既有地图写口 `SHOP_OR_ADMIN`：玩家 → **40300**（连"图存不存在"都不告诉他）；
+     * 不是这张图的归属方 / 图不存在 → **40407**。级联清单见 `MapService#deleteMap`
+     * （位置行**离场不删行**；落位 + 物化格、格增减益挂靠、格子、战役探索记忆物理删除；
+     * 战役快照副本不动）。删除**总是成功**，重复删除退化成 40407（不新增错误码）。
+     * 删除后同一章节可以重新建图（`uq_t_map_chapter` 不再撞 40904）。
+     */
+    @PostMapping("/{mapId}/delete")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<Void> delete(@PathVariable String mapId) {
+        mapService.deleteMap(mapId, CurrentUser.id());
+        return ApiResponse.ok();
+    }
+
     // ---------- 地图格增减益挂靠（契约 §70.6，接口 245 → 248）----------
     // 三个端点都挂 SHOP_OR_ADMIN（玩家调 → 40300），**地图归属走 requireOwnedBy**（不是我的图 → 40407）。
     // 增减益定义的校验与组闸在地图服务里调用 buff 包，不在控制器里做任何判定。

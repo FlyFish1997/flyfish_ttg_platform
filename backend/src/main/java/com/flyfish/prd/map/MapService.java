@@ -8,6 +8,7 @@ import com.flyfish.prd.building.MapBuildingStatuses;
 import com.flyfish.prd.buff.BuffEntity;
 import com.flyfish.prd.buff.BuffGroupGate;
 import com.flyfish.prd.buff.BuffService;
+import com.flyfish.prd.campaign.VisionService;
 import com.flyfish.prd.campaignbuff.CampaignBuffDtos;
 import com.flyfish.prd.campaignbuff.MapCellBuffEntity;
 import com.flyfish.prd.campaignbuff.MapCellBuffRepository;
@@ -110,6 +111,13 @@ public class MapService {
     private final PositionRepository positionRepository;
     private final CharacterRepository characterRepository;
 
+    /**
+     * （批次 158）删除地图要清理**战役探索记忆**（`T_CAMPAIGN_VISION_EXPLORED`）。
+     * 这张表没有实体 / 仓储（读写一直是 {@code VisionService} 里的裸 SQL），所以按图删除也
+     * 归它——表知识的唯一出口，地图模块不另写一份 SQL。方向 map → campaign 单向。
+     */
+    private final VisionService visionService;
+
     public MapService(MapRepository mapRepository,
                       MapCellRepository cellRepository,
                       ChapterService chapterService,
@@ -122,7 +130,8 @@ public class MapService {
                       BuffService buffService,
                       BuffGroupGate buffGroupGate,
                       PositionRepository positionRepository,
-                      CharacterRepository characterRepository) {
+                      CharacterRepository characterRepository,
+                      VisionService visionService) {
         this.mapRepository = mapRepository;
         this.cellRepository = cellRepository;
         this.chapterService = chapterService;
@@ -136,6 +145,7 @@ public class MapService {
         this.buffGroupGate = buffGroupGate;
         this.positionRepository = positionRepository;
         this.characterRepository = characterRepository;
+        this.visionService = visionService;
     }
 
     // ---------- 建图 ----------
@@ -314,6 +324,70 @@ public class MapService {
     public List<MapCellEntity> cellsOf(String mapId, String userId) {
         requireOwnedBy(mapId, userId);
         return cellRepository.findByMapIdOrderByRowNoAscColNoAsc(mapId);
+    }
+
+    // ---------- 删除地图（批次 158，用户口径：物理删除 + 自动清理级联）----------
+    //
+    // 「删除」就是**物理删除**：地图行没了，同一章节才能重新建图（`uq_t_map_chapter` 不再撞 40904）。
+    // 级联只清**这张图自己的**数据；`T_CAMPAIGN_MAP_SNAPSHOT` / 快照格是**副本**，涉及 `source_map_id`
+    // 只是溯源，一律不动（删模板不影响已建战役的副本，与增减益模板 / 实例同一条纪律）。
+    // 唯一不删的是位置行：既有约定「离场不删行」，所以按**离场**处理（`OFF_MAP` + 坐标清空）。
+
+    /**
+     * 删除一张地图，并**按表逐张显式级联**（同一事务；本项目不用 JPA 关联，没有级联映射）。
+     *
+     * <p>顺序（每一步只依赖已成立的前一步，不依赖数据库约束——表之间**没有外键**）：
+     * <ol>
+     *   <li>`T_CHARACTER_POSITION`：本图的位置行 → **离场**（`OFF_MAP`，坐标 / 落位 / `enteredAt` 清空）；
+     *       **不删行**（既有约定 2：离场不删行，"他来过这张图"的历史还留着）；</li>
+     *   <li>`T_MAP_BUILDING_CELL` → `T_MAP_BUILDING`：本图全部落位（完好 / 已摧毁 / 已撤下都算）与物化格；</li>
+     *   <li>`T_MAP_CELL_BUFF`：本图的格增减益**模板行**（战役里的实例行是副本，不动）；</li>
+     *   <li>`T_MAP_CELL`：本图的全部格子；</li>
+     *   <li>`T_CAMPAIGN_VISION_EXPLORED`：本图的战役探索记忆；</li>
+     *   <li>`T_MAP`：地图行本身。</li>
+     * </ol>
+     *
+     * <p>权限与其它地图写口同一口径：玩家 40300 由控制器 `SHOP_OR_ADMIN` 兜住；不是这张图的归属方
+     * → **40407**（与"不存在"同一个答案）。**删除没有"部分成功"**：判过归属之后总是成功，
+     * 重复删除只是退化成"图已不存在"→ 40407（不新增错误码）。
+     */
+    @Transactional
+    public void deleteMap(String mapId, String userId) {
+        MapEntity map = requireOwnedBy(mapId, userId);                       // 40407
+        LocalDateTime now = LocalDateTime.now();
+
+        // 1) 位置行：按"离场"处理，不删行（约定 2）
+        List<PositionEntity> positions = positionRepository.findByMapId(mapId);
+        for (PositionEntity position : positions) {
+            position.setStatus(PositionStatuses.OFF_MAP);
+            position.setRowNo(null);
+            position.setColNo(null);
+            position.setMapBuildingId(null);
+            position.setEnteredAt(null);
+            position.setUpdatedAt(now);
+        }
+        if (!positions.isEmpty()) {
+            positionRepository.saveAll(positions);
+        }
+
+        // 2) 落位与物化格：三种状态（完好 / 已摧毁 / 已撤下）全删，不做部分保留
+        List<MapBuildingEntity> placements = mapBuildingRepository.findByMapIdOrderByCreatedAtAsc(mapId);
+        for (MapBuildingEntity placement : placements) {
+            mapBuildingCellRepository.deleteByMapBuildingId(placement.getMapBuildingId());
+        }
+        mapBuildingRepository.deleteAll(placements);
+
+        // 3) 格增减益挂靠（模板行）
+        mapCellBuffRepository.deleteByMapId(mapId);
+
+        // 4) 地图格子
+        cellRepository.deleteByMapId(mapId);
+
+        // 5) 战役探索记忆（按战役隔离的历史视野，图没了就没有意义了）
+        visionService.deleteExploredOfMap(mapId);
+
+        // 6) 地图行本身
+        mapRepository.delete(map);
     }
 
     // ---------- 改地图属性 ----------

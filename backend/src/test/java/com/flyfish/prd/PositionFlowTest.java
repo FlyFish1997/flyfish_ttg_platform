@@ -42,8 +42,8 @@ class PositionFlowTest extends AbstractApiTest {
     /**
      * 位置出参的完整字段集——多一个少一个都要被这条哨兵看见。
      *
-     * 追加 `staminaPoint` / `maxStaminaPoint` 两列（§16.4：移动会扣体力，
-     * 扣了就得让调用方看得见）。这两列取自 `T_CHARACTER`，是**派生值**。
+     * `staminaPoint` / `maxStaminaPoint` 两列取自 `T_CHARACTER`，是**派生值**。
+     * （批次 158 起位置端点不扣体力，但出参里仍保留——前端画体力条 / 判可达格要读它。）
      */
     private static final Set<String> POSITION_FIELDS = Set.of(
             "positionId", "characterId", "mapId", "rowNo", "colNo", "mapBuildingId",
@@ -159,22 +159,30 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.POSITION_NOT_FOUND.code());
     }
 
-    // ---------- 规则 1：未在建筑内，不得踩在建筑格上 ----------
+    // ---------- （批次 158）地图编辑放 / 移不再校验建筑出入口 ----------
+    //
+    // 用户口径（2026-12-08）：**地图编辑中放置 NPC 不需要遵循建筑出入口的限制**。
+    // 「怎么走进去」只属于战役层 MOVE 与「新角色落位」；地图编辑只如实记录站进去之后的建筑归属。
+    // `40909` / `40910` / `40911` 的判定覆盖留在仍会走它的路径上：
+    // `CampaignFixedBuildingActionFlowTest` 的三条 MOVE 用例（保持原样）。
 
+    /**
+     * 建筑外 → **建筑内非入口格**：旧口径 `40909`，现在**直接放得进去**，
+     * 并且「在不在楼里」如实落库（`mapBuildingId` = 该落位、`insideBuilding = true`）。
+     */
     @Test
-    void rule1_outsideCannotStepOntoABuildingCell() {
+    void mapEditingCanPlaceDirectlyOntoANonEntranceBuildingCell() {
         Fixture f = newFixture();
         moveOk(f.token, f.characterId, f.mapId, 0, 0);
 
-        ResponseEntity<Map> resp = move(f.token, f.characterId, f.mapId, 1, 1);   // A 的普通格
+        Map<String, Object> inside = moveOk(f.token, f.characterId, f.mapId, 1, 1);   // A 的普通格
 
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.OUTSIDE_CANNOT_WALK_BUILDING.code());
-        // 失败不留痕：位置还在 (0,0)
-        Map<String, Object> still = data(readPosition(f.token, f.characterId, f.mapId));
-        assertThat(still.get("rowNo")).isEqualTo(0);
-        assertThat(still.get("colNo")).isEqualTo(0);
-        assertThat(still.get("insideBuilding")).isEqualTo(false);
+        assertThat(inside.get("insideBuilding")).as("站进楼里就要如实算在楼内").isEqualTo(true);
+        assertThat(inside.get("mapBuildingId")).isEqualTo(f.placementA);
+        assertThat(jdbc.queryForObject(
+                "select map_building_id from public.t_character_position "
+                        + "where character_id = ? and map_id = ?", String.class, f.characterId, f.mapId))
+                .as("库里的建筑归属也要写上").isEqualTo(f.placementA);
     }
 
     // ---------- 规则 2：建筑内，同一落位内自由走 ----------
@@ -248,16 +256,25 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(out.get("enteredAt")).isNull();
     }
 
+    /**
+     * 建筑内（非入口格）→ **建筑外**：旧口径 `40910`，现在**直接走得出来**，
+     * 且落位字段被清空（`mapBuildingId` / `enteredAt` 为 null）。
+     */
     @Test
-    void rule3_leavingFromANonEntranceCellIs40910() {
+    void mapEditingCanPlaceFromInsideABuildingDirectlyOutside() {
         Fixture f = newFixture();
         moveOk(f.token, f.characterId, f.mapId, 1, 2);   // 进 A（门口）
         moveOk(f.token, f.characterId, f.mapId, 1, 1);   // 走到 A 的普通格
 
-        ResponseEntity<Map> resp = move(f.token, f.characterId, f.mapId, 0, 0);
+        Map<String, Object> out = moveOk(f.token, f.characterId, f.mapId, 0, 0);
 
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.INSIDE_CANNOT_LEAVE_BUILDING.code());
+        assertThat(out.get("insideBuilding")).isEqualTo(false);
+        assertThat(out.get("mapBuildingId")).isNull();
+        assertThat(out.get("enteredAt")).isNull();
+        assertThat(jdbc.queryForObject(
+                "select count(*) from public.t_character_position where character_id = ? and map_id = ?"
+                        + " and map_building_id is null and entered_at is null",
+                Integer.class, f.characterId, f.mapId)).as("库里的建筑归属也要清空").isEqualTo(1);
     }
 
     // ---------- 规则 4：RUINS 格不算建筑格 ----------
@@ -333,21 +350,25 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(view.get("mapBuildingId")).isNotEqualTo(f.placementA);
     }
 
+    /**
+     * 楼 A 内 → 楼 B 内（两侧不都是入口）：旧口径 `40911`，现在**直接放得过去**，
+     * 且建筑归属换成 B——地图编辑不判"怎么走"，只记录"站进哪栋楼"。
+     */
     @Test
-    void rule5_buildingToBuildingWithoutBothEntrancesIs40911() {
+    void mapEditingCanPlaceDirectlyBetweenBuildings() {
         Fixture f = newFixture();
         moveOk(f.token, f.characterId, f.mapId, 1, 2);   // 进 A（A 门）
 
-        // ① 我在门口，但目标是 B 的普通格 → 不算"门对门"
-        ResponseEntity<Map> toNormalCell = move(f.token, f.characterId, f.mapId, 1, 4);
-        assertThat(toNormalCell.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(toNormalCell.getBody().get("code")).isEqualTo(ErrorCode.MUST_USE_ENTRANCE.code());
+        // ① 我在门口，目标是 B 的普通格 → 旧口径 40911，现在成功且归属 B
+        Map<String, Object> toNormalCell = moveOk(f.token, f.characterId, f.mapId, 1, 4);
+        assertThat(toNormalCell.get("insideBuilding")).isEqualTo(true);
+        assertThat(toNormalCell.get("mapBuildingId")).isEqualTo(f.placementB);
 
-        // ② 我走到 A 的普通格，目标虽然是 B 的门 → 我这边没站在门上，也不行
+        // ② 我走到 A 的普通格，目标 B 的门 → 同样直接成功，归属仍是 B
         moveOk(f.token, f.characterId, f.mapId, 1, 1);
-        ResponseEntity<Map> toEntrance = move(f.token, f.characterId, f.mapId, 1, 3);
-        assertThat(toEntrance.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(toEntrance.getBody().get("code")).isEqualTo(ErrorCode.MUST_USE_ENTRANCE.code());
+        Map<String, Object> toEntrance = moveOk(f.token, f.characterId, f.mapId, 1, 3);
+        assertThat(toEntrance.get("insideBuilding")).isEqualTo(true);
+        assertThat(toEntrance.get("mapBuildingId")).isEqualTo(f.placementB);
     }
 
     // ---------- 规则 6：只有角色归属方能读写 ----------
@@ -551,135 +572,121 @@ class PositionFlowTest extends AbstractApiTest {
         assertThat(data(readPosition(token, npc, map2)).get("status")).isEqualTo("OFF_MAP");
     }
 
-    // ---------- 规则 8：移动写哪些数值列（改写）----------
+    // ---------- （批次 158）放 / 移不扣体力、也不写角色数值列 ----------
 
     /**
-     * ⚠️ **本用例是`movingDoesNotDeductStamina` 的改写版**：那条口径（"本批不扣体力"）
-     * 已被 §16.4 明文推翻——此前**探索移动按格扣体力**。这里保留它**仍然成立的那一半**：
-     * 移动**只**动体力那两列（`stamina_point` / `max_stamina_point`），角色卡上别的数值列一行都不碰
-     * （"移动顺手把角色卡改了"仍然是要防的越界）。
+     * **批次 158 的新口径**：地图编辑的「放 / 移」（`PUT /api/characters/{id}/position`）
+     * **不按格扣体力**——走一步之后体力必须**原样**（20 → 20），也就不再产出 `40915`。
      *
-     * 夹具（{@link #newNpc}）给角色写上 `level=10 / agility=0 / 体力 20/20` → 上限 20。
-     * 三条断言各有分工：
-     * 1. 出参字段集固定（哨兵：多一个少一个都要被看见）；
-     * 2. `stamina_point` 真的被扣了（不是"响应里算了个数、库里没写"）；
-     * 3. `exp / health_point / spirit_point / strength / constitution / spirit / charm` **一个都没写**，
-     *    `level` / `agility` / `max_stamina_point` 保持夹具给的值。
+     * 仍然要防的是"移动顺手把角色卡改了"这个越界（与体力口径无关）：
+     * - 出参字段集固定（哨兵：多一个少一个都要被看见）；
+     * - 体力那两列**一行都没写**（夹具的 20/20 原样）；
+     * - `exp / health_point / spirit_point / strength / constitution / spirit / charm` 一个都没写。
      */
     @Test
-    void movingTouchesOnlyStaminaAmongNumericColumns() {
+    void placingDoesNotDeductStaminaAndTouchesNoNumericColumn() {
         Fixture f = newFixture();
 
         moveOk(f.token, f.characterId, f.mapId, 0, 0);
 
         assertThat(data(readPosition(f.token, f.characterId, f.mapId)).keySet())
                 .containsExactlyInAnyOrderElementsOf(POSITION_FIELDS);
-        assertThat(staminaInDb(f.characterId)).as("走一步扣该格的 move_cost（默认 1）").isEqualTo(19);
+        assertThat(staminaInDb(f.characterId)).as("放 / 移不扣体力：20 点原样").isEqualTo(20);
+        assertThat(maxStaminaInDb(f.characterId)).as("上限列也不该被写").isEqualTo(20);
         assertThat(jdbc.queryForObject(
                 "select count(*) from public.t_character where character_id = ? and ("
                         + " exp is not null or health_point is not null or spirit_point is not null"
                         + " or strength is not null or constitution is not null"
                         + " or spirit is not null or charm is not null)",
-                Integer.class, f.characterId)).as("移动只该动体力那两列").isZero();
-        assertThat(maxStaminaInDb(f.characterId)).as("上限不该被移动改掉").isEqualTo(20);
+                Integer.class, f.characterId)).as("放 / 移一行数值列都不该写").isZero();
     }
 
     /**
-     * **批次 95 / 契约 §88.2 新口径**：体力 `stamina_point` 为 NULL 时按 **0** 读
-     * （原「未初始化 = 满值」口径已废止，本批不再区分「未初始化」与「显式 0」）。
+     * **体力 0 也能放位**（批次 158；取代旧「未初始化体力 → 40915」那条）。
      *
-     * 一条用例钉三件事：① 出厂状态（数值列全 NULL）的角色**走不动**（`40915`），且**一列都不写**；
-     * ② 显式给 2 点体力后，扣减时**当前值与上限两列一起落库**（上限 = 等级 × 2 + 敏捷 = 1×2+0 = 2）；
-     * ③ 扣到 0 之后再走一步才 `40915`，且**不会被扣成负数**。
+     * 出厂状态（数值列全 NULL）→ 按 §88.2 读成 0：旧口径下会 `40915`，现在必须**放成功**，
+     * 而且体力列**一行都不写**（还是 NULL，因为根本没有扣减动作）。
+     *
+     * 再显式给 0 点体力：照样放得进去，体力仍是 0、上限列仍不写
+     * （旧口径的"扣减时两列一起落库"随扣减一起消失）。
      */
     @Test
-    void uninitializedStaminaReadsAsZeroAndBothColumnsAreWritten() {
+    void zeroStaminaCanStillBePlacedAndNothingIsWritten() {
         Fixture f = newFixture();
-        clearStamina(f.characterId);   // 数值列全清空 = 出厂状态
+        clearStamina(f.characterId);   // 数值列全清空 = 出厂状态（体力按 0 读）
 
-        ResponseEntity<Map> rejected = move(f.token, f.characterId, f.mapId, 0, 0);
-        assertThat(rejected.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(rejected.getBody().get("code")).isEqualTo(ErrorCode.STAMINA_NOT_ENOUGH.code());
-        assertThat(staminaInDb(f.characterId)).as("空值按 0 → 走不动，且一行不写").isNull();
+        Map<String, Object> placed = moveOk(f.token, f.characterId, f.mapId, 0, 0);
+
+        assertThat(placed.get("staminaPoint")).as("空值按 0 读出").isEqualTo(0);
+        assertThat(staminaInDb(f.characterId)).as("放位不扣体力，也不初始化体力列").isNull();
         assertThat(maxStaminaInDb(f.characterId)).isNull();
-        assertThat(countPositions(f.characterId, f.mapId)).as("拒绝不留痕").isZero();
+        assertThat(countPositions(f.characterId, f.mapId)).as("体力 0 也放得进去").isEqualTo(1);
 
-        seedStamina(f.characterId, 2, 1, 0);   // 当前 2、等级 1、敏捷 0 → 上限 = 2
-        Map<String, Object> first = moveOk(f.token, f.characterId, f.mapId, 0, 0);
+        seedStamina(f.characterId, 0, 1, 0);   // 显式 0 点体力（上限 = 1×2+0 = 2）
+        Map<String, Object> again = moveOk(f.token, f.characterId, f.mapId, 0, 1);
 
-        assertThat(first.get("staminaPoint")).as("2 − 1 = 1").isEqualTo(1);
-        assertThat(first.get("maxStaminaPoint")).as("上限也在这一次扣减里落库了").isEqualTo(2);
-        assertThat(staminaInDb(f.characterId)).isEqualTo(1);
-        assertThat(maxStaminaInDb(f.characterId)).as("两列一起写").isEqualTo(2);
-
-        Map<String, Object> second = moveOk(f.token, f.characterId, f.mapId, 0, 1);
-        assertThat(second.get("staminaPoint")).isEqualTo(0);
-
-        ResponseEntity<Map> third = move(f.token, f.characterId, f.mapId, 0, 2);
-        assertThat(third.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(third.getBody().get("code")).isEqualTo(ErrorCode.STAMINA_NOT_ENOUGH.code());
-        assertThat(staminaInDb(f.characterId)).as("拒绝时一行不写，更不可能是负数").isEqualTo(0);
+        assertThat(again.get("staminaPoint")).isEqualTo(0);
+        assertThat(staminaInDb(f.characterId)).as("体力 0 也不扣、不改").isEqualTo(0);
+        assertThat(maxStaminaInDb(f.characterId)).as("没有扣减动作就不写上限列").isNull();
     }
 
-    // ---------- ：按格扣体力（§16.4 / 应用层校验第 27 条）----------
+    // ---------- （批次 158）目标格的 move_cost 只服务战役层 MOVE，不影响地图编辑放位 ----------
 
     /**
-     * 进入目标格扣**该格** `move_cost`，且**不回满**（探索与战斗的区别，kickoff §3.4）。
+     * 目标格 `move_cost = 2` 也**不扣**：地图编辑的「放 / 移」与角色"走进这一格"是两件事
+     * （按格扣体力只在战役层 `MOVE`，`MovementManager`）。
      *
-     * "不回满"是用**连续两步的读数**证明的：走完第一步是 8，第二步扣 1 之后必须是 7——
-     * 只要服务端在每次移动后回满，读数就会是 10。
+     * 用**连续两步的读数**证明：两步之后体力都还是 10（旧口径会是 8 → 7）。
      */
     @Test
-    void enterCellDeductsItsMoveCostAndExplorationDoesNotRefill() {
+    void enterCellCostDoesNotDeductStamina() {
         Fixture f = newFixture();
         seedStamina(f.characterId, 10, 5, 0);   // 上限 = 5×2+0 = 10
         setCellTraits(f.token, f.mapId, 0, 0, null, 2);
 
         Map<String, Object> first = moveOk(f.token, f.characterId, f.mapId, 0, 0);
 
-        assertThat(first.get("staminaPoint")).as("出参看得见扣完的体力").isEqualTo(8);
-        assertThat(first.get("maxStaminaPoint")).isEqualTo(10);
-        assertThat(staminaInDb(f.characterId)).as("落库也要是 8").isEqualTo(8);
-        assertThat(maxStaminaInDb(f.characterId)).as("上限同一次落库").isEqualTo(10);
+        assertThat(first.get("staminaPoint")).as("放位后体力原样").isEqualTo(10);
+        assertThat(staminaInDb(f.characterId)).as("落库也不变").isEqualTo(10);
+        assertThat(maxStaminaInDb(f.characterId)).as("上限列不被写").isNull();
 
         Map<String, Object> second = moveOk(f.token, f.characterId, f.mapId, 0, 1);   // 默认格 cost=1
 
-        assertThat(second.get("staminaPoint")).as("探索移动不回满：8-1=7，而不是 10").isEqualTo(7);
-        assertThat(staminaInDb(f.characterId)).isEqualTo(7);
+        assertThat(second.get("staminaPoint")).as("再走一步仍不扣").isEqualTo(10);
+        assertThat(staminaInDb(f.characterId)).isEqualTo(10);
     }
 
-    /** 边界：体力**恰好等于**消耗 → 允许，扣到 0（不是负数，也不是"差一点点就拒绝"）。 */
+    /** 体力**恰好等于**目标格消耗：旧口径扣到 0，现在**不扣**、仍是 2（也不会报 40915）。 */
     @Test
-    void staminaExactlyEqualToCostIsAcceptedAndLandsOnZero() {
+    void staminaEqualToCellCostIsNotDeducted() {
         Fixture f = newFixture();
         seedStamina(f.characterId, 2, 1, 0);   // 上限 = 1×2+0 = 2
         setCellTraits(f.token, f.mapId, 0, 0, null, 2);
 
         Map<String, Object> view = moveOk(f.token, f.characterId, f.mapId, 0, 0);
 
-        assertThat(view.get("staminaPoint")).isEqualTo(0);
-        assertThat(staminaInDb(f.characterId)).as("恰好够就是 0，不是负数").isEqualTo(0);
-        assertThat(maxStaminaInDb(f.characterId)).isEqualTo(2);
+        assertThat(view.get("staminaPoint")).as("体力原样（不扣到 0）").isEqualTo(2);
+        assertThat(staminaInDb(f.characterId)).as("落库也不变").isEqualTo(2);
+        assertThat(maxStaminaInDb(f.characterId)).as("上限列不被写").isNull();
         assertThat(view.get("rowNo")).isEqualTo(0);
     }
 
     /**
-     * 边界：体力**差 1** → `40915`，且**拒绝不留痕**（体力原样、上限仍是未写、没有位置行）。
-     * 这条同时钉住"不得扣成负数"：真扣了的话库里会看到 -1。
+     * 体力**比目标格消耗少**：旧口径 `40915`，现在**照样放位成功**、体力原样（不扣成负数）。
+     * 「体力不足」只在战役层 `MOVE` 里判（`MovementManager`），地图编辑不判。
      */
     @Test
-    void staminaOneShortIs40915AndNothingIsWritten() {
+    void staminaLowerThanCellCostStillPlacesAndNothingIsDeducted() {
         Fixture f = newFixture();
         seedStamina(f.characterId, 1, 1, 0);   // 上限 2、当前 1；目标格要 2
         setCellTraits(f.token, f.mapId, 0, 0, null, 2);
 
-        ResponseEntity<Map> resp = move(f.token, f.characterId, f.mapId, 0, 0);
+        Map<String, Object> view = moveOk(f.token, f.characterId, f.mapId, 0, 0);
 
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(resp.getBody().get("code")).isEqualTo(ErrorCode.STAMINA_NOT_ENOUGH.code());
-        assertThat(staminaInDb(f.characterId)).as("拒绝时体力不该被扣成负数").isEqualTo(1);
-        assertThat(maxStaminaInDb(f.characterId)).as("拒绝时上限也不写（一行都不写）").isNull();
-        assertThat(countPositions(f.characterId, f.mapId)).as("拒绝不留痕").isZero();
+        assertThat(view.get("staminaPoint")).isEqualTo(1);
+        assertThat(staminaInDb(f.characterId)).as("不该被扣成负数，也不该被改").isEqualTo(1);
+        assertThat(maxStaminaInDb(f.characterId)).as("上限列不被写").isNull();
+        assertThat(countPositions(f.characterId, f.mapId)).as("放位成功，位置行留下").isEqualTo(1);
     }
 
     /** 目标格 `passable = 0` → **40009**（校验第 27 条的前半句）。 */
@@ -884,13 +891,14 @@ class PositionFlowTest extends AbstractApiTest {
     }
 
     /**
-     * ⑨ §15.3：**玩法规则对玩家同一条**——开放入口不等于放过玩法判定。
+     * ⑨ §15.3 + 批次 158：**玩家卡走同一个位置端点，也就同样不做出入口校验**；
+     * 但"在不在楼里"仍然如实判定（从门口进去照样 `insideBuilding = true`）。
      *
-     * 先验"未进门踩建筑格 → 40909"，再验整条链对玩家是通的（从门口进去会被判定为"在建筑内"）；
-     * 只验前者的话，"把玩法判定整个跳过"也能通过，所以两条一起才说明问题。
+     * <p>`40909` / `40910` / `40911` 的覆盖不在这里：它们只在战役层 `MOVE`
+     * （`CampaignFixedBuildingActionFlowTest`）与「新角色落位」（`place-character`）路径上产出。
      */
     @Test
-    void buildingRulesStillApplyToPlayerCards() {
+    void mapEditingRulesAreTheSameForPlayerCards() {
         CampaignAccess access = newCampaignAccess();
         // 店家在自己的参战图上摆一栋楼：形状 2×1 —— (1,1) 普通格、(1,2) 出入口
         String building = newBuilding(access.shopToken(), "参战图上的楼",
@@ -898,12 +906,13 @@ class PositionFlowTest extends AbstractApiTest {
         placeBuilding(access.shopToken(), access.mapId(), building, 1, 1);
         moveOk(access.playerToken(), access.playerCard(), access.mapId(), 0, 0);
 
-        ResponseEntity<Map> ontoBuildingCell = move(
+        // 未进门踩建筑格：旧口径 40909，现在直接放得进去、如实算在楼内
+        Map<String, Object> ontoBuildingCell = moveOk(
                 access.playerToken(), access.playerCard(), access.mapId(), 1, 1);
-        assertThat(ontoBuildingCell.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(ontoBuildingCell.getBody().get("code"))
-                .isEqualTo(ErrorCode.OUTSIDE_CANNOT_WALK_BUILDING.code());
+        assertThat(ontoBuildingCell.get("insideBuilding")).as("玩家卡同样不做出入口校验").isEqualTo(true);
+        assertThat(ontoBuildingCell.get("mapBuildingId")).isNotNull();
 
+        // 从门口进去照样自动判定进入
         Map<String, Object> entered = moveOk(
                 access.playerToken(), access.playerCard(), access.mapId(), 1, 2);
         assertThat(entered.get("insideBuilding")).as("从门口进去照样自动判定进入").isEqualTo(true);
