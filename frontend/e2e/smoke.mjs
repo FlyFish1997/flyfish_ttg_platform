@@ -2510,10 +2510,12 @@ await check('批次18+48：管理员建物品 → 店家可进物品页 / 可新
   )
   // 弹窗是复用的：偶发读到上一个物品（防具）的槽位选项。重开一次再读，最多 2 次；
   // 仍不对就截图并失败，不掩盖真实回归。
-  for (let attempt = 0; attempt < 2 && JSON.stringify(weaponSlotOptions) !== JSON.stringify(['左手武器', '右手武器']); attempt += 1) {
+  for (let attempt = 0; attempt < 4 && JSON.stringify(weaponSlotOptions) !== JSON.stringify(['左手武器', '右手武器']); attempt += 1) {
     await page.keyboard.press('Escape').catch(() => {})
-    await page.waitForTimeout(400)
+    await page.waitForTimeout(600)
     weaponEquipDialog = await openEquipDialog(firstWeaponRow)
+    // 弹窗复用 + 下拉数据异步：先等一拍再读选项（只放宽等待，不改断言）
+    await page.waitForTimeout(250)
     weaponSlotOptions = await selectOptionTexts(
       page,
       weaponEquipDialog.locator('[data-testid="npc-items-slot-select"]')
@@ -6013,6 +6015,20 @@ async function b26CreateScenarioCampaignMap(opts) {
   })
   must(shelve.body?.code === 0, `上架剧本失败：${JSON.stringify(shelve.body)}`)
 
+  // 批次 159（契约 §149.1）：建战役时一次性冻结已发布章节的地图，所以**地图必须先存在**、
+  // 再建战役；否则战役镜像里没有这张图（「建战役后实际新增的地图不进战役」）。
+  const mv = await apiProbe(page, '/api/maps', 'POST', {
+    chapterId,
+    mapName: opts.mapName,
+    rowCount: opts.rowCount ?? 3,
+    colCount: opts.colCount ?? 4,
+    mapType: 'OUTDOOR'
+  })
+  must(
+    mv.status === 200 && mv.body?.code === 0,
+    `建图「${opts.mapName}」失败：${mv.status}/${JSON.stringify(mv.body)}`
+  )
+
   let campaignId = null
   if (opts.campaignName) {
     const cp = await apiProbe(page, '/api/campaigns', 'POST', {
@@ -6025,18 +6041,6 @@ async function b26CreateScenarioCampaignMap(opts) {
     )
     campaignId = cp.body.data.campaignId
   }
-
-  const mv = await apiProbe(page, '/api/maps', 'POST', {
-    chapterId,
-    mapName: opts.mapName,
-    rowCount: opts.rowCount ?? 3,
-    colCount: opts.colCount ?? 4,
-    mapType: 'OUTDOOR'
-  })
-  must(
-    mv.status === 200 && mv.body?.code === 0,
-    `建图「${opts.mapName}」失败：${mv.status}/${JSON.stringify(mv.body)}`
-  )
 
   return { scenarioId, chapterId, campaignId, mapId: mv.body.data.mapId }
 }
@@ -19561,14 +19565,7 @@ async function b85CreateTwoChapterCampaign(opts) {
   const bookshelf = (shelves.body?.data ?? [])[0]
   must(!!bookshelf, `店家应至少有一个书架才能上架剧本：${JSON.stringify(shelves.body)}`)
   await b31Ok(page, `/api/bookshelves/${bookshelf.bookshelfId}/scenarios`, 'POST', { scenarioId }, '上架剧本')
-  const campaign = await b31Ok(
-    page,
-    '/api/campaigns',
-    'POST',
-    { campaignName: opts.campaignName, scenarioId },
-    `建战役「${opts.campaignName}」`
-  )
-  const campaignId = campaign.campaignId
+  // 批次 159（契约 §149.1）：建战役时一次性冻结已发布章节的地图 → 两张图必须**先建**再建战役。
   const map1 = await b31Ok(
     page,
     '/api/maps',
@@ -19595,6 +19592,14 @@ async function b85CreateTwoChapterCampaign(opts) {
     },
     `建第 2 章图「${opts.map2Name}」（4×5）`
   )
+  const campaign = await b31Ok(
+    page,
+    '/api/campaigns',
+    'POST',
+    { campaignName: opts.campaignName, scenarioId },
+    `建战役「${opts.campaignName}」`
+  )
+  const campaignId = campaign.campaignId
   return {
     scenarioId,
     chapter1Id: chapters[0].chapterId,
@@ -26915,6 +26920,191 @@ await check(
     await page.screenshot({ path: path.join(OUT, '129-b158-map-delete.png') })
     const errs = pageErrors.slice(before)
     must(errs.length === 0, `删除地图链路不该有未捕获异常：${errs.join(' | ')}`)
+  }
+)
+
+// =====================================================================================
+// 批次 159（用户 2026-12-08）：「战役中世界观、剧本、章节、地图、建筑应是实际物的镜像，
+// 不受实际物删除的影响。」
+//
+// 判据层次（真实浏览器 + 接口真值）：
+//   ① 先建世界观 / 剧本 / 章节 / 地图 / 建筑 / NPC 落位，再建战役（冻结口径：先实际物、后战役）；
+//   ② /board 读到镜像的地图 / 格子 / 建筑名 / 角色位置；
+//   ③ 删除实际地图（POST /api/maps/{id}/delete）后：/board 的 mapId / mapName / 格子 / 建筑 /
+//      角色位置全部不变（位置行保持 ON_MAP）；
+//   ④ 删除实际建筑（状态删除）后：/board 建筑名不变；
+//   ⑤ 改实际世界观正文后：GET /api/campaigns/{id}/worldview 仍是发布快照；战役管理页显示该快照；
+//   ⑥ 归档实际剧本后：战役详情 scenarioName 仍是镜像名。
+// =====================================================================================
+await check(
+  '批次159-130：战役五类镜像——先实际物后建战役 → 删除实际地图 / 建筑、改/归档实际剧本与世界观后，/board 的地图/格子/建筑/角色位置与战役世界观快照全部不变（契约 §149 / 业务规则 §90）',
+  async () => {
+    // E2E_ONLY 单跑时页面还在 about:blank，localStorage 不可读；先落到本站（与其它自包含判据同做法）。
+    if (!page.url().startsWith(BASE)) {
+      await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    }
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+    const scenarioName = `B159镜像剧本_${suffix}`
+    const campaignName = `B159镜像战役_${suffix}`
+    const worldviewTitle = `B159世界观_${suffix}`
+    const worldviewContent = `B159世界观正文第一行-${suffix}\n发布后改正文不应进战役`
+    const worldviewEdited = `B159世界观正文【已改】-${suffix}`
+
+    // ---------- ① 实际物（世界观 / 剧本 / 章节 / 地图 / 建筑 / NPC 落位） ----------
+    const wv = await apiProbe(page, '/api/worldviews', 'POST', {
+      worldviewTitle,
+      worldviewContent
+    })
+    must(wv.status === 200 && wv.body?.code === 0, `建世界观应成功：${wv.status}/${JSON.stringify(wv.body)}`)
+    const worldviewId = wv.body.data.worldviewId
+
+    const scenarioId = await b35CreateScenario(page, scenarioName, worldviewId)
+    const ch1 = await apiProbe(page, `/api/scenarios/${scenarioId}/chapters`, 'POST', {
+      chapterNo: 1, chapterName: `B159一章_${suffix}`, chapterContent: '第一章'
+    })
+    const ch2 = await apiProbe(page, `/api/scenarios/${scenarioId}/chapters`, 'POST', {
+      chapterNo: 2, chapterName: `B159二章_${suffix}`, chapterContent: '第二章'
+    })
+    must(
+      ch1.status === 200 && ch1.body?.code === 0 && ch2.status === 200 && ch2.body?.code === 0,
+      `建两章应成功：${ch1.status}/${JSON.stringify(ch1.body)} / ${ch2.status}/${JSON.stringify(ch2.body)}`
+    )
+    const chapter1Id = ch1.body.data.chapterId
+    const chapter2Id = ch2.body.data.chapterId
+    const mkMap = async (chapterId, label) => {
+      const mv = await apiProbe(page, '/api/maps', 'POST', {
+        chapterId,
+        mapName: `B159地图_${label}_${suffix}`,
+        rowCount: 3,
+        colCount: 4,
+        mapType: 'OUTDOOR'
+      })
+      must(mv.status === 200 && mv.body?.code === 0, `建${label}地图应成功：${mv.status}/${JSON.stringify(mv.body)}`)
+      return mv.body.data.mapId
+    }
+    const map1 = await mkMap(chapter1Id, '一')
+    await mkMap(chapter2Id, '二')
+
+    // 建筑（2×2，左上角出入口）摆到第 1 章图上；NPC 落在图内一格
+    // 用**本判据专用**的建筑：b23 的建筑被批次 23 的判据留在别的图上（INTACT），
+    // 直接删它会命中既有的 40907「还有生效落位」；这里建自己的、只在 map1 上摆一次。
+    const buildingName = `B159镜像建筑_${suffix}`
+    const buildingCreated = await apiProbe(page, '/api/buildings', 'POST', {
+      buildingName,
+      buildingDesc: '批次 159 冒烟：战役建筑镜像',
+      destructible: 1,
+      cells: B23_BUILDING_CELLS
+    })
+    must(
+      buildingCreated.status === 200 && buildingCreated.body?.code === 0,
+      `建本判据建筑应成功：${buildingCreated.status}/${JSON.stringify(buildingCreated.body)}`
+    )
+    const buildingId = buildingCreated.body.data.buildingId
+    const placedBuilding = await apiProbe(page, `/api/maps/${map1}/buildings`, 'POST', {
+      buildingId, originRow: 0, originCol: 0
+    })
+    must(
+      placedBuilding.status === 200 && placedBuilding.body?.code === 0,
+      `把建筑摆到第 1 章图应成功：${placedBuilding.status}/${JSON.stringify(placedBuilding.body)}`
+    )
+    const npcId = await b31CreateNpc(`B159镜像NPC_${suffix}`, {
+      strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2
+    })
+    const npcPlaced = await apiProbe(page, `/api/characters/${npcId}/position`, 'PUT', {
+      mapId: map1, rowNo: 2, colNo: 3
+    })
+    must(npcPlaced.status === 200 && npcPlaced.body?.code === 0, `前置放 NPC 应成功：${npcPlaced.status}/${JSON.stringify(npcPlaced.body)}`)
+
+    // 发布章节 → 发布剧本 → 上架 → 建战役（冻结：此时全部已发布章节与地图都已存在）
+    for (const chapterId of [chapter1Id, chapter2Id]) {
+      const pub = await apiProbe(page, `/api/chapters/${chapterId}/publish`, 'POST')
+      must(pub.status === 200 && pub.body?.code === 0, `发布章节应成功：${pub.status}/${JSON.stringify(pub.body)}`)
+    }
+    const scPub = await apiProbe(page, `/api/scenarios/${scenarioId}/publish`, 'POST')
+    must(scPub.status === 200 && scPub.body?.code === 0, `发布剧本应成功：${scPub.status}/${JSON.stringify(scPub.body)}`)
+    const shelves = await apiProbe(page, '/api/bookshelves/mine', 'GET')
+    must((shelves.body?.data ?? []).length > 0, `店家应至少有一个书架：${JSON.stringify(shelves.body)}`)
+    const shelve = await apiProbe(page, `/api/bookshelves/${shelves.body.data[0].bookshelfId}/scenarios`, 'POST', { scenarioId })
+    must(shelve.status === 200 && shelve.body?.code === 0, `上架剧本应成功：${shelve.status}/${JSON.stringify(shelve.body)}`)
+    const cp = await apiProbe(page, '/api/campaigns', 'POST', { campaignName, scenarioId })
+    must(cp.status === 200 && cp.body?.code === 0, `建战役应成功：${cp.status}/${JSON.stringify(cp.body)}`)
+    const campaignId = cp.body.data.campaignId
+    // 把 NPC 拉进战役（桌面 characters[] 只列战役在用卡；位置行是拉卡之前就放好的）
+    const npcCampaignCharacterId = await b31PlaceCard(page, campaignId, npcId, '把镜像 NPC 拉进战役')
+    must(!!npcCampaignCharacterId, '镜像 NPC 应已拉进战役')
+
+    // ---------- ② 建战役后的镜像真值 ----------
+    const board1 = await b64Board(campaignId)
+    must(board1.mapId === map1, `桌面应显示第 1 章镜像地图（source id=${map1}）：实际 ${JSON.stringify(board1.mapId)}`)
+    must((board1.cells ?? []).length === 3 * 4, `镜像格子数应为 3×4：实际 ${(board1.cells ?? []).length}`)
+    must((board1.buildings ?? []).length === 1, `桌面应看到 1 栋镜像建筑：实际 ${JSON.stringify((board1.buildings ?? []).map((b) => b.buildingName))}`)
+    const boardBuildingName = board1.buildings[0].buildingName
+    must(boardBuildingName === buildingName, `建筑名应是镜像时的实际名：实际 ${JSON.stringify(boardBuildingName)}`) 
+    const npcOnBoard = (board1.characters ?? []).find((c) => c.characterName === `B159镜像NPC_${suffix}`)
+    must(!!npcOnBoard && npcOnBoard.rowNo === 2 && npcOnBoard.colNo === 3, `镜像前 NPC 应在 (2,3)：${JSON.stringify(npcOnBoard)}`)
+    // /board 的章节清单按既有口径只列「≤ 当前进度章」的镜像章节（建战役进度 = 第 1 章 → 只列第 1 章）；
+    // 镜像本身冻结了 2 章（见批次 159 后端隔离测试），这里只验桌面清单口径。
+    must(
+      (board1.chapters ?? []).length === 1 && board1.chapters[0]?.chapterNo === 1,
+      `章节清单应是 ≤ 当前进度的镜像章节（第 1 章）：${JSON.stringify((board1.chapters ?? []).map((c) => c.chapterNo))}`
+    )
+
+    // ---------- ③ 删除实际地图 → 战役桌面完全不变 ----------
+    const delMap = await apiProbe(page, `/api/maps/${map1}/delete`, 'POST')
+    must(delMap.status === 200, `删除实际地图应成功：${delMap.status}/${JSON.stringify(delMap.body)}`)
+    const board2 = await b64Board(campaignId)
+    must(board2.mapId === map1, `删实际图后桌面 mapId 应不变：${JSON.stringify(board2.mapId)}`)
+    must(board2.mapName === board1.mapName, `删实际图后桌面地图名应不变：${JSON.stringify(board2.mapName)} vs ${JSON.stringify(board1.mapName)}`)
+    must((board2.cells ?? []).length === 3 * 4, `删实际图后镜像格子数应不变：实际 ${(board2.cells ?? []).length}`)
+    must((board2.buildings ?? []).length === 1 && board2.buildings[0].buildingName === boardBuildingName,
+      `删实际图后建筑应仍在（读建筑快照）：${JSON.stringify((board2.buildings ?? []).map((b) => b.buildingName))}`)
+    const npcStill = (board2.characters ?? []).find((c) => c.characterName === `B159镜像NPC_${suffix}`)
+    must(!!npcStill && npcStill.rowNo === 2 && npcStill.colNo === 3,
+      `删实际图后角色位置行应保持 ON_MAP/(2,3)：${JSON.stringify(npcStill)}`)
+
+    // ---------- ④ 删除实际建筑 → 桌面建筑名不变 ----------
+    const delBuilding = await apiProbe(page, `/api/buildings/${buildingId}/delete`, 'POST')
+    must(delBuilding.status === 200, `删除实际建筑应成功：${delBuilding.status}/${JSON.stringify(delBuilding.body)}`)
+    const board3 = await b64Board(campaignId)
+    must((board3.buildings ?? []).length === 1 && board3.buildings[0].buildingName === boardBuildingName,
+      `删实际建筑后桌面建筑名应不变（读建筑快照）：${JSON.stringify((board3.buildings ?? []).map((b) => b.buildingName))}`)
+
+    // ---------- ⑤ 世界观快照：改实际正文后战役仍读发布快照 ----------
+    const wv1 = await apiProbe(page, `/api/campaigns/${campaignId}/worldview`, 'GET')
+    must(wv1.status === 200 && wv1.body?.code === 0, `读战役世界观应成功：${wv1.status}/${JSON.stringify(wv1.body)}`)
+    must(wv1.body.data?.title === worldviewTitle && wv1.body.data?.content === worldviewContent,
+      `战役世界观应是发布快照原文：实际 ${JSON.stringify(wv1.body.data)}`)
+    const wvEdit = await apiProbe(page, `/api/worldviews/${worldviewId}`, 'PUT', {
+      worldviewTitle: `${worldviewTitle}-改`,
+      worldviewContent: worldviewEdited
+    })
+    must(wvEdit.status === 200 && wvEdit.body?.code === 0, `改实际世界观应成功：${wvEdit.status}/${JSON.stringify(wvEdit.body)}`)
+    const wv2 = await apiProbe(page, `/api/campaigns/${campaignId}/worldview`, 'GET')
+    must(wv2.body?.data?.title === worldviewTitle && wv2.body?.data?.content === worldviewContent,
+      `改实际世界观后战役快照应不变：实际 ${JSON.stringify(wv2.body?.data)}`)
+
+    // 战役管理页显示只读世界观卡片（快照原文）
+    await page.goto(`${BASE}/campaigns/${campaignId}/manage`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-worldview"]').waitFor({ state: 'visible', timeout: 20000 })
+    const wvTitleText = ((await page.locator('[data-testid="campaign-worldview-title"]').innerText()) ?? '').trim()
+    const wvContentText = ((await page.locator('[data-testid="campaign-worldview-content"]').innerText()) ?? '').trim()
+    must(wvTitleText.includes(worldviewTitle), `战役详情世界观标题应显示快照标题：实际「${wvTitleText}」`)
+    must(wvContentText.includes('发布后改正文不应进战役'), `战役详情世界观正文应显示快照正文：实际「${wvContentText}」`)
+
+    // ---------- ⑥ 归档实际剧本 → 战役详情剧本名仍是镜像名 ----------
+    const archived = await apiProbe(page, `/api/scenarios/${scenarioId}/archive`, 'POST')
+    must(archived.status === 200 && archived.body?.code === 0, `归档实际剧本应成功：${archived.status}/${JSON.stringify(archived.body)}`)
+    const campaignView = await apiProbe(page, `/api/campaigns/${campaignId}`, 'GET')
+    must(campaignView.body?.data?.scenarioName === scenarioName,
+      `归档实际剧本后战役详情剧本名应仍是镜像名：实际 ${JSON.stringify(campaignView.body?.data?.scenarioName)}`)
+    const board4 = await b64Board(campaignId)
+    must(board4.mapId === map1 && (board4.cells ?? []).length === 3 * 4, '归档剧本后战役桌面仍可读（镜像）')
+
+    await page.screenshot({ path: path.join(OUT, '130-b159-campaign-mirror.png') })
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, `战役镜像隔离链路不该有未捕获异常：${errs.join(' | ')}`)
   }
 )
 

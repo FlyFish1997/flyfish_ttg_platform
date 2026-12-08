@@ -675,6 +675,48 @@ create index if not exists idx_t_campaign_buff_02 on public.t_campaign_buff (cam
 
 create index if not exists idx_t_campaign_buff_03 on public.t_campaign_buff (target_type, target_id);
 
+-- ======== t-campaign-building-snapshot.json ========
+create table if not exists public.t_campaign_building_snapshot (
+    campaign_building_snapshot_id varchar(32) not null,
+    campaign_id varchar(32),
+    map_snapshot_id varchar(32),
+    source_map_building_id varchar(32),
+    building_id varchar(32),
+    building_name varchar(200),
+    building_desc varchar(2000),
+    destructible int,
+    status varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_campaign_building_snapshot is '战役建筑镜像（建战役时随地图镜像复制该图生效落位对应的建筑定义；之后实际建筑怎么删改都不影响本战役，形状与落位见地图格快照，契约 §149）';
+comment on column public.t_campaign_building_snapshot.campaign_building_snapshot_id is '战役建筑快照ID';
+comment on column public.t_campaign_building_snapshot.campaign_id is '所属战役（存战役的 campaign_id；镜像行按战役隔离）';
+comment on column public.t_campaign_building_snapshot.map_snapshot_id is '所属地图快照（存地图快照的 map_snapshot_id）';
+comment on column public.t_campaign_building_snapshot.source_map_building_id is '来源落位（存落位的 map_building_id；只作溯源，运行时读本表不回查实际落位）';
+comment on column public.t_campaign_building_snapshot.building_id is '来源建筑（存建筑的 building_id；只作溯源）';
+comment on column public.t_campaign_building_snapshot.building_name is '镜像时的建筑名';
+comment on column public.t_campaign_building_snapshot.building_desc is '镜像时的建筑说明';
+comment on column public.t_campaign_building_snapshot.destructible is '镜像时是否可被摧毁：0 不可摧毁 / 1 可摧毁';
+comment on column public.t_campaign_building_snapshot.status is '镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这栋镜像建筑，行保留不物理删除）';
+comment on column public.t_campaign_building_snapshot.created_at is '镜像时间';
+comment on column public.t_campaign_building_snapshot.updated_at is '最后修改时间';
+comment on column public.t_campaign_building_snapshot.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_campaign_building_snapshot.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_campaign_building_snapshot.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_campaign_building_snapshot add constraint if not exists pk_t_campaign_building_snapshot primary key (campaign_building_snapshot_id);
+
+create unique index if not exists uq_t_campaign_building_snapshot on public.t_campaign_building_snapshot (campaign_id, source_map_building_id);
+
+create index if not exists idx_t_campaign_building_snapshot_02 on public.t_campaign_building_snapshot (map_snapshot_id);
+
+create index if not exists idx_t_campaign_building_snapshot_03 on public.t_campaign_building_snapshot (building_id);
+
 -- ======== t-campaign-character-event.json ========
 create table if not exists public.t_campaign_character_event (
     campaign_event_id varchar(32) not null,

@@ -47,12 +47,19 @@ public class VisionService {
     private final JdbcTemplate jdbc;
     private final BuildingZoneLookup buildingZoneLookup;
     private final CampaignService campaignService;
+    /**
+     * （批次 159 / 契约 §149.3）战役镜像只读口：地图尺寸 / 章节号 / 格子（建筑分区）只读快照表，
+     * 不回查 {@code T_MAP} / {@code T_CHAPTER}（业务规则 §90 R2）。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror;
 
     public VisionService(JdbcTemplate jdbc, BuildingZoneLookup buildingZoneLookup,
-                         CampaignService campaignService) {
+                         CampaignService campaignService,
+                         com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror) {
         this.jdbc = jdbc;
         this.buildingZoneLookup = buildingZoneLookup;
         this.campaignService = campaignService;
+        this.mirror = mirror;
     }
 
     /** 视野距离归一：空 / 非正数一律按 {@link #DEFAULT_VISION_RANGE}（契约 §140.1）。 */
@@ -95,7 +102,7 @@ public class VisionService {
             return new VisionResult(true, DEFAULT_VISION_RANGE, List.of(), List.of(), List.of());
         }
         List<Observer> observers = observers(campaignId, mapId);
-        Set<Cell> visible = visibleCells(mapId, rowCount, colCount, observers);
+        Set<Cell> visible = visibleCells(campaignId, mapId, rowCount, colCount, observers);
         Set<Cell> explored = new HashSet<>(exploredCells(campaignId, mapId));
         explored.addAll(visible);
         return new VisionResult(true, DEFAULT_VISION_RANGE, toMaskRows(visible, rowCount, colCount),
@@ -115,17 +122,12 @@ public class VisionService {
         if (mapId == null || mapId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "mapId 必填");
         }
-        requireMapOfCampaign(campaign.getScenarioId(), mapId);                                       // 40000 / 40407
-        Integer[] size = mapSize(mapId);
-        if (size == null) {
-            throw new BizException(ErrorCode.MAP_NOT_FOUND, "这张图不存在");
-        }
-        int rowCount = size[0];
-        int colCount = size[1];
-        // 章节未推进到 → 40952（与 /board 的 ?chapterNo 同一道门）
-        Integer chapterNo = jdbc.queryForObject(
-                "select ch.chapter_no from public.t_map m join public.t_chapter ch on ch.chapter_id = m.chapter_id"
-                        + " where m.map_id = ?", Integer.class, mapId);
+        // （批次 159 / 契约 §149.3）：图必须在本战役的**镜像地图**里（实际图删了也照常可探索）。
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map = requireMapOfCampaign(campaignId, mapId);
+        int rowCount = map.rowCount();
+        int colCount = map.colCount();
+        // 章节未推进到 → 40952（与 /board 的 ?chapterNo 同一道门）；章节号取镜像章节行。
+        Integer chapterNo = map.chapterNo();
         int currentChapterNo = campaign.getCurrentChapterNo() == null ? 1 : campaign.getCurrentChapterNo();
         if (chapterNo != null && chapterNo > currentChapterNo) {
             throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
@@ -136,7 +138,8 @@ public class VisionService {
             // 主持人不受限：没有迷雾，也就没有「本次可见」可写。
             return new VisionDtos.ExploreView(0, exploredCells(campaignId, mapId).size());
         }
-        Set<Cell> visible = visibleCells(mapId, rowCount, colCount, observers(campaignId, mapId));
+        Set<Cell> visible = visibleCells(campaignId, mapId, rowCount, colCount,
+                observers(campaignId, mapId));
         Set<Cell> known = new HashSet<>(exploredCells(campaignId, mapId));
         List<Cell> missing = new ArrayList<>();
         for (Cell cell : visible) {
@@ -260,13 +263,14 @@ public class VisionService {
     // ==================== 可见性判定 ====================
 
     /** 全部观察者可见格的并集。 */
-    public Set<Cell> visibleCells(String mapId, int rowCount, int colCount, List<Observer> observers) {
+    public Set<Cell> visibleCells(String campaignId, String mapId, int rowCount, int colCount,
+                                  List<Observer> observers) {
         Set<Cell> blockers = blockerCells(mapId);
         Map<Cell, BuildingZoneLookup.Zone> zones = new HashMap<>();
         Set<Cell> visible = new LinkedHashSet<>();
         for (Observer observer : observers) {
             BuildingZoneLookup.Zone observerZone =
-                    zoneOf(mapId, observer.rowNo(), observer.colNo(), zones);
+                    zoneOf(campaignId, mapId, observer.rowNo(), observer.colNo(), zones);
             for (int row = Math.max(0, observer.rowNo() - observer.visionRange());
                  row <= Math.min(rowCount - 1, observer.rowNo() + observer.visionRange()); row++) {
                 for (int col = Math.max(0, observer.colNo() - observer.visionRange());
@@ -279,7 +283,7 @@ public class VisionService {
                             > observer.visionRange()) {
                         continue;
                     }
-                    if (!sameZone(observerZone, zoneOf(mapId, row, col, zones))) {
+                    if (!sameZone(observerZone, zoneOf(campaignId, mapId, row, col, zones))) {
                         continue;   // R3：建筑内外互不可见（入口格同时在内与外）
                     }
                     if (!lineOfSightClear(observer, target, blockers)) {
@@ -316,10 +320,11 @@ public class VisionService {
         return blockers;
     }
 
-    private BuildingZoneLookup.Zone zoneOf(String mapId, int rowNo, int colNo,
+    private BuildingZoneLookup.Zone zoneOf(String campaignId, String mapId, int rowNo, int colNo,
                                            Map<Cell, BuildingZoneLookup.Zone> cache) {
         Cell key = new Cell(rowNo, colNo);
-        return cache.computeIfAbsent(key, cell -> buildingZoneLookup.zoneAt(mapId, cell.rowNo(), cell.colNo()));
+        return cache.computeIfAbsent(key,
+                cell -> buildingZoneLookup.zoneAt(campaignId, mapId, cell.rowNo(), cell.colNo()));
     }
 
     /**
@@ -430,28 +435,20 @@ public class VisionService {
         return rows;
     }
 
-    private Integer[] mapSize(String mapId) {
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "select row_count, col_count from public.t_map where map_id = ?", mapId);
-        if (rows.isEmpty()) {
-            return null;
-        }
-        return new Integer[]{numberOf(rows.get(0).get("ROW_COUNT")), numberOf(rows.get(0).get("COL_COUNT"))};
-    }
-
-    /** 目标图必须属于本战役所挂剧本（与 {@code FixedBuildingService} 同一口径）。 */
-    private void requireMapOfCampaign(String scenarioId, String mapId) {
-        if (scenarioId == null) {
+    /**
+     * 目标图必须属于**本战役的镜像地图**（与 {@code FixedBuildingService} 同一口径）。
+     *
+     * <p>（批次 159 / 契约 §149.3）只读 {@code T_CAMPAIGN_MAP_SNAPSHOT}：实际地图被删除后镜像仍在，
+     * 战役里的视野 / 探索照常可用。
+     */
+    private com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef requireMapOfCampaign(
+            String campaignId, String mapId) {
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map =
+                mirror.mapOfSourceMap(campaignId, mapId);
+        if (map == null) {
             throw new BizException(ErrorCode.MAP_NOT_FOUND, "这张图不在本战役所挂剧本里");
         }
-        Integer count = jdbc.queryForObject(
-                "select count(*) from public.t_map m"
-                        + " join public.t_chapter ch on ch.chapter_id = m.chapter_id"
-                        + " where m.map_id = ? and ch.scenario_id = ?",
-                Integer.class, mapId, scenarioId);
-        if (count == null || count == 0) {
-            throw new BizException(ErrorCode.MAP_NOT_FOUND, "这张图不在本战役所挂剧本里");
-        }
+        return map;
     }
 
     private static String stringOf(Object value) {

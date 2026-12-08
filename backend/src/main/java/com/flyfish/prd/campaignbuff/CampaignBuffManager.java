@@ -91,9 +91,17 @@ public class CampaignBuffManager {
     private final CampaignBuffService campaignBuffService;
     private final JdbcTemplate jdbc;
 
-    public CampaignBuffManager(CampaignBuffService campaignBuffService, JdbcTemplate jdbc) {
+    /**
+     * （批次 159 / 契约 §149.3）战役镜像只读口：格增减益扩散要枚举「本图全部格」，
+     * 只读 {@code T_CAMPAIGN_MAP_CELL_SNAPSHOT}（实际地图删除后照常施加）。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror;
+
+    public CampaignBuffManager(CampaignBuffService campaignBuffService, JdbcTemplate jdbc,
+                               com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror) {
         this.campaignBuffService = campaignBuffService;
         this.jdbc = jdbc;
+        this.mirror = mirror;
     }
 
     // ==================== 一、战役回合开始挂载（规则 3 / 9） ====================
@@ -285,7 +293,7 @@ public class CampaignBuffManager {
             int rounds = finiteRounds(row.durationRounds());
             if (spread) {
                 // 规则 6 / 12：该格 + 切比雪夫距离 ≤ effectRange 的全部地图格（格实例不结算）
-                for (CellRef cell : cellsWithin(mapId, releaseRowNo, releaseColNo, effectRange)) {
+                for (CellRef cell : cellsWithin(campaignId, mapId, releaseRowNo, releaseColNo, effectRange)) {
                     campaignBuffService.applyCellFromDefinition(campaignId, cell.mapCellId(),
                             row.buffId(), rounds);
                 }
@@ -421,14 +429,21 @@ public class CampaignBuffManager {
     }
 
     /** 本图上与释放点**切比雪夫距离 ≤ effectRange** 的全部地图格（含释放点那一格）。 */
-    private List<CellRef> cellsWithin(String mapId, int releaseRowNo, int releaseColNo,
-                                      int effectRange) {
+    private List<CellRef> cellsWithin(String campaignId, String mapId,
+                                      int releaseRowNo, int releaseColNo, int effectRange) {
         int range = Math.max(0, effectRange);
-        List<CellRef> allCells = jdbc.query(
-                "select map_cell_id, row_no, col_no from public.t_map_cell where map_id = ?",
-                (rs, rowNum) -> new CellRef(rs.getString("map_cell_id"),
-                        rs.getInt("row_no"), rs.getInt("col_no")),
-                mapId);
+        // （批次 159 / 契约 §149.3）：只枚举**本战役镜像地图**的格子（实例行 target_id 仍是来源格 id）。
+        List<CellRef> allCells = new ArrayList<>();
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map =
+                mirror.mapOfSourceMap(campaignId, mapId);
+        if (map != null) {
+            for (com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Cell cell
+                    : mirror.cells(map.mapSnapshotId())) {
+                if (cell.sourceMapCellId() != null) {
+                    allCells.add(new CellRef(cell.sourceMapCellId(), cell.rowNo(), cell.colNo()));
+                }
+            }
+        }
         List<CellRef> inRange = new ArrayList<>();
         for (CellRef cell : allCells) {
             if (Math.abs(cell.rowNo() - releaseRowNo) <= range

@@ -38,11 +38,12 @@ class Batch155ScenarioScopedPositionFlowTest extends AbstractCampaignActionTest 
         String shelf = data(post("/api/bookshelves", body("bookshelfName", "批次155书架，" + suffix), token))
                 .get("bookshelfId").toString();
         post("/api/bookshelves/" + shelf + "/scenarios", body("scenarioId", scenarioB), token);
-        String campaignB = data(post("/api/campaigns", body("campaignName", "批次155团，" + suffix,
-                "scenarioId", scenarioB), token)).get("campaignId").toString();
+        // （批次 159 冻结口径）先建剧本 B 的地图、再建战役 B：建战役冻结章节地图镜像。
         String mapB = data(post("/api/maps", body("chapterId", chapterB,
                 "mapName", "批次155第一章图，" + suffix, "rowCount", 3, "colCount", 3,
                 "mapType", "OUTDOOR"), token)).get("mapId").toString();
+        String campaignB = data(post("/api/campaigns", body("campaignName", "批次155团，" + suffix,
+                "scenarioId", scenarioB), token)).get("campaignId").toString();
         String ccB = data(post("/api/campaigns/" + campaignB + "/characters",
                 body("characterId", npc), token)).get("campaignCharacterId").toString();
 

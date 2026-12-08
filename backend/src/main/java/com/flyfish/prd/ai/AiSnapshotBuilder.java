@@ -62,13 +62,19 @@ public class AiSnapshotBuilder {
     /** 技能类型「主动」（字典 `SKILL_TYPE`；被动技能不得施放，§40）。 */
     private static final String SKILL_TYPE_ACTIVE = "ACTIVE";
 
-    /** 地图底色格「启用」状态（字典 `ENABLE_STATUS`）。 */
-    private static final String CELL_STATUS_ENABLED = "ENABLED";
-
     private final JdbcTemplate jdbc;
 
-    public AiSnapshotBuilder(JdbcTemplate jdbc) {
+    /**
+     * （批次 159 / 契约 §149.3）战役镜像只读口：AI 感知的地图名 / 可见格（地形 / 通行 / 遮挡）
+     * 只读 {@code T_CAMPAIGN_MAP_SNAPSHOT} / {@code T_CAMPAIGN_MAP_CELL_SNAPSHOT}，
+     * 不回查 {@code T_MAP} / {@code T_MAP_CELL}（业务规则 §90 R2）。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror;
+
+    public AiSnapshotBuilder(JdbcTemplate jdbc,
+                             com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror) {
         this.jdbc = jdbc;
+        this.mirror = mirror;
     }
 
     /** 行动者在某张地图上的坐标；没有「在图中」的位置行时用 {@code null} 表示（不是 0,0）。 */
@@ -105,7 +111,7 @@ public class AiSnapshotBuilder {
         actor.put("row", actorCell == null ? null : actorCell.row());
         actor.put("col", actorCell == null ? null : actorCell.col());
         snapshot.put("actor", actor);
-        snapshot.put("visibleCells", visibleCells(characterId, mapId).stream()
+        snapshot.put("visibleCells", visibleCells(campaignId, characterId, mapId).stream()
                 .map(this::cellView).toList());
         snapshot.put("audibleEvents", audibleEvents(campaignId));
         snapshot.put("selfAttributes", selfAttributes);
@@ -113,7 +119,7 @@ public class AiSnapshotBuilder {
                 .map(this::targetView).toList());
         Map<String, Object> scene = new LinkedHashMap<>();
         scene.put("mapId", mapId);
-        scene.put("mapName", mapName(mapId));
+        scene.put("mapName", mapName(campaignId, mapId));
         // 契约 §47.5：locationDesc / timeDesc 仍留空（字段留位，本批不做）
         scene.put("locationDesc", null);
         scene.put("timeDesc", null);
@@ -164,12 +170,12 @@ public class AiSnapshotBuilder {
      *
      * 结果按 `(row_no, col_no)` 升序，与旧实现一致（可重放）。
      */
-    public List<VisibleCell> visibleCells(String characterId, String mapId) {
+    public List<VisibleCell> visibleCells(String campaignId, String characterId, String mapId) {
         ActorCell actor = actorCell(characterId, mapId);
         if (actor == null) {
             return List.of();
         }
-        List<VisibleCell> box = cellsInBox(mapId, actor.row(), actor.col());
+        List<VisibleCell> box = cellsInBox(campaignId, mapId, actor.row(), actor.col());
         Map<ActorCell, VisibleCell> byCoord = new HashMap<>();
         for (VisibleCell cell : box) {
             byCoord.put(new ActorCell(cell.row(), cell.col()), cell);
@@ -244,25 +250,25 @@ public class AiSnapshotBuilder {
     }
 
     /** 半径 6 格内的地图底色格（`T_MAP_CELL` 启用行）。 */
-    private List<VisibleCell> cellsInBox(String mapId, int row, int col) {
+    private List<VisibleCell> cellsInBox(String campaignId, String mapId, int row, int col) {
         if (mapId == null || mapId.isBlank()) {
             return List.of();
         }
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "select row_no, col_no, cell_type, passable, move_cost from public.t_map_cell"
-                        + " where map_id = ? and status = ?"
-                        + " and row_no between ? and ? and col_no between ? and ?"
-                        + " order by row_no, col_no",
-                mapId, CELL_STATUS_ENABLED,
-                row - VIEW_RADIUS, row + VIEW_RADIUS, col - VIEW_RADIUS, col + VIEW_RADIUS);
+        // （批次 159 / 契约 §149.3）只读镜像生效地形格；范围仍按半径 6 格裁剪。
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map =
+                mirror.mapOfSourceMap(campaignId, mapId);
+        if (map == null) {
+            return List.of();
+        }
         List<VisibleCell> cells = new ArrayList<>();
-        for (Map<String, Object> cell : rows) {
-            cells.add(new VisibleCell(
-                    intOf(cell.get("ROW_NO")),
-                    intOf(cell.get("COL_NO")),
-                    cell.get("CELL_TYPE") == null ? null : String.valueOf(cell.get("CELL_TYPE")),
-                    intOrDefault(cell.get("PASSABLE"), MapDefaults.PASSABLE),
-                    intOrDefault(cell.get("MOVE_COST"), MapDefaults.MOVE_COST)));
+        for (com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Cell cell
+                : mirror.cells(map.mapSnapshotId())) {
+            if (cell.rowNo() >= row - VIEW_RADIUS && cell.rowNo() <= row + VIEW_RADIUS
+                    && cell.colNo() >= col - VIEW_RADIUS && cell.colNo() <= col + VIEW_RADIUS) {
+                cells.add(new VisibleCell(cell.rowNo(), cell.colNo(), cell.cellType(),
+                        cell.passable() == null ? MapDefaults.PASSABLE : cell.passable(),
+                        cell.moveCost() == null ? MapDefaults.MOVE_COST : cell.moveCost()));
+            }
         }
         return cells;
     }
@@ -434,13 +440,13 @@ public class AiSnapshotBuilder {
         return item;
     }
 
-    private String mapName(String mapId) {
+    private String mapName(String campaignId, String mapId) {
         if (mapId == null || mapId.isBlank()) {
             return null;
         }
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "select map_name from public.t_map where map_id = ?", mapId);
-        return rows.isEmpty() ? null : stringOf(rows.get(0).get("MAP_NAME"));
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map =
+                mirror.mapOfSourceMap(campaignId, mapId);
+        return map == null ? null : map.mapName();
     }
 
     private static int intColumn(ResultSet rs, String column) throws SQLException {

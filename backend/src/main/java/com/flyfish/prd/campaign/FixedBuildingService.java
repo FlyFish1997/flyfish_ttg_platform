@@ -41,19 +41,26 @@ public class FixedBuildingService {
     private final PositionService positionService;
     private final CampaignSnapshotManager campaignSnapshotManager;
     private final JdbcTemplate jdbc;
+    /**
+     * （批次 159 / 契约 §149.3）战役镜像只读口：放固定物建筑前的「图属于本战役」判定
+     * 只读 {@code T_CAMPAIGN_MAP_SNAPSHOT}，不回查 {@code T_MAP} / {@code T_CHAPTER}。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror;
 
     public FixedBuildingService(CampaignService campaignService,
                                 CampaignCharacterService campaignCharacterService,
                                 CharacterService characterService,
                                 PositionService positionService,
                                 CampaignSnapshotManager campaignSnapshotManager,
-                                JdbcTemplate jdbc) {
+                                JdbcTemplate jdbc,
+                                com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror) {
         this.campaignService = campaignService;
         this.campaignCharacterService = campaignCharacterService;
         this.characterService = characterService;
         this.positionService = positionService;
         this.campaignSnapshotManager = campaignSnapshotManager;
         this.jdbc = jdbc;
+        this.mirror = mirror;
     }
 
     /**
@@ -119,7 +126,7 @@ public class FixedBuildingService {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
                     "战役已经是 " + campaign.getStatus() + "，不能放置固定物建筑");            // 40902
         }
-        requireMapOfCampaign(campaign.getScenarioId(), mapId);                                  // 40000 / 40407
+        requireMapOfCampaign(campaignId, mapId);                                                // 40000 / 40407
         // 走「战役级放置」而不是 `place`：地图归属已按本战役剧本判过，
         // 位置端点那层「店家自己的图」会把别人分享的剧本错拒。
         return positionService.placeForCampaign(card.getCharacterId(), mapId, rowNo, colNo);
@@ -196,16 +203,13 @@ public class FixedBuildingService {
      *
      * <p>用 {@code mapId} 为空时报 40000：这是缺参数，不是「看不见这张图」。
      */
-    private void requireMapOfCampaign(String scenarioId, String mapId) {
+    private void requireMapOfCampaign(String campaignId, String mapId) {
         if (mapId == null || mapId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "mapId 必填");
         }
-        Integer count = jdbc.queryForObject(
-                "select count(*) from public.t_map m"
-                        + " join public.t_chapter ch on ch.chapter_id = m.chapter_id"
-                        + " where m.map_id = ? and ch.scenario_id = ?",
-                Integer.class, mapId, scenarioId);
-        if (count == null || count == 0) {
+        // （批次 159 / 契约 §149.3）：本战役镜像地图 = 本战役所挂剧本里被冻结的图；
+        // 实际地图后来删除 / 新增都不影响（删除后镜像仍在，仍可放）。
+        if (mirror.mapOfSourceMap(campaignId, mapId) == null) {
             throw new BizException(ErrorCode.MAP_NOT_FOUND,
                     "这张图不在本战役所挂剧本里，不能放固定物建筑");
         }

@@ -204,11 +204,13 @@ class Batch125TurnScopeFlowTest extends AbstractApiTest {
         String bookshelfId = data(post("/api/bookshelves",
                 body("bookshelfName", "批次125范围书架_" + label + "_" + suffix), token)).get("bookshelfId").toString();
         post("/api/bookshelves/" + bookshelfId + "/scenarios", body("scenarioId", scenarioId), token);
+        // （批次 159 冻结口径）先建地图、再建战役：建战役冻结全部已发布章节的地图镜像；
+        // 第 3 章刻意不建图（测试里再补的「未解锁章地图」也不会进战役，正好用于负控）。
+        String map1 = newMap(token, chapter1, "批次125第一章图", 3, 3);
+        String map2 = newMap(token, chapter2, "批次125第二章图", 2, 2);
         String campaignId = data(post("/api/campaigns",
                 body("campaignName", "批次125范围团_" + label + "_" + suffix, "scenarioId", scenarioId), token))
                 .get("campaignId").toString();
-        String map1 = newMap(token, chapter1, "批次125第一章图", 3, 3);
-        String map2 = newMap(token, chapter2, "批次125第二章图", 2, 2);
         return new World(token, campaignId, scenarioId, chapter1, chapter2, chapter3, map1, map2);
     }
 

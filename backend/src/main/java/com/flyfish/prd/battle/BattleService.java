@@ -128,9 +128,8 @@ public class BattleService {
     private static final String ATTR_EFFECT_TARGET =
             com.flyfish.prd.buff.BuffEffectTargets.ATTR;
 
-    /** 格子加成主体：地图底色格 / 落位物化格（字典 `ATTR_OWNER_TYPE`）。 */
+    /** 格子加成主体：地图底色格（字典 `ATTR_OWNER_TYPE`）。 */
     private static final String OWNER_MAP_CELL = "MAP_CELL";
-    private static final String OWNER_MAP_BUILDING_CELL = "MAP_BUILDING_CELL";
 
     /** 字典 `CAMPAIGN_CHARACTER_STATUS` 的「在用」。 */
     private static final String CAMPAIGN_CHARACTER_ACTIVE = "ACTIVE";
@@ -140,9 +139,6 @@ public class BattleService {
     private static final String STATUS_ENABLED = "ENABLED";
     /** 字典 `POSITION_STATUS` 的「在图中」。 */
     private static final String POSITION_ON_MAP = "ON_MAP";
-    /** 字典 `MAP_BUILDING_STATUS` 的「生效落位」= 完好 ∪ 已摧毁。 */
-    private static final List<String> ACTIVE_PLACEMENT_STATUSES = List.of("INTACT", "DESTROYED");
-
     /** 增益取值边界（契约 §38.3）：`modifierValue` 非 0 且 |v| ≤ 999；`remainingRounds` 1 ~ 99。 */
     private static final int MAX_BUFF_MODIFIER = 999;
     private static final int MIN_BUFF_ROUNDS = 1;
@@ -304,6 +300,13 @@ public class BattleService {
      */
     private final PositionService positionService;
 
+    /**
+     * （批次 159 / 契约 §149.3）**战役镜像只读口**：战役层动作的地图 / 章节 / 格子 / 建筑一律读快照表，
+     * 不回查实际 {@code T_SCENARIO} / {@code T_CHAPTER} / {@code T_MAP} / {@code T_MAP_CELL} /
+     * {@code T_MAP_BUILDING} / {@code T_BUILDING}（业务规则 §90 R2）。实际物删除后动作照常可用。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror;
+
     public BattleService(CampaignActionRepository actionRepository,
                          JdbcTemplate jdbc,
                          CharacterStaminaStore staminaStore,
@@ -328,7 +331,8 @@ public class BattleService {
                          CampaignVisibilityGuard campaignVisibilityGuard,
                          CampaignDialogueService campaignDialogueService,
                          CampaignCharacterEventService campaignCharacterEventService,
-                         PositionService positionService) {
+                         PositionService positionService,
+                         com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror) {
         this.actionRepository = actionRepository;
         this.jdbc = jdbc;
         this.staminaStore = staminaStore;
@@ -354,6 +358,7 @@ public class BattleService {
         this.campaignDialogueService = campaignDialogueService;
         this.campaignCharacterEventService = campaignCharacterEventService;
         this.positionService = positionService;
+        this.mirror = mirror;
     }
 
     // ==================== 战役级结算行动顺序（契约 §1） ====================
@@ -686,8 +691,8 @@ public class BattleService {
      * （`CampaignDialogueService`）要用同一套「完好落位」口径，而它原本是本类的私有实现。
      * 两份 SQL 迟早会改岔，所以只留一份，这里只剩一次转调——**行为一个字没变**。
      */
-    private BuildingZoneLookup.Zone buildingZoneAt(String mapId, int rowNo, int colNo) {
-        return buildingZoneLookup.zoneAt(mapId, rowNo, colNo);
+    private BuildingZoneLookup.Zone buildingZoneAt(String campaignId, String mapId, int rowNo, int colNo) {
+        return buildingZoneLookup.zoneAt(campaignId, mapId, rowNo, colNo);
     }
 
     /**
@@ -696,10 +701,10 @@ public class BattleService {
      * - 非入口格：只允许**本建筑**的格子（含角色站的那一格）；
      * - 入口格：本建筑格 ∪ 与入口格**切比雪夫 ≤ 1 且不属于任何完好建筑**的格子（建筑外邻格）。
      */
-    private boolean buildingInteractionAllowed(String mapId, PositionRef actorPos,
+    private boolean buildingInteractionAllowed(String campaignId, String mapId, PositionRef actorPos,
                                                BuildingZoneLookup.Zone zone,
                                                int rowNo, int colNo) {
-        BuildingZoneLookup.Zone target = buildingZoneAt(mapId, rowNo, colNo);
+        BuildingZoneLookup.Zone target = buildingZoneAt(campaignId, mapId, rowNo, colNo);
         if (zone == null) {
             // 规则 2（2026-11-27）：建筑外的角色不能与建筑内（非入口格）的对象交互；入口格可交互。
             return target == null || target.entrance();
@@ -741,8 +746,8 @@ public class BattleService {
     }
 
     /** 建筑交互闸门：不在范围内 → `40949`（message 写清建筑规则；错误码沿用 §60.1）。 */
-    private void requireBuildingInteraction(String mapId, String actorCharacterId, String actionLabel,
-                                            int rowNo, int colNo) {
+    private void requireBuildingInteraction(String campaignId, String mapId, String actorCharacterId,
+                                            String actionLabel, int rowNo, int colNo) {
         if (mapId == null || mapId.isBlank() || actorCharacterId == null) {
             return;
         }
@@ -750,8 +755,8 @@ public class BattleService {
         if (actorPos == null) {
             return;   // 判不了就不判（与距离同一条「能判才判」）
         }
-        BuildingZoneLookup.Zone zone = buildingZoneAt(mapId, actorPos.rowNo(), actorPos.colNo());
-        if (buildingInteractionAllowed(mapId, actorPos, zone, rowNo, colNo)) {
+        BuildingZoneLookup.Zone zone = buildingZoneAt(campaignId, mapId, actorPos.rowNo(), actorPos.colNo());
+        if (buildingInteractionAllowed(campaignId, mapId, actorPos, zone, rowNo, colNo)) {
             return;
         }
         String rule = zone == null
@@ -777,7 +782,7 @@ public class BattleService {
      *    （邻格 = 8 邻，四正四斜），不再用曼哈顿；
      * 判不过 → `40949`（message 带实际距离与允许距离，方便前端提示）。
      */
-    private void requireTargetInRange(String mapId, String actionLabel, int range,
+    private void requireTargetInRange(String campaignId, String mapId, String actionLabel, int range,
                                       String actorCharacterId, String targetCharacterId) {
         if (actorCharacterId == null || targetCharacterId == null) {
             return;
@@ -806,7 +811,7 @@ public class BattleService {
             throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
                     actionLabel + "目标超出距离：实际距离 " + distance + "，允许 " + range);   // 40949
         }
-        requireBuildingInteraction(mapId, actorCharacterId, actionLabel, to.rowNo(), to.colNo());
+        requireBuildingInteraction(campaignId, mapId, actorCharacterId, actionLabel, to.rowNo(), to.colNo());
     }
 
     /**
@@ -902,7 +907,7 @@ public class BattleService {
      * @param mapId                 本动作的地图（战斗内 = 该场战斗的 `map_id`；战役层 = 进度章节图）
      * @param primaryTargetPosition 主目标在**本动作地图**上的位置（没有 = `null`）
      */
-    private ReleasePoint resolveReleasePoint(String mapId, String actionLabel, int useRange,
+    private ReleasePoint resolveReleasePoint(String campaignId, String mapId, String actionLabel, int useRange,
                                              String actorCharacterId,
                                              String primaryTargetCharacterId,
                                              PositionRef primaryTargetPosition,
@@ -915,7 +920,7 @@ public class BattleService {
                     actionLabel + "目标不在所处地图上（不能与其它地图的对象交互）");   // 40949
         }
         if (releaseRowNo != null && releaseColNo != null) {
-            MapRef map = findMap(mapId);
+            MapRef map = findMap(campaignId, mapId);
             if (map == null) {
                 // 契约 §76.3 第 2 条：地图为空 / 不存在时不接受显式释放点
                 throw new BizException(ErrorCode.PARAM_INVALID,
@@ -927,20 +932,21 @@ public class BattleService {
                         "释放点 (" + releaseRowNo + "," + releaseColNo + ") 超出地图范围 "
                                 + map.rowCount() + "×" + map.colCount());                 // 40003
             }
-            if (mapCell(mapId, releaseRowNo, releaseColNo) == null) {
+            if (mapCell(campaignId, mapId, releaseRowNo, releaseColNo) == null) {
                 throw new BizException(ErrorCode.PARAM_INVALID,
                         "释放点 (" + releaseRowNo + "," + releaseColNo + ") 不在这张图的网格里");   // 40000
             }
             PositionRef release = new PositionRef(releaseRowNo, releaseColNo);
             requireReleaseInRange(actionLabel, useRange, mapId, actorCharacterId, release);  // 40949
-            requireBuildingInteraction(mapId, actorCharacterId, actionLabel, release.rowNo(), release.colNo());
+            requireBuildingInteraction(campaignId, mapId, actorCharacterId, actionLabel,
+                    release.rowNo(), release.colNo());
             return new ReleasePoint(release, true);
         }
         if (primaryTargetPosition == null) {
             return ReleasePoint.unknown();
         }
         requireReleaseInRange(actionLabel, useRange, mapId, actorCharacterId, primaryTargetPosition);
-        requireBuildingInteraction(mapId, actorCharacterId, actionLabel,
+        requireBuildingInteraction(campaignId, mapId, actorCharacterId, actionLabel,
                 primaryTargetPosition.rowNo(), primaryTargetPosition.colNo());
         return new ReleasePoint(primaryTargetPosition, false);
     }
@@ -1012,9 +1018,9 @@ public class BattleService {
         // D149 / 契约 §122：建筑内行动者的作用集合**只保留允许交互的对象**（用户 2026-11-27 拍板）。
         PositionRef actorPos = actorCharacterId == null ? null : positionOf(actorCharacterId, mapId);
         BuildingZoneLookup.Zone zone = actorPos == null ? null
-                : buildingZoneAt(mapId, actorPos.rowNo(), actorPos.colNo());
+                : buildingZoneAt(campaignId, mapId, actorPos.rowNo(), actorPos.colNo());
         if (actorPos != null) {
-            inRange.removeIf(target -> !buildingInteractionAllowed(mapId, actorPos, zone,
+            inRange.removeIf(target -> !buildingInteractionAllowed(campaignId, mapId, actorPos, zone,
                     target.rowNo(), target.colNo()));
         }
         if (inRange.isEmpty()) {
@@ -1281,15 +1287,20 @@ public class BattleService {
                         + "             where p1.character_id = cc.character_id and p1.status = ?)"
                         // ① 玩家角色：有位置即全部参与（不看它站在哪一章的图上）
                         + " and (coalesce(c.character_kind, '') = ?"
-                        // ② NPC：必须有一条落在**已解锁章节**（本剧本、chapter_no <= 当前进度章）的 ON_MAP 行上；
+                        // ② NPC：必须有一条落在**本战役镜像的已解锁章节**（chapter_no <= 当前进度章）的 ON_MAP 行上；
                         //    站在未解锁章 / 别组剧本的图 → 不参与本轮行动。
+                        //    （批次 159 / 契约 §149.3）位置行的 map_id 是来源地图 id，按 m.source_map_id 匹配镜像地图；
+                        //    章节号取镜像章节行——不回查 T_MAP / T_CHAPTER（业务规则 §90 R2）。
                         + "   or exists (select 1 from public.t_character_position p"
-                        + "                join public.t_map m on m.map_id = p.map_id"
-                        + "                join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                        + "                join public.t_campaign_map_snapshot m"
+                        + "                  on m.campaign_id = ? and m.source_map_id = p.map_id"
+                        + "                join public.t_campaign_scenario_snapshot s"
+                        + "                  on s.campaign_id = m.campaign_id and s.chapter_id = m.chapter_id"
                         + "               where p.character_id = cc.character_id"
                         + "                 and p.status = ?"
-                        + "                 and ch.scenario_id = ?"
-                        + "                 and ch.chapter_no <= ?))"
+                        + "                 and m.status = 'ENABLED' and s.status = 'ENABLED'"
+                        + "                 and s.chapter_no is not null"
+                        + "                 and s.chapter_no <= ?))"
                         + " order by cc.turn_order, cc.created_at, cc.campaign_character_id",
                 (rs, rowNum) -> new CampaignActorRow(
                         rs.getString("campaign_character_id"), rs.getString("character_id"),
@@ -1297,7 +1308,7 @@ public class BattleService {
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.FIXED_BUILDING,
                 POSITION_ON_MAP,
                 CharacterKinds.PLAYER,
-                POSITION_ON_MAP, scope.scenarioId(), scope.currentChapterNo());
+                campaignId, POSITION_ON_MAP, scope.currentChapterNo());
     }
 
     /**
@@ -1558,8 +1569,8 @@ public class BattleService {
                     "第 " + chapterNo + " 章尚未推进到（本战役当前进度是第 " + currentChapterNo + " 章）");   // 40952
         }
 
-        // ---- 7. 目标章节必须有地图 → 40000
-        MapRef targetMap = mapOfChapterNo(campaign.scenarioId(), chapterNo);
+        // ---- 7. 目标章节必须有地图 → 40000（批次 159：只认本战役镜像地图）
+        MapRef targetMap = mapOfChapterNo(campaign.campaignId(), chapterNo);
         if (targetMap == null) {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "目标章节还没有地图（第 " + chapterNo + " 章）");             // 40000
@@ -1583,14 +1594,14 @@ public class BattleService {
         // （跨战役站位解耦，用户拍板口径）；玩家卡保持全局唯一（删所有其它图的行）。
         boolean npcDualTrack = campaignSnapshotManager.hasSnapshot(actor.campaignCharacterId());
         List<TransferOriginRow> origins = npcDualTrack
-                ? onMapRowsOfScenarioMaps(actor.characterId(), campaign.scenarioId())
+                ? onMapRowsOfScenarioMaps(actor.characterId(), campaign.campaignId())
                 : onMapRowsOf(actor.characterId());
         TransferOriginRow originOnTargetMap = origins.stream()
                 .filter(row -> targetMap.mapId().equals(row.mapId()))
                 .findFirst()
                 .orElse(null);
         TransferOriginRow origin = origins.isEmpty() ? null : origins.get(0);
-        TransferCell targetCell = transferCellAt(targetMap.mapId(), rowNo, colNo);
+        TransferCell targetCell = transferCellAt(campaign.campaignId(), targetMap.mapId(), rowNo, colNo);
         // （D162，契约 §132）：已死亡的固定物建筑所在格视为可通行（不受该格 passable 限制）。
         boolean deadBuildingCell = fixedBuildingSupport.isCellOfDeadFixedBuilding(
                 targetMap.mapId(), rowNo, colNo, campaign.campaignId());
@@ -1620,12 +1631,13 @@ public class BattleService {
         // 同一张 NPC 卡可以同时站在两个战役各自的图上（跨战役站位解耦）；
         // 玩家卡保持全局唯一，删所有其它图的行。
         if (npcDualTrack) {
+            // （批次 159 / 契约 §149.3）「本战役所用剧本的章节图」= 本战役镜像地图的来源地图；
+            // 删位置行只看镜像表，不回查 T_MAP / T_CHAPTER。
             jdbc.update("delete from public.t_character_position"
                             + " where character_id = ? and status = ? and map_id <> ?"
-                            + "   and map_id in (select m.map_id from public.t_map m"
-                            + "     join public.t_chapter ch on ch.chapter_id = m.chapter_id"
-                            + "     where ch.scenario_id = ?)",
-                    actor.characterId(), POSITION_ON_MAP, targetMap.mapId(), campaign.scenarioId());
+                            + "   and map_id in (select m.source_map_id from public.t_campaign_map_snapshot m"
+                            + "     where m.campaign_id = ?)",
+                    actor.characterId(), POSITION_ON_MAP, targetMap.mapId(), campaign.campaignId());
         } else {
             jdbc.update("delete from public.t_character_position"
                             + " where character_id = ? and status = ? and map_id <> ?",
@@ -1705,7 +1717,7 @@ public class BattleService {
         // 玩家卡全局唯一。已有任何 ON_MAP 行 = 已经在图上，换位请走「换章落位」。
         boolean npcDualTrack = campaignSnapshotManager.hasSnapshot(row.campaignCharacterId());
         List<TransferOriginRow> origins = npcDualTrack
-                ? onMapRowsOfScenarioMaps(row.characterId(), campaign.scenarioId())
+                ? onMapRowsOfScenarioMaps(row.characterId(), campaign.campaignId())
                 : onMapRowsOf(row.characterId());
         if (!origins.isEmpty()) {
             throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_ALREADY_PLACED);   // 40971
@@ -1721,7 +1733,7 @@ public class BattleService {
             throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
                     "第 " + chapterNo + " 章尚未推进到（本战役当前进度是第 " + currentChapterNo + " 章）");   // 40952
         }
-        MapRef targetMap = mapOfChapterNo(campaign.scenarioId(), chapterNo);
+        MapRef targetMap = mapOfChapterNo(campaign.campaignId(), chapterNo);
         if (targetMap == null) {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "目标章节还没有地图（第 " + chapterNo + " 章）");             // 40000
@@ -1744,19 +1756,18 @@ public class BattleService {
                 campaignRoundNo(campaignId), participatesFromRoundNo);
     }
 
-    /** 剧本 + 章节序号 → 章节地图（`uq_t_map_chapter` 保证最多一张）；没有章节或没有地图 → `null`。 */
-    private MapRef mapOfChapterNo(String scenarioId, int chapterNo) {
-        if (scenarioId == null) {
-            return null;
-        }
-        return jdbc.query(
-                "select m.map_id, m.chapter_id, m.row_count, m.col_count"
-                        + " from public.t_chapter c join public.t_map m on m.chapter_id = c.chapter_id"
-                        + " where c.scenario_id = ? and c.chapter_no = ?",
-                rs -> rs.next() ? new MapRef(
-                        rs.getString("map_id"), rs.getString("chapter_id"),
-                        nz(rs, "row_count"), nz(rs, "col_count")) : null,
-                scenarioId, chapterNo);
+    /**
+     * 战役 + 章节序号 → 章节**镜像**地图（一批一行，唯一键 {@code uq_t_campaign_map_snapshot}）；
+     * 没有章节镜像行或该章没有地图 → {@code null}。
+     *
+     * <p>（批次 159 / 契约 §149.3）只读 {@code T_CAMPAIGN_MAP_SNAPSHOT} + {@code T_CAMPAIGN_SCENARIO_SNAPSHOT}：
+     * 实际后来新增 / 修改 / 删除的章节与地图都不进战役（冻结口径）。
+     */
+    private MapRef mapOfChapterNo(String campaignId, int chapterNo) {
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map =
+                mirror.mapOfChapterNo(campaignId, chapterNo);
+        return map == null ? null : new MapRef(map.sourceMapId(), map.chapterId(),
+                map.rowCount(), map.colCount(), map.mapSnapshotId());
     }
 
     /** 一个角色当前全部 `ON_MAP` 行的位置快照（历史数据可能多行，按更新时间倒序）。 */
@@ -1776,22 +1787,24 @@ public class BattleService {
      * （D95 双轨）NPC 的换章旧位置快照：只取「该剧本章节图」上的 `ON_MAP` 行——
      * 与 {@link #onMapRowsOf} 同序，范围被战役上下文收窄（跨战役的图不进来）。
      */
-    private List<TransferOriginRow> onMapRowsOfScenarioMaps(String characterId, String scenarioId) {
-        if (scenarioId == null) {
+    private List<TransferOriginRow> onMapRowsOfScenarioMaps(String characterId, String campaignId) {
+        if (campaignId == null) {
             return List.of();
         }
         return jdbc.query(
+                // （批次 159 / 契约 §149.3）「本战役所用剧本的章节图」= 本战役镜像地图的来源地图；
+                // 位置行的 map_id 是来源地图 id，join 镜像表即可，不回查 T_MAP / T_CHAPTER。
                 "select p.map_id, p.row_no, p.col_no, p.map_building_id"
                         + " from public.t_character_position p"
-                        + " join public.t_map m on m.map_id = p.map_id"
-                        + " join public.t_chapter ch on ch.chapter_id = m.chapter_id"
-                        + " where p.character_id = ? and p.status = ? and ch.scenario_id = ?"
+                        + " join public.t_campaign_map_snapshot m"
+                        + "   on m.campaign_id = ? and m.source_map_id = p.map_id"
+                        + " where p.character_id = ? and p.status = ?"
                         + " order by p.updated_at desc, p.position_id",
                 (rs, rowNum) -> new TransferOriginRow(
                         rs.getString("map_id"),
                         rs.getObject("row_no", Integer.class), rs.getObject("col_no", Integer.class),
                         rs.getString("map_building_id")),
-                characterId, POSITION_ON_MAP, scenarioId);
+                campaignId, characterId, POSITION_ON_MAP);
     }
 
     /**
@@ -1802,32 +1815,24 @@ public class BattleService {
      * `buildingId` 只在「**完好**落位 + 非废墟格」时非空——与 `PositionService` 的
      * 「建筑格 = 完好落位的非 RUINS 物化格」逐字一致（所以废墟格不会触发 40909）。
      */
-    private TransferCell transferCellAt(String mapId, int rowNo, int colNo) {
-        TransferCell materialized = jdbc.query(
-                "select b.map_building_id, b.status, c.cell_type, c.is_entrance, c.passable"
-                        + " from public.t_map_building b"
-                        + " join public.t_map_building_cell c on c.map_building_id = b.map_building_id"
-                        + " where b.map_id = ? and b.status in (?, ?) and c.row_no = ? and c.col_no = ?"
-                        + " order by b.created_at, b.map_building_id",
-                rs -> {
-                    if (!rs.next()) {
-                        return null;
-                    }
-                    String status = rs.getString("status");
-                    boolean ruins = MapCellTypes.RUINS.equals(rs.getString("cell_type"));
-                    String buildingId = MapBuildingStatuses.INTACT.equals(status) && !ruins
-                            ? rs.getString("map_building_id") : null;
-                    Integer passable = rs.getObject("passable", Integer.class);
-                    return new TransferCell(passable == null ? 1 : passable, buildingId,
-                            rs.getObject("is_entrance", Integer.class) != null
-                                    && rs.getObject("is_entrance", Integer.class) == 1);
-                },
-                mapId, ACTIVE_PLACEMENT_STATUSES.get(0), ACTIVE_PLACEMENT_STATUSES.get(1), rowNo, colNo);
-        if (materialized != null) {
-            return materialized;
+    private TransferCell transferCellAt(String campaignId, String mapId, int rowNo, int colNo) {
+        // （批次 159 / 契约 §149.3）：目标格 = **镜像的生效地形**（物化格已覆盖 passable / move_cost）。
+        // 建筑身份只在「非废墟格」时成立（与 PositionService#buildingRefAt / 整栋摧毁即全格 RUINS 同口径）；
+        // 落位是否「完好」由镜像建筑状态 / 格子的废墟标记表达——镜像表不存落位生命周期之外的独立列。
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map = mirror.mapOfSourceMap(campaignId, mapId);
+        if (map == null) {
+            return null;
         }
-        CellRef cell = mapCell(mapId, rowNo, colNo);
-        return cell == null ? null : new TransferCell(cell.passable(), null, false);
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Cell cell =
+                mirror.cellAt(map.mapSnapshotId(), rowNo, colNo);
+        if (cell == null) {
+            return null;
+        }
+        boolean ruins = MapCellTypes.RUINS.equals(cell.cellType());
+        String buildingId = !ruins ? cell.sourceMapBuildingId() : null;
+        Integer passable = cell.passable();
+        return new TransferCell(passable == null ? 1 : passable, buildingId,
+                cell.isEntrance() != null && cell.isEntrance() == 1);
     }
 
     /**
@@ -1955,7 +1960,7 @@ public class BattleService {
                 "select random_seed from public.t_campaign where campaign_id = ?", Integer.class, campaignId);
         // 默认地图：行动者所在地图 → 回退当前进度章节地图。唯一实现见 {@link CampaignDefaultMap}
         // （与 CampaignBoardService#board 的默认分支同一份，不在这里再写 SQL）。
-        String mapId = CampaignDefaultMap.resolve(jdbc, campaignId, actorCampaignCharacterId).mapId();
+        String mapId = CampaignDefaultMap.resolve(jdbc, mirror, campaignId, actorCampaignCharacterId).mapId();
         return new CampaignActionContext(campaignId, roundNo, mapId, seed);
     }
 
@@ -2003,7 +2008,7 @@ public class BattleService {
             throw new BizException(ErrorCode.PARAM_INVALID,
                     "战役还没有可用的地图（最新进度章节未定），不能移动");                 // 40000
         }
-        MapRef map = requireMap(context.mapId());                              // 40407
+        MapRef map = requireMap(context.campaignId(), context.mapId());        // 40407
         if (toRowNo < 0 || toRowNo >= map.rowCount() || toColNo < 0 || toColNo >= map.colCount()) {
             throw new BizException(ErrorCode.CELL_COORD_OUT_OF_RANGE,
                     "坐标 (" + toRowNo + "," + toColNo + ") 超出地图范围 "
@@ -2012,7 +2017,7 @@ public class BattleService {
         // （批次 154 / 契约 §145.2）：目标格地形必须**物化格优先**——与换章 / 位置模块同一口径
         // （`transferCellAt`）。只看 `T_MAP_CELL` 会把「盖在不可通行格上的建筑入口」判成不可进，
         // 于是整栋楼永远进不去（用户 2026-12-07 报的 (4,2) 入口）。
-        TransferCell targetCell = transferCellAt(context.mapId(), toRowNo, toColNo);
+        TransferCell targetCell = transferCellAt(context.campaignId(), context.mapId(), toRowNo, toColNo);
         if (targetCell == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "目标格不在这张图的网格里");
         }
@@ -2035,7 +2040,7 @@ public class BattleService {
         requireStats(actor.characterId());
         // （批次 77）路径解析 / 校验与战斗内共用同一份实现：以 D97 契约 §3 判序为准。
         MovementDtos.MoveResolution resolution = movementManager.resolveMove(
-                context.mapId(), actor.characterId(), from.rowNo(), from.colNo(),
+                context.campaignId(), context.mapId(), actor.characterId(), from.rowNo(), from.colNo(),
                 toRowNo, toColNo, request.pathCells());
         int staminaCost = resolution.staminaCost();
         // （批次 77 D97 P1 修复）先触发格增减益、再扣体力：理由与战斗内 `move()` 同一处注释
@@ -2096,7 +2101,7 @@ public class BattleService {
         // （契约 §76.3）：战役层与战斗内同一套释放点 / 距离 / 作用范围规则。
         int useRange = skillUseRange(skillId);
         int effectRange = area ? skillEffectRange(skillId) : 0;
-        ReleasePoint release = resolveReleasePoint(context.mapId(), "技能伤害", useRange,
+        ReleasePoint release = resolveReleasePoint(context.campaignId(), context.mapId(), "技能伤害", useRange,
                 actor.characterId(), primaryTarget == null ? null : primaryTarget.characterId(),
                 primaryTarget == null ? null : positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                            // 40003 / 40000 / 40949
@@ -2168,7 +2173,7 @@ public class BattleService {
                 ? WeaponRef.EMPTY_HAND
                 : requireHeldWeapon(actor.campaignCharacterId(), actor.characterId(), characterItemId);   // 40416 / 40000
         // （契约 §59）：武器攻击距离（空手 = 1），与战斗内同一口径
-        requireTargetInRange(context.mapId(), "武器伤害",
+        requireTargetInRange(context.campaignId(), context.mapId(), "武器伤害",
                 weapon.attackRange(), actor.characterId(), target.characterId());              // 40949
 
         BattleModifiers modifiers = BattleModifiers.ZERO;
@@ -2326,7 +2331,8 @@ public class BattleService {
 
     /** 战役层格子加成：没有地图就没有加成（与战斗内「没位置按无加成」同一条口径）。 */
     private CellBonus campaignCellBonus(CampaignActionContext context, String characterId) {
-        return context.mapId() == null ? CellBonus.NONE : cellBonus(characterId, context.mapId());
+        return context.mapId() == null ? CellBonus.NONE
+                : cellBonus(context.campaignId(), characterId, context.mapId());
     }
 
     /**
@@ -2355,7 +2361,7 @@ public class BattleService {
         // （契约 §77 / 业务规则 §34）`use_range = 0` → 目标只能是使用者本人（距离 0）。
         int useRange = itemUseRange(plan.prepared().itemId());
         int effectRange = itemEffectRange(plan.prepared().itemId());
-        ReleasePoint release = resolveReleasePoint(context.mapId(), "使用物品", useRange,
+        ReleasePoint release = resolveReleasePoint(context.campaignId(), context.mapId(), "使用物品", useRange,
                 actor.characterId(), primaryTarget.characterId(), positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                        // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), context.campaignId(),
@@ -2445,7 +2451,7 @@ public class BattleService {
         // （契约 §76.3 第 3~4 条）：释放点解析 + 释放距离。施放已扣点，抛出会回滚整笔事务。
         int useRange = skillUseRange(skillId);
         int effectRange = skillEffectRange(skillId);
-        ReleasePoint release = resolveReleasePoint(context.mapId(), "施放技能", useRange,
+        ReleasePoint release = resolveReleasePoint(context.campaignId(), context.mapId(), "施放技能", useRange,
                 actor.characterId(), primaryTarget.characterId(), positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                        // 40003 / 40000 / 40949
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), context.campaignId(),
@@ -2595,7 +2601,8 @@ public class BattleService {
             throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
                     "目标超出距离（对话目标必须在邻格=8 邻，切比雪夫距离 ≤ 1），实际距离 " + distance);   // 40949
         }
-        requireBuildingInteraction(context.mapId(), actor.characterId(), "对话", to.rowNo(), to.colNo());
+        requireBuildingInteraction(context.campaignId(), context.mapId(), actor.characterId(), "对话",
+                to.rowNo(), to.colNo());
     }
 
     /**
@@ -2657,18 +2664,22 @@ public class BattleService {
                         + " and exists (select 1 from public.t_character_position p1"
                         + "             where p1.character_id = cc.character_id and p1.status = ?)"
                         + " and (coalesce(c.character_kind, '') = ?"
+                        // （批次 159 / 契约 §149.3）与 campaignActors 同一口径：只认本战役镜像地图 + 镜像章节。
                         + "   or exists (select 1 from public.t_character_position p"
-                        + "                join public.t_map m on m.map_id = p.map_id"
-                        + "                join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                        + "                join public.t_campaign_map_snapshot m"
+                        + "                  on m.campaign_id = ? and m.source_map_id = p.map_id"
+                        + "                join public.t_campaign_scenario_snapshot s"
+                        + "                  on s.campaign_id = m.campaign_id and s.chapter_id = m.chapter_id"
                         + "               where p.character_id = cc.character_id"
                         + "                 and p.status = ?"
-                        + "                 and ch.scenario_id = ?"
-                        + "                 and ch.chapter_no <= ?))",
+                        + "                 and m.status = 'ENABLED' and s.status = 'ENABLED'"
+                        + "                 and s.chapter_no is not null"
+                        + "                 and s.chapter_no <= ?))",
                 String.class,
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.FIXED_BUILDING,
                 POSITION_ON_MAP,
                 CharacterKinds.PLAYER,
-                POSITION_ON_MAP, scope.scenarioId(), scope.currentChapterNo()));
+                campaignId, POSITION_ON_MAP, scope.currentChapterNo()));
     }
 
     /** 本战役有没有任何角色卡结算过战役层行动顺序。 */
@@ -2985,26 +2996,16 @@ public class BattleService {
         }
     }
 
-    /** 战斗的图必须存在，且是**该战役所用剧本**下章节的地图 → 否则 `40407`。 */
-    private MapRef requireMapOfScenario(String mapId, String scenarioId) {
-        MapRef map = findMap(mapId);
+    /**
+     * 战役层动作的地图（**镜像**）；不存在即数据被外力改坏 → `40407`。
+     *
+     * <p>（批次 159 / 契约 §149.3）实际地图被删除后镜像仍在，所以正常路径不会走到这里；
+     * 它只防「镜像行也没有」的脏数据。
+     */
+    private MapRef requireMap(String campaignId, String mapId) {
+        MapRef map = findMap(campaignId, mapId);
         if (map == null) {
-            throw new BizException(ErrorCode.MAP_NOT_FOUND);
-        }
-        Integer chapters = jdbc.queryForObject(
-                "select count(*) from public.t_chapter where chapter_id = ? and scenario_id = ?",
-                Integer.class, map.chapterId(), scenarioId);
-        if (chapters == null || chapters == 0) {
-            throw new BizException(ErrorCode.MAP_NOT_FOUND, "这张地图不属于该战役所用的剧本");
-        }
-        return map;
-    }
-
-    /** 战斗自己的图（结算移动 / 加成时用）；不存在即数据被外力改坏。 */
-    private MapRef requireMap(String mapId) {
-        MapRef map = findMap(mapId);
-        if (map == null) {
-            throw new BizException(ErrorCode.MAP_NOT_FOUND, "战斗所用的地图不存在");
+            throw new BizException(ErrorCode.MAP_NOT_FOUND, "战役所用的地图不存在");
         }
         return map;
     }
@@ -3105,26 +3106,29 @@ public class BattleService {
         return stats;
     }
 
-    private MapRef findMap(String mapId) {
+    /** 本战役的**镜像**地图（按来源地图 id）；不存在 / 不属于本战役 → `null`。 */
+    private MapRef findMap(String campaignId, String mapId) {
         if (mapId == null || mapId.isBlank()) {
             return null;
         }
-        return jdbc.query(
-                "select map_id, chapter_id, row_count, col_count from public.t_map where map_id = ?",
-                rs -> rs.next() ? new MapRef(
-                        rs.getString("map_id"), rs.getString("chapter_id"),
-                        nz(rs, "row_count"), nz(rs, "col_count")) : null,
-                mapId);
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map =
+                mirror.mapOfSourceMap(campaignId, mapId);
+        return map == null ? null : new MapRef(map.sourceMapId(), map.chapterId(),
+                map.rowCount(), map.colCount(), map.mapSnapshotId());
     }
 
-    private CellRef mapCell(String mapId, int rowNo, int colNo) {
-        return jdbc.query(
-                "select map_cell_id, passable, move_cost, row_no, col_no from public.t_map_cell"
-                        + " where map_id = ? and row_no = ? and col_no = ?",
-                rs -> rs.next() ? new CellRef(
-                        rs.getString("map_cell_id"), nz(rs, "passable"), nz(rs, "move_cost"),
-                        nz(rs, "row_no"), nz(rs, "col_no")) : null,
-                mapId, rowNo, colNo);
+    /** 本战役镜像地图上的一格（生效地形）；不存在 → `null`。 */
+    private CellRef mapCell(String campaignId, String mapId, int rowNo, int colNo) {
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map = mirror.mapOfSourceMap(campaignId, mapId);
+        if (map == null) {
+            return null;
+        }
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Cell cell =
+                mirror.cellAt(map.mapSnapshotId(), rowNo, colNo);
+        return cell == null ? null : new CellRef(cell.sourceMapCellId(),
+                cell.passable() == null ? 0 : cell.passable(),
+                cell.moveCost() == null ? 0 : cell.moveCost(),
+                cell.rowNo(), cell.colNo());
     }
 
     private PositionRef positionOf(String characterId, String mapId) {
@@ -3188,49 +3192,31 @@ public class BattleService {
      * 读角色**所在格**的加成：出手方格用 `HIT` / `DAMAGE`、目标格用 `DODGE` / `DAMAGE_REDUCTION` /
      * `DEFENSE`（契约 §52.4：`DEFENSE` 与 `DAMAGE_REDUCTION` 同向叠加成「目标减免」）。
      *
-     * **分层取法**（跨表决策 29 / 规则 §3.4 的注）：这一格有**生效落位**的物化格就用它
-     * （`owner_type = MAP_BUILDING_CELL`），否则用地图底色格（`MAP_CELL`）——
-     * 于是"建筑被摧毁 / 撤下后露出原地形"这条不会因为结算读错源而失效。
+     * <p>（批次 159 / 契约 §149.3）**只读镜像**：这一格的地图格 id 取
+     * {@code T_CAMPAIGN_MAP_CELL_SNAPSHOT.source_map_cell_id}（属性表 {@code T_ATTR_VALUE} 按
+     * `owner_type = MAP_CELL` + 来源格 id 挂）。镜像表没有保存物化格的
+     * `map_building_cell_id`，所以被建筑覆盖的格按**底色格**属性读——这是镜像结构决定的既有边界
+     * （建筑格自己的属性加成在战役内不再生效，实际物删除后也无法反查）。几何 / 通行 / 建筑身份
+     * 仍按镜像生效地形（{@link #transferCellAt}）。
      *
-     * 角色在这张图上**没有位置**时不报错、按无加成处理：攻击本身不要求双方都已落位。
+     * <p>角色在这张图上**没有位置**时不报错、按无加成处理：攻击本身不要求双方都已落位。
      */
-    private CellBonus cellBonus(String characterId, String mapId) {
+    private CellBonus cellBonus(String campaignId, String characterId, String mapId) {
         PositionRef position = positionOf(characterId, mapId);
         if (position == null) {
             return CellBonus.NONE;
         }
-        String ownerType = OWNER_MAP_CELL;
-        String ownerId;
-        String buildingCellId = activePlacementCellIdAt(mapId, position.rowNo(), position.colNo());
-        if (buildingCellId != null) {
-            ownerType = OWNER_MAP_BUILDING_CELL;
-            ownerId = buildingCellId;
-        } else {
-            CellRef cell = mapCell(mapId, position.rowNo(), position.colNo());
-            if (cell == null) {
-                return CellBonus.NONE;
-            }
-            ownerId = cell.mapCellId();
+        CellRef cell = mapCell(campaignId, mapId, position.rowNo(), position.colNo());
+        if (cell == null || cell.mapCellId() == null) {
+            return CellBonus.NONE;
         }
+        String ownerId = cell.mapCellId();
         return new CellBonus(
-                attrValue(ownerType, ownerId, ATTR_HIT),
-                attrValue(ownerType, ownerId, ATTR_DAMAGE),
-                attrValue(ownerType, ownerId, ATTR_DODGE),
-                attrValue(ownerType, ownerId, ATTR_DAMAGE_REDUCTION),
-                attrValue(ownerType, ownerId, ATTR_DEFENSE));
-    }
-
-    /** 这一格上**生效落位**（完好 ∪ 已摧毁）的物化格 id；没有则 `null`（用地图底色格）。 */
-    private String activePlacementCellIdAt(String mapId, int rowNo, int colNo) {
-        List<String> cells = jdbc.query(
-                "select c.map_building_cell_id from public.t_map_building_cell c"
-                        + " join public.t_map_building b on b.map_building_id = c.map_building_id"
-                        + " where b.map_id = ? and c.row_no = ? and c.col_no = ?"
-                        + "   and b.status in (?, ?)"
-                        + " order by c.map_building_cell_id",
-                (rs, rowNum) -> rs.getString("map_building_cell_id"),
-                mapId, rowNo, colNo, ACTIVE_PLACEMENT_STATUSES.get(0), ACTIVE_PLACEMENT_STATUSES.get(1));
-        return cells.isEmpty() ? null : cells.get(0);
+                attrValue(OWNER_MAP_CELL, ownerId, ATTR_HIT),
+                attrValue(OWNER_MAP_CELL, ownerId, ATTR_DAMAGE),
+                attrValue(OWNER_MAP_CELL, ownerId, ATTR_DODGE),
+                attrValue(OWNER_MAP_CELL, ownerId, ATTR_DAMAGE_REDUCTION),
+                attrValue(OWNER_MAP_CELL, ownerId, ATTR_DEFENSE));
     }
 
     /** 一条启用中的属性值；没有就是 0（`num_value` 的小数部分直接截断——本批没有小数的口径）。 */
@@ -3413,7 +3399,8 @@ public class BattleService {
     }
 
 
-    private record MapRef(String mapId, String chapterId, int rowCount, int colCount) {
+    private record MapRef(String mapId, String chapterId, int rowCount, int colCount,
+                          String mapSnapshotId) {
     }
 
     private record CellRef(String mapCellId, int passable, int moveCost, int rowNo, int colNo) {

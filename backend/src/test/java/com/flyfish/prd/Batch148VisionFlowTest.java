@@ -148,7 +148,7 @@ class Batch148VisionFlowTest extends AbstractApiTest {
         FixedBuilding building = newFixedBuilding(world, "石墙");
         place(world, building.characterId(), 2, 3);
 
-        Set<VisionService.Cell> visible = visionService.visibleCells(world.mapId(), 7, 7,
+        Set<VisionService.Cell> visible = visionService.visibleCells(world.campaignId(), world.mapId(), 7, 7,
                 List.of(new VisionService.Observer("observer", 2, 1, 5)));
 
         assertThat(visible).as("遮挡物自身格必须可见").contains(new VisionService.Cell(2, 3));
@@ -173,7 +173,7 @@ class Batch148VisionFlowTest extends AbstractApiTest {
         place(world, building.characterId(), 2, 3);
 
         // 先确认生命 > 0 时确实挡（前置断言，否则本条可能因为「压根没挡」而假绿）
-        Set<VisionService.Cell> before = visionService.visibleCells(world.mapId(), 7, 7,
+        Set<VisionService.Cell> before = visionService.visibleCells(world.campaignId(), world.mapId(), 7, 7,
                 List.of(new VisionService.Observer("observer", 2, 1, 5)));
         assertThat(before).as("前置：生命 > 0 时挡后方").doesNotContain(new VisionService.Cell(2, 4));
 
@@ -181,7 +181,7 @@ class Batch148VisionFlowTest extends AbstractApiTest {
                 + campaignCharacterId + "/fixed-building-health", body("healthPoint", 0), world.shopToken());
         assertThat(health.getStatusCode()).as("调生命值应当成功：%s", health.getBody()).isEqualTo(HttpStatus.OK);
 
-        Set<VisionService.Cell> after = visionService.visibleCells(world.mapId(), 7, 7,
+        Set<VisionService.Cell> after = visionService.visibleCells(world.campaignId(), world.mapId(), 7, 7,
                 List.of(new VisionService.Observer("observer", 2, 1, 5)));
         assertThat(after).as("生命归 0 → 不再遮挡，后方格恢复可见").contains(
                 new VisionService.Cell(2, 4), new VisionService.Cell(2, 5));

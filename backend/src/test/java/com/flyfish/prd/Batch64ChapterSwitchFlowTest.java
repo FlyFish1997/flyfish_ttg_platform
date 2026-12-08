@@ -449,11 +449,13 @@ class Batch64ChapterSwitchFlowTest extends AbstractApiTest {
         String bookshelfId = data(post("/api/bookshelves",
                 body("bookshelfName", "批次64书架_" + suffix), token)).get("bookshelfId").toString();
         post("/api/bookshelves/" + bookshelfId + "/scenarios", body("scenarioId", scenarioId), token);
+        // （批次 159 冻结口径）**先建地图、再建战役**：建战役一次性冻结全部已发布章节的地图镜像，
+        // 顺序反了镜像就是空的（第 3 章刻意不建图，用于「该章没有地图」判据）。
+        String map1 = newMap(token, chapter1, 1);
+        String map2 = newMap(token, chapter2, 2);
         String campaignId = data(post("/api/campaigns",
                 body("campaignName", "批次64团_" + suffix, "scenarioId", scenarioId), token))
                 .get("campaignId").toString();
-        String map1 = newMap(token, chapter1, 1);
-        String map2 = newMap(token, chapter2, 2);
         return new World(token, campaignId, scenarioId, chapter1, chapter2, chapter3, map1, map2);
     }
 

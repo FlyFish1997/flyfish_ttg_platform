@@ -59,7 +59,7 @@ class Batch154BoardBuildingCellFlowTest extends AbstractCampaignActionTest {
         startCampaign(world);
         settleInitiative(world);
 
-        // ③ /board：物化格带 passable / moveCost；地图格仍是水域（两者不合并，由前端叠）
+        // ③ /board：物化格带 passable / moveCost；**cells[] 是镜像的生效地形**（批次 159 / §149.3）
         Map<String, Object> board = data(get("/api/campaigns/" + world.campaignId() + "/board",
                 world.token()));
         List<Map<String, Object>> buildings = (List<Map<String, Object>>) board.get("buildings");
@@ -75,8 +75,11 @@ class Batch154BoardBuildingCellFlowTest extends AbstractCampaignActionTest {
                 .filter(cell -> Integer.valueOf(1).equals(cell.get("rowNo"))
                         && Integer.valueOf(1).equals(cell.get("colNo")))
                 .findFirst().orElseThrow();
-        assertThat(mapCell.get("cellType")).as("地图格原样保留（不合并，契约 §54.5）").isEqualTo("WATER");
-        assertThat(mapCell.get("passable")).isEqualTo(0);
+        // 批次 159 / 契约 §149.3：/board.cells[] 收口为**镜像的生效地形**（落位物化格已覆盖），
+        // 所以 (1,1) 从底色格 WATER 变成物化格 WOOD / 可通行——前端「buildings 覆盖地形」的叠加不变。
+        assertThat(mapCell.get("cellType")).as("生效地形 = 物化格地形").isEqualTo("WOOD");
+        assertThat(mapCell.get("passable")).as("生效地形 = 物化格通行性").isEqualTo(1);
+        assertThat(mapCell.get("moveCost")).as("生效地形 = 物化格体力消耗").isEqualTo(1);
 
         // ④ 进建筑入口：后端按物化格判 → 成功
         actOk(world, body("actionType", "MOVE", "actorCampaignCharacterId", cc,

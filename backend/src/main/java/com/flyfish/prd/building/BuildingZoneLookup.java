@@ -1,10 +1,8 @@
 package com.flyfish.prd.building;
 
+import com.flyfish.prd.campaignsnapshot.CampaignMirrorReader;
 import com.flyfish.prd.map.MapCellTypes;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
-
-import java.util.List;
 
 /**
  * 「这一格属于哪一栋**完好**落位」的唯一判定（D150 收口，口径来自 D149 / 契约 §122）。
@@ -14,15 +12,20 @@ import java.util.List;
  * （{@code CampaignDialogueService}：同处一个建筑才听得见）。
  * 两份 SQL 迟早会改岔（而且改的人不会知道另一份在哪），所以判定只留这一份。
  *
+ * <p><b>（批次 159 / 契约 §149.3）只读战役镜像</b>：判定材料 = 本战役镜像地图的**生效地形格**
+ * （{@code T_CAMPAIGN_MAP_CELL_SNAPSHOT}）——{@code map_building_id} / {@code is_entrance} /
+ * {@code cell_type} 都是镜像时刻的落位物化值，实际地图 / 建筑被删除后判定照常成立。
+ * 调用方必须给 {@code campaignId}（战役上下文里只有它能定位镜像行）。
+ *
  * <p><b>「完好落位」逐字口径</b>（与 {@code 40909} 的「建筑格」、战役快照的 {@code ruin_flag} 同源）：
  * <ul>
- *   <li>落位行状态 {@code INTACT}——{@code DESTROYED} / {@code REMOVED} 都不算（撤下就不占了）；</li>
- *   <li>且这一格的 {@code cell_type} 不是 {@code RUINS}——整栋被打成废墟后，
- *       落位行可能仍是 {@code INTACT}，但**废墟格不再是建筑格**（契约 §12.3）。</li>
+ *   <li>格子来自**生效落位**（完好 ∪ 已摧毁；撤下 {@code REMOVED} 不镜像，天然不出现）；</li>
+ *   <li>且这一格的 {@code cell_type} 不是 {@code RUINS}——整栋被打成废墟后格子全部是废墟，
+ *       **废墟格不再是建筑格**（契约 §12.3）。</li>
  * </ul>
  *
- * <p>一格同时落在两栋完好落位上（脏数据 / 重叠落位）时按 {@code created_at, map_building_id}
- * 取第一条——与迁移前的实现逐字一致，不在这里另立新口径。
+ * <p>脏数据下一格可能落两栋生效落位：镜像建表时逐格只会有一行落位覆盖（后写覆盖同坐标），
+ * 所以这里不需要旧的 {@code order by created_at} 兜底。
  */
 @Component
 public class BuildingZoneLookup {
@@ -31,30 +34,36 @@ public class BuildingZoneLookup {
     public record Zone(String mapBuildingId, boolean entrance) {
     }
 
-    private final JdbcTemplate jdbc;
+    private final CampaignMirrorReader mirror;
 
-    public BuildingZoneLookup(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+    public BuildingZoneLookup(CampaignMirrorReader mirror) {
+        this.mirror = mirror;
     }
 
     /**
-     * 这一格属于哪一栋完好落位；{@code mapId} 为空或不在任何建筑内 → {@code null}。
+     * 这一格属于哪一栋完好落位；{@code campaignId} / {@code mapId} 为空、图不在本战役、
+     * 或不在任何建筑内 → {@code null}。
      *
      * <p>{@code is_entrance} 列可能为 {@code NULL}（历史行），按 {@code 0}（非入口）读——
      * 与 {@code BattleService} 里 {@code nz} 的「数值空值按 0」同一条口径。
+     *
+     * @param campaignId 本战役（镜像行按战役隔离）
+     * @param mapId      来源地图 id（位置行 / 对外 {@code /board.mapId} 用的那个）
      */
-    public Zone zoneAt(String mapId, int rowNo, int colNo) {
-        if (mapId == null || mapId.isBlank()) {
+    public Zone zoneAt(String campaignId, String mapId, int rowNo, int colNo) {
+        if (campaignId == null || mapId == null || mapId.isBlank()) {
             return null;
         }
-        List<Zone> rows = jdbc.query(
-                "select b.map_building_id, c.is_entrance from public.t_map_building b"
-                        + " join public.t_map_building_cell c on c.map_building_id = b.map_building_id"
-                        + " where b.map_id = ? and b.status = ? and c.row_no = ? and c.col_no = ?"
-                        + "   and (c.cell_type is null or c.cell_type <> ?)"
-                        + " order by b.created_at, b.map_building_id",
-                (rs, i) -> new Zone(rs.getString("map_building_id"), rs.getInt("is_entrance") == 1),
-                mapId, MapBuildingStatuses.INTACT, rowNo, colNo, MapCellTypes.RUINS);
-        return rows.isEmpty() ? null : rows.get(0);
+        CampaignMirrorReader.MapRef map = mirror.mapOfSourceMap(campaignId, mapId);
+        if (map == null) {
+            return null;
+        }
+        CampaignMirrorReader.Cell cell = mirror.cellAt(map.mapSnapshotId(), rowNo, colNo);
+        if (cell == null || cell.sourceMapBuildingId() == null
+                || MapCellTypes.RUINS.equals(cell.cellType())) {
+            return null;
+        }
+        return new Zone(cell.sourceMapBuildingId(),
+                cell.isEntrance() != null && cell.isEntrance() == 1);
     }
 }

@@ -228,13 +228,14 @@ class SkillCooldownFlowTest extends AbstractApiTest {
         String bookshelfId = data(post("/api/bookshelves",
                 body("bookshelfName", "冷却书架_" + UUID.randomUUID()), token)).get("bookshelfId").toString();
         post("/api/bookshelves/" + bookshelfId + "/scenarios", body("scenarioId", scenarioId), token);
-        String campaignId = data(post("/api/campaigns",
-                body("campaignName", "冷却团_" + UUID.randomUUID(), "scenarioId", scenarioId), token))
-                .get("campaignId").toString();
+        // （批次 159 冻结口径）先建地图、再建战役：建战役冻结章节地图镜像。
         String mapId = data(post("/api/maps", body(
                 "chapterId", chapterId, "mapName", "冷却地图_" + UUID.randomUUID(),
                 "rowCount", rows, "colCount", cols, "mapType", "OUTDOOR"), token))
                 .get("mapId").toString();
+        String campaignId = data(post("/api/campaigns",
+                body("campaignName", "冷却团_" + UUID.randomUUID(), "scenarioId", scenarioId), token))
+                .get("campaignId").toString();
         return new World(token, campaignId, mapId);
     }
 

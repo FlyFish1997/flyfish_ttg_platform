@@ -930,6 +930,10 @@ public class DemoDataSeeder implements ApplicationRunner {
         }
 
         try {
+            // （批次 159 / 契约 §149.1 冻结口径）**先建演示地图、再建战役**：
+            // 建战役会一次性冻结剧本 / 全部已发布章节 / 每章地图（含格子与建筑快照），
+            // 之后实际新增的地图不进战役。先建战役会让演示战役没有地图镜像 → 桌面全空。
+            MapEntity map = ensureDemoMap(shopId, firstChapter.getChapterId());
             String campaignId = campaignService.create(shopId,
                             new CampaignDtos.CreateCampaignRequest(DEMO_CAMPAIGN_NAME,
                                     scenario.getScenarioId(), DEMO_CAMPAIGN_SUMMARY,
@@ -938,7 +942,6 @@ public class DemoDataSeeder implements ApplicationRunner {
                     .campaignId();
             campaignService.addMember(campaignId, shopId, player.getUserId());
 
-            MapEntity map = ensureDemoMap(shopId, firstChapter.getChapterId());
             CharacterEntity npc = ensureDemoCharacter(shopId, CharacterKinds.NPC, DEMO_NPC_CARD_NAME,
                     raceId, npcProfessionId, "守塔人，话不多，认得每一种雾。", DEMO_NPC_CARD_NUMBERS);
             CharacterEntity playerCard = ensureDemoCharacter(player.getUserId(), CharacterKinds.PLAYER,

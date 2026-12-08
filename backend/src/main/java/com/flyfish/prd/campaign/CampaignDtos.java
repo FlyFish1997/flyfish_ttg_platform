@@ -22,6 +22,24 @@ public final class CampaignDtos {
     private CampaignDtos() {
     }
 
+    // ---------- 读：战役世界观（契约 §149.5） ----------
+
+    /**
+     * 战役详情的**只读**世界观（契约 §149.5 / 业务规则 §90 R4）。
+     *
+     * <p>数据源只有 {@code T_SCENARIO_WORLDVIEW_SNAPSHOT}（剧本首次发布时冻结，**不新增战役级世界观表**）：
+     * 实际世界观改了标题 / 正文 / 停用后，这里仍是发布快照。剧本发布时没有世界观 → 接口 {@code data = null}
+     * （不是 404，前端按空态展示）。
+     *
+     * @param snapshotAt 快照创建时间（= 剧本首次发布时刻）；历史行可能为 {@code null}
+     */
+    public record CampaignWorldviewView(
+            String worldviewId,
+            String title,
+            String content,
+            LocalDateTime snapshotAt) {
+    }
+
     // ---------- 请求：战役 ----------
 
     /** 建战役：`campaignName` / `scenarioId` 必填，其余可选（§14.6 的字段清单）。 */

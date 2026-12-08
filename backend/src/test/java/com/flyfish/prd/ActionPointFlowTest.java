@@ -402,12 +402,13 @@ class ActionPointFlowTest extends AbstractApiTest {
         String bookshelfId = data(post("/api/bookshelves",
                 body("bookshelfName", "行动点书架_" + UUID.randomUUID()), token)).get("bookshelfId").toString();
         post("/api/bookshelves/" + bookshelfId + "/scenarios", body("scenarioId", scenarioId), token);
-        String campaignId = data(post("/api/campaigns",
-                body("campaignName", "行动点团_" + UUID.randomUUID(), "scenarioId", scenarioId), token))
-                .get("campaignId").toString();
+        // （批次 159 冻结口径）地图必须在战役之前建：建战役一次性冻结章节地图镜像。
         String mapId = data(post("/api/maps", body(
                 "chapterId", chapterId, "mapName", "行动点地图_" + UUID.randomUUID(),
                 "rowCount", 3, "colCount", 3, "mapType", "OUTDOOR"), token)).get("mapId").toString();
+        String campaignId = data(post("/api/campaigns",
+                body("campaignName", "行动点团_" + UUID.randomUUID(), "scenarioId", scenarioId), token))
+                .get("campaignId").toString();
         return new World(token, campaignId, scenarioId, mapId);
     }
 

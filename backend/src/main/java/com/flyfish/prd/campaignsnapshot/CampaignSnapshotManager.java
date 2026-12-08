@@ -193,8 +193,9 @@ public class CampaignSnapshotManager {
     }
 
     /**
-     * **地图镜像**（章节开放时调用）：复制该章地图 + 全部格子 + 生效落位物化格到
-     * {@code T_CAMPAIGN_MAP_SNAPSHOT} / {@code T_CAMPAIGN_MAP_CELL_SNAPSHOT}。
+     * **地图镜像**（建战役冻结全部章节 / 章节开放时调用）：复制该章地图 + 全部格子 + 生效落位物化格到
+     * {@code T_CAMPAIGN_MAP_SNAPSHOT} / {@code T_CAMPAIGN_MAP_CELL_SNAPSHOT}，并把该图生效落位对应的
+     * **建筑定义**镜像到 {@code T_CAMPAIGN_BUILDING_SNAPSHOT}（批次 159，契约 §149.2）。
      *
      * 幂等：{@code uq_t_campaign_map_snapshot (campaign_id, chapter_id)} 命中即整章跳过
      * （一战役一章一行快照，Lead 裁定）；格子行随后按
@@ -249,7 +250,7 @@ public class CampaignSnapshotManager {
         java.util.Map<String, PlacementCell> placements = new java.util.HashMap<>();
         jdbc.query(
                 "select b.map_building_id, bc.row_no, bc.col_no, bc.cell_type,"
-                        + " bc.is_entrance, bc.passable"
+                        + " bc.is_entrance, bc.passable, bc.move_cost, bc.effect_desc"
                         + " from public.t_map_building b"
                         + " join public.t_map_building_cell bc"
                         + "   on bc.map_building_id = b.map_building_id"
@@ -258,7 +259,9 @@ public class CampaignSnapshotManager {
                     placements.put(rs.getInt("row_no") + "," + rs.getInt("col_no"),
                             new PlacementCell(rs.getString("map_building_id"), rs.getString("cell_type"),
                                     rs.getObject("is_entrance", Integer.class),
-                                    rs.getObject("passable", Integer.class)));
+                                    rs.getObject("passable", Integer.class),
+                                    rs.getObject("move_cost", Integer.class),
+                                    rs.getString("effect_desc")));
                 },
                 map.mapId(), PLACEMENT_INTACT, PLACEMENT_DESTROYED);
 
@@ -283,10 +286,14 @@ public class CampaignSnapshotManager {
             if (!mirrored.contains(entry.getKey())) {
                 String[] xy = entry.getKey().split(",");
                 insertCellSnapshot(mapSnapshotId, null, Integer.parseInt(xy[0]), Integer.parseInt(xy[1]),
-                        entry.getValue().cellType(), entry.getValue().passable(), null, null,
+                        entry.getValue().cellType(), entry.getValue().passable(),
+                        entry.getValue().moveCost(), entry.getValue().effectDesc(),
                         entry.getValue().mapBuildingId(), entry.getValue().isEntrance(), null, now);
             }
         }
+        // （批次 159 / 契约 §149.2 / 业务规则 §90 R1）：同一时机镜像该图生效落位对应的**建筑定义**
+        // （名称 / 说明 / 可摧毁）——之后实际建筑删除 / 改状态都不进战役；形状与物化格已在上面格子快照里。
+        insertBuildingSnapshots(campaignId, mapSnapshotId, map.mapId(), now);
         return 1;
     }
 
@@ -303,10 +310,19 @@ public class CampaignSnapshotManager {
         String key = rowNo + "," + colNo;
         PlacementCell placement = placements == null ? null : placements.get(key);
         if (placement != null) {
+            // （批次 159 / 契约 §145.1 / §149.3）：物化格是这一格的**生效地形**，
+            // 不止通行性——move_cost / effect_desc 也一并覆盖，否则「建筑入口压在 0~2 消耗格上」时
+            // 前端按 buildings[].cells[].moveCost 累加体力会算错。
             cellType = placement.cellType();
             passable = placement.passable();
             mapBuildingId = placement.mapBuildingId();
             isEntrance = placement.isEntrance();
+            if (placement.moveCost() != null) {
+                moveCost = placement.moveCost();
+            }
+            if (placement.effectDesc() != null) {
+                effectDesc = placement.effectDesc();
+            }
         }
         jdbc.update("insert into public.t_campaign_map_cell_snapshot"
                         + " (cell_snapshot_id, map_snapshot_id, source_map_cell_id, row_no, col_no,"
@@ -318,6 +334,89 @@ public class CampaignSnapshotManager {
                 mapBuildingId,
                 com.flyfish.prd.map.MapCellTypes.RUINS.equals(cellType) ? 1 : 0,
                 now, now);
+    }
+
+    /**
+     * **建战役一次性冻结全部已发布章节及其地图**（契约 §149.1 / 业务规则 §90 R1，批次 159）：
+     * 从 {@code T_CAMPAIGN_SCENARIO_SNAPSHOT} 取本战役的章节镜像行（{@code chapter_id} 非空、
+     * {@code status = ENABLED}、按 {@code chapter_no} 升序），逐个 chapter_no 调
+     * {@link #materializeMapIfNeeded}（幂等：已镜像过的章跳过）。
+     *
+     * <p>**只认镜像章节**：实际后来新增 / 修改的章节不在快照里，因此不会进入本战役
+     * （「冻结」的直接结果，不是缺陷）。无章节 / 空转返回 0、不报错。
+     *
+     * <p>（批次 159 冻结口径）**章节开放不再补镜像**：{@code CampaignService} 的章节抬升路径
+     * （结束场次 / 推进章节）只改进度数字，不再调用任何 materialize 方法；本方法只在建战役时调用一次。
+     *
+     * @return 本次新建的**地图快照行**数（0 = 无章节、已全部镜像过或该章没有地图）
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public int materializeAllChapterMapsIfNeeded(String campaignId) {
+        int created = 0;
+        for (Integer chapterNo : mirroredChapterNos(campaignId)) {
+            created += materializeMapIfNeeded(campaignId, chapterNo);
+        }
+        return created;
+    }
+
+    /**
+     * 本战役**镜像章节**的章节号（{@code T_CAMPAIGN_SCENARIO_SNAPSHOT} 的章节行，启用、升序）。
+     *
+     * <p>契约 §149.1：建战役一次性冻结全部已发布章节后，「开章物化地格增减益」也要遍历
+     * **全部镜像章节**（不再只物化第 1 章）。这里只读快照表，不回查 {@code T_CHAPTER}
+     * （业务规则 §90 R2：战役上下文不回查实际物）。
+     */
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
+    public List<Integer> mirroredChapterNos(String campaignId) {
+        return jdbc.queryForList(
+                "select chapter_no from public.t_campaign_scenario_snapshot"
+                        + " where campaign_id = ? and chapter_id is not null and status = ?"
+                        + " and chapter_no is not null order by chapter_no",
+                Integer.class, campaignId, SNAPSHOT_ENABLED);
+    }
+
+    /**
+     * **建筑镜像**（随地图镜像一起写，契约 §149.2 / 业务规则 §90 R1）。
+     *
+     * <p>来源 = 该图**生效落位**（完好 ∪ 已摧毁；撤下 {@code REMOVED} 不镜像）join
+     * {@code T_BUILDING}，取镜像时刻的名称 / 说明 / 可摧毁逐条插入
+     * {@code T_CAMPAIGN_BUILDING_SNAPSHOT}。幂等：唯一键
+     * {@code (campaign_id, source_map_building_id)} 命中即跳过（不刷新）。
+     *
+     * @return 本次新建的建筑镜像行数
+     */
+    private int insertBuildingSnapshots(String campaignId, String mapSnapshotId, String sourceMapId,
+                                        LocalDateTime now) {
+        List<BuildingRow> buildings = jdbc.query(
+                "select b.map_building_id, b.building_id, bd.building_name, bd.building_desc,"
+                        + " bd.destructible"
+                        + " from public.t_map_building b"
+                        + " join public.t_building bd on bd.building_id = b.building_id"
+                        + " where b.map_id = ? and b.status in (?, ?)",
+                (rs, rowNum) -> new BuildingRow(rs.getString("map_building_id"),
+                        rs.getString("building_id"), rs.getString("building_name"),
+                        rs.getString("building_desc"), rs.getObject("destructible", Integer.class)),
+                sourceMapId, PLACEMENT_INTACT, PLACEMENT_DESTROYED);
+        int created = 0;
+        for (BuildingRow building : buildings) {
+            Integer exists = jdbc.queryForObject(
+                    "select count(*) from public.t_campaign_building_snapshot"
+                            + " where campaign_id = ? and source_map_building_id = ?",
+                    Integer.class, campaignId, building.mapBuildingId());
+            if (exists != null && exists > 0) {
+                continue;   // 幂等：命中即跳过（不刷新既有镜像行）
+            }
+            jdbc.update("insert into public.t_campaign_building_snapshot"
+                            + " (campaign_building_snapshot_id, campaign_id, map_snapshot_id,"
+                            + " source_map_building_id, building_id, building_name, building_desc,"
+                            + " destructible, status, created_at, updated_at)"
+                            + " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    UserService.newId(), campaignId, mapSnapshotId, building.mapBuildingId(),
+                    building.buildingId(), building.buildingName(), building.buildingDesc(),
+                    building.destructible(), SNAPSHOT_ENABLED, now, now);
+            created++;
+        }
+        return created;
     }
 
     /** 剧本章节镜像的取值行。 */
@@ -335,9 +434,14 @@ public class CampaignSnapshotManager {
                            Integer passable, Integer moveCost, String effectDesc) {
     }
 
-    /** 生效落位物化格的取值行（覆盖同坐标底色格用）。 */
+    /** 生效落位物化格的取值行（覆盖同坐标底色格用；含生效地形的 move_cost / effect_desc）。 */
     private record PlacementCell(String mapBuildingId, String cellType, Integer isEntrance,
-                                 Integer passable) {
+                                 Integer passable, Integer moveCost, String effectDesc) {
+    }
+
+    /** 建筑镜像的取值行（生效落位 join 建筑定义）。 */
+    private record BuildingRow(String mapBuildingId, String buildingId, String buildingName,
+                               String buildingDesc, Integer destructible) {
     }
 
     // ==================== 镜像（写入口） ====================

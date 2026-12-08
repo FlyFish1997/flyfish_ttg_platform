@@ -204,7 +204,9 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
         String character = newNpcCard(world.token(), "不可通行角色");
         String cc = campaignCharacter(world, character, 1);
         insertOnMapRow(character, world.mapId(1), 0, 0);
-        setCellPassable(world.mapId(2), 1, 1, 0);
+        // （批次 159）战役只读镜像：把**镜像格**改成不可通行（改实际 T_MAP_CELL 不进战役，
+        // 那正是本批要证明的冻结口径）。
+        setSnapshotCellPassable(world.campaignId(), world.mapId(2), 1, 1, 0);
 
         assertCode(transfer(world, cc, 2, 1, 1),
                 HttpStatus.BAD_REQUEST, ErrorCode.PARAM_INVALID);
@@ -399,11 +401,12 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
         String bookshelfId = data(post("/api/bookshelves",
                 body("bookshelfName", "批次64换章书架_" + suffix), token)).get("bookshelfId").toString();
         post("/api/bookshelves/" + bookshelfId + "/scenarios", body("scenarioId", scenarioId), token);
+        // （批次 159 冻结口径）先建地图、再建战役：建战役冻结全部已发布章节的地图镜像。
+        String map1 = newMap(token, chapter1, 1);
+        String map2 = newMap(token, chapter2, 2);
         String campaignId = data(post("/api/campaigns",
                 body("campaignName", "批次64换章团_" + suffix, "scenarioId", scenarioId), token))
                 .get("campaignId").toString();
-        String map1 = newMap(token, chapter1, 1);
-        String map2 = newMap(token, chapter2, 2);
         return new World(token, campaignId, scenarioId, chapter1, chapter2, chapter3, map1, map2);
     }
 
@@ -511,9 +514,16 @@ class Batch64ChapterTransferFlowTest extends AbstractApiTest {
                 "chapterNo", chapterNo, "rowNo", rowNo, "colNo", colNo), token);
     }
 
-    private void setCellPassable(String mapId, int rowNo, int colNo, int passable) {
-        jdbc.update("update public.t_map_cell set passable = ? where map_id = ? and row_no = ? and col_no = ?",
-                passable, mapId, rowNo, colNo);
+    /** 改**战役镜像格**的通行性（批次 159 起战役层读口只认镜像）。 */
+    private void setSnapshotCellPassable(String campaignId, String mapId, int rowNo, int colNo,
+                                         int passable) {
+        int updated = jdbc.update("update public.t_campaign_map_cell_snapshot c"
+                        + "   set passable = ?, updated_at = current_timestamp"
+                        + " where c.row_no = ? and c.col_no = ? and c.map_snapshot_id in ("
+                        + "   select m.map_snapshot_id from public.t_campaign_map_snapshot m"
+                        + "   where m.campaign_id = ? and m.source_map_id = ?)",
+                passable, rowNo, colNo, campaignId, mapId);
+        assertThat(updated).as("镜像格应当存在（夹具前置）").isEqualTo(1);
     }
 
     private Integer staminaOf(String characterId) {

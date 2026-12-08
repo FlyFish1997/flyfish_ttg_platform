@@ -204,7 +204,7 @@ public class CampaignDialogueService {
                 speakerPos.colNo() - 1, speakerPos.colNo() + 1);
 
         BuildingZoneLookup.Zone speakerZone =
-                buildingZoneLookup.zoneAt(mapId, speakerPos.rowNo(), speakerPos.colNo());
+                buildingZoneLookup.zoneAt(campaignId, mapId, speakerPos.rowNo(), speakerPos.colNo());
         Set<String> hearers = new LinkedHashSet<>();
         for (HearerCandidate candidate : candidates) {
             // 判据 6：自己说的话不回灌（按**战役角色卡**比，不是 character_id：
@@ -223,7 +223,7 @@ public class CampaignDialogueService {
             }
             // 判据 7：听觉的建筑规则（用户 2026-12-02 口径②）
             BuildingZoneLookup.Zone hearerZone =
-                    buildingZoneLookup.zoneAt(mapId, candidate.rowNo(), candidate.colNo());
+                    buildingZoneLookup.zoneAt(campaignId, mapId, candidate.rowNo(), candidate.colNo());
             if (!audibleAcrossBuildings(speakerZone, hearerZone)) {
                 continue;
             }

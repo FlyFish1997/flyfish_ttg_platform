@@ -1840,6 +1840,20 @@ class SchemaInitTest {
                         "来源落位（存落位的 map_building_id；为空 = 本格不是落位物化出来的建筑格）",
                         "镜像时是否废墟：0 不是 / 1 是（cell_type = RUINS 即 1；废墟格的通行性看 passable 列，F1）",
                         "镜像时间", "最后修改时间")),
+                // （批次 159 / 契约 §149.2）：战役建筑镜像（14 列）——建筑定义随地图镜像一起冻结。
+                new ExpectedTable("T_CAMPAIGN_BUILDING_SNAPSHOT",
+                        "战役建筑镜像（建战役时随地图镜像复制该图生效落位对应的建筑定义；之后实际建筑怎么删改都不影响本战役，形状与落位见地图格快照，契约 §149）", List.of(
+                        "战役建筑快照ID",
+                        "所属战役（存战役的 campaign_id；镜像行按战役隔离）",
+                        "所属地图快照（存地图快照的 map_snapshot_id）",
+                        "来源落位（存落位的 map_building_id；只作溯源，运行时读本表不回查实际落位）",
+                        "来源建筑（存建筑的 building_id；只作溯源）",
+                        "镜像时的建筑名",
+                        "镜像时的建筑说明",
+                        "镜像时是否可被摧毁：0 不可摧毁 / 1 可摧毁",
+                        "镜像行状态：启用 / 停用（取字典 ENABLE_STATUS；停用 = 本战役不再使用这栋镜像建筑，行保留不物理删除）",
+                        "镜像时间", "最后修改时间",
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_CAMPAIGN_CHARACTER_SNAPSHOT",
                         "战役 NPC 卡镜像（拉卡进战役时从实际 NPC 卡复制一份数值；之后战斗只写副本、实际卡只写实际，两边互不影响，D95）", List.of(
                         "快照行ID",
@@ -3349,7 +3363,8 @@ class SchemaInitTest {
                 // （D167 / 批次 148，契约 §140）：新增 1 张表 T_CAMPAIGN_VISION_EXPLORED（9 列）→ 表 84 + 1 = 85。
                 // （D168 / 批次 150 遗留）：删除战斗三表 T_BATTLE / T_BATTLE_PARTICIPANT / T_BATTLE_BUFF
                 // → 表 85 − 3 = 82。
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(82);
+                // （批次 159 / 契约 §149.2）：新增 1 张表 T_CAMPAIGN_BUILDING_SNAPSHOT（14 列）→ 表 82 + 1 = 83。
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(83);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
@@ -3362,7 +3377,8 @@ class SchemaInitTest {
                 // T_CAMPAIGN_CHARACTER.vision_shared_to_players 1 列 = 12 列 → 1100 + 12 = 1112。
                 // （D168 / 批次 150 遗留）：删 T_BATTLE（14）/ T_BATTLE_PARTICIPANT（12）/ T_BATTLE_BUFF（14）
                 // 三表 40 列 + T_CAMPAIGN_ACTION.battle_id + T_AI_DECISION.battle_id 2 列 → 1112 − 42 = 1070。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1070);
+                // （批次 159 / 契约 §149.2）：T_CAMPAIGN_BUILDING_SNAPSHOT 14 列 → 1070 + 14 = 1084。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1084);
     }
 
     /**

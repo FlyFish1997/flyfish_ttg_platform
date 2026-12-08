@@ -69,6 +69,12 @@ public class MovementManager {
             {-1, -1}, {-1, 1}, {1, -1}, {1, 1}};    // 四斜：左上 / 右上 / 左下 / 右下
 
     private final JdbcTemplate jdbc;
+    /**
+     * （批次 159 / 契约 §149.3）战役镜像只读口：路径 / 可达 / 目标格校验与建筑出入口
+     * 一律读 {@code T_CAMPAIGN_MAP_CELL_SNAPSHOT}（生效地形），不回查 {@code T_MAP} /
+     * {@code T_MAP_CELL} / {@code T_MAP_BUILDING} / {@code T_MAP_BUILDING_CELL}。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror;
     private final CampaignBuffService campaignBuffService;
     /**
      * （D162，契约 §132）：已死亡的固定物建筑所占的格对其它角色可通行、且不再算被占。
@@ -77,10 +83,12 @@ public class MovementManager {
     private final com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport;
 
     public MovementManager(JdbcTemplate jdbc, CampaignBuffService campaignBuffService,
-                           com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport) {
+                           com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport,
+                           com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror) {
         this.jdbc = jdbc;
         this.campaignBuffService = campaignBuffService;
         this.fixedBuildingSupport = fixedBuildingSupport;
+        this.mirror = mirror;
     }
 
     // ==================== 一、解析并校验路径 ====================
@@ -116,18 +124,20 @@ public class MovementManager {
      * @param movingCharacterId 移动者的 `T_CHARACTER.character_id`（占位判定里排除自己）
      * @throws BizException `40000` 路径非法 / 不可达；`40913` 途经格被别的角色占
      */
-    public MovementDtos.MoveResolution resolveMove(String mapId, String movingCharacterId,
+    public MovementDtos.MoveResolution resolveMove(String campaignId, String mapId,
+                                                   String movingCharacterId,
                                                    int fromRow, int fromCol,
                                                    int toRow, int toCol,
                                                    List<MovementDtos.PathCell> requestedPath) {
-        int[] size = requireMapSize(mapId);
+        // （批次 159 / 契约 §149.3）：地图尺寸从**本战役镜像地图**读（campaignId + 来源地图 id）；
+        // 格子从镜像格读——镜像格已是**生效地形**（落位物化格已覆盖 passable / move_cost /
+        // 建筑身份 / 入口），所以不再有「底色格 + 物化格覆盖」两段实际表查询。
+        int[] size = requireMapSize(campaignId, mapId);
         if (fromRow == toRow && fromCol == toCol) {
             return new MovementDtos.MoveResolution(List.of(), 0);
         }
 
-        Map<Long, CellRef> cells = cellsOf(mapId);
-        applyMaterializedTerrain(mapId, cells);   // （批次 154）物化格是这一格的物理地形
-        annotateBuildingCells(mapId, cells);      // （批次 121）寻路 / 路径校验都要按建筑身份判转移
+        Map<Long, CellRef> cells = cellsOf(campaignId, mapId);
         long targetKey = coordKey(toRow, toCol);
         if (!cells.containsKey(targetKey)) {
             // 目标格不在网格里：与改造前 shortestPathCost 返回 -1 被翻成 40000 同一口径
@@ -351,14 +361,19 @@ public class MovementManager {
                 || path == null || path.isEmpty()) {
             return List.of();
         }
-        // 路径坐标 → map_cell_id（本图的格子才可能对上）
+        // 路径坐标 → **来源** map_cell_id（本战役镜像地图的格子才可能对上；实例行 target_id 仍存来源格 id）
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map =
+                mirror.mapOfSourceMap(campaignId, mapId);
+        if (map == null) {
+            return List.of();
+        }
         Map<Long, String> cellIds = new HashMap<>();
-        jdbc.query("select map_cell_id, row_no, col_no from public.t_map_cell where map_id = ?",
-                rs -> {
-                    cellIds.put(coordKey(rs.getInt("row_no"), rs.getInt("col_no")),
-                            rs.getString("map_cell_id"));
-                },
-                mapId);
+        for (com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Cell cell
+                : mirror.cells(map.mapSnapshotId())) {
+            if (cell.sourceMapCellId() != null) {
+                cellIds.put(coordKey(cell.rowNo(), cell.colNo()), cell.sourceMapCellId());
+            }
+        }
         if (cellIds.isEmpty()) {
             return List.of();
         }
@@ -416,89 +431,32 @@ public class MovementManager {
     /**
      * 本图全部格子：坐标键 → `CellRef`（`passable` / `move_cost` / `map_cell_id` / 建筑身份）。
      *
+     * <p>（批次 159 / 契约 §149.3）**只读镜像格**（{@code T_CAMPAIGN_MAP_CELL_SNAPSHOT}）：
+     * 地图格与落位物化格在镜像时已合并成「生效地形」，所以一次查询同时给出
+     * passable / move_cost / 建筑身份 / 是否入口——不再有第二次 `T_MAP_BUILDING_CELL` 覆盖查询。
      * 一次查回再内存寻路：Dijkstra 每步查库会把一张图变成上百次往返（与旧实现同一手法）。
-     * `move_cost` 为空按 {@link MapDefaults#MOVE_COST} 读（历史行，与旧实现一致）。
-     *
-     * <p>（批次 121）再补一次建筑查询：**只算完好落位（INTACT）的非废墟物化格**——
-     * 口径与 {@code PositionService#buildingRefAt}、{@code BattleService} 换章判定一致
-     * （已摧毁 / 已撤下 / 废墟格都不算建筑格）。
+     * `move_cost` 为空按 {@link MapDefaults#MOVE_COST} 读（历史行，与旧实现一致）；
+     * 建筑身份只在**非废墟格**成立（与 `PositionService#buildingRefAt` / 契约 §12.3 同口径）。
      */
-    private Map<Long, CellRef> cellsOf(String mapId) {
+    private Map<Long, CellRef> cellsOf(String campaignId, String mapId) {
         Map<Long, CellRef> cells = new HashMap<>();
-        jdbc.query("select map_cell_id, row_no, col_no, passable, move_cost from public.t_map_cell"
-                        + " where map_id = ?",
-                rs -> {
-                    int rowNo = rs.getInt("row_no");
-                    int colNo = rs.getInt("col_no");
-                    cells.put(coordKey(rowNo, colNo), new CellRef(
-                            rs.getString("map_cell_id"), rs.getInt("passable"),
-                            rs.getObject("move_cost", Integer.class) == null
-                                    ? MapDefaults.MOVE_COST : rs.getInt("move_cost"),
-                            null, false));
-                },
-                mapId);
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map =
+                mirror.mapOfSourceMap(campaignId, mapId);
+        if (map == null) {
+            return cells;
+        }
+        for (com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Cell cell
+                : mirror.cells(map.mapSnapshotId())) {
+            boolean ruins = MapCellTypes.RUINS.equals(cell.cellType());
+            String buildingId = ruins ? null : cell.sourceMapBuildingId();
+            cells.put(coordKey(cell.rowNo(), cell.colNo()), new CellRef(
+                    cell.sourceMapCellId(),
+                    cell.passable() == null ? MapDefaults.PASSABLE : cell.passable(),
+                    cell.moveCost() == null ? MapDefaults.MOVE_COST : cell.moveCost(),
+                    buildingId,
+                    buildingId != null && cell.isEntrance() != null && cell.isEntrance() == 1));
+        }
         return cells;
-    }
-
-    /**
-     * （批次 154 / 契约 §145.2）**生效落位（完好 ∪ 已摧毁）的物化格覆盖地形**。
-     *
-     * <p>与 {@code PositionService#cellTraitsAt} 同一口径：建筑一旦落位，这一格的 `passable` /
-     * `move_cost` 就是物化格上的值（撤下才回落地图格）。不覆盖会出现「建筑入口压在不可通行格上 →
-     * 任何人都永远进不去」——用户 2026-12-07 报的 (4,2) 入口就是这种数据。
-     *
-     * <p>与 {@link #annotateBuildingCells} 分开：那个只回答「这一格属于哪栋完好的楼、是不是入口」
-     * （废墟格不算建筑格）；这里只覆盖地形，已摧毁的落位照样覆盖。
-     */
-    private void applyMaterializedTerrain(String mapId, Map<Long, CellRef> cells) {
-        jdbc.query("select c.row_no, c.col_no, c.passable, c.move_cost"
-                        + " from public.t_map_building b"
-                        + " join public.t_map_building_cell c on c.map_building_id = b.map_building_id"
-                        + " where b.map_id = ? and b.status in (?, ?)"
-                        + " order by b.created_at, b.map_building_id, c.row_no, c.col_no",
-                rs -> {
-                    long key = coordKey(rs.getInt("row_no"), rs.getInt("col_no"));
-                    CellRef base = cells.get(key);
-                    if (base == null) {
-                        return;   // 没有底色格：寻路本来就不走它，不补
-                    }
-                    Integer passable = rs.getObject("passable", Integer.class);
-                    Integer moveCost = rs.getObject("move_cost", Integer.class);
-                    cells.put(key, new CellRef(base.mapCellId(),
-                            passable == null ? MapDefaults.PASSABLE : passable,
-                            moveCost == null ? MapDefaults.MOVE_COST : moveCost,
-                            base.buildingId(), base.entrance()));
-                },
-                mapId, MapBuildingStatuses.INTACT, MapBuildingStatuses.DESTROYED);
-    }
-
-    /**
-     * 本图**完好的非废墟建筑格**：坐标键 → 所属建筑 id + 是否出入口。
-     *
-     * <p>只覆盖 `T_MAP_CELL` 里已存在的坐标（寻路本来就只走那些格）；物化格脏数据里有、
-     * 底色格没有的坐标不参与（走不过去）。
-     */
-    private void annotateBuildingCells(String mapId, Map<Long, CellRef> cells) {
-        jdbc.query("select c.row_no, c.col_no, c.is_entrance, c.cell_type, b.map_building_id"
-                        + " from public.t_map_building b"
-                        + " join public.t_map_building_cell c on c.map_building_id = b.map_building_id"
-                        + " where b.map_id = ? and b.status = ?"
-                        + " order by b.created_at, b.map_building_id, c.row_no, c.col_no",
-                rs -> {
-                    if (MapCellTypes.RUINS.equals(rs.getString("cell_type"))) {
-                        return;   // 规则 4：废墟格不算建筑格
-                    }
-                    long key = coordKey(rs.getInt("row_no"), rs.getInt("col_no"));
-                    CellRef base = cells.get(key);
-                    if (base == null) {
-                        return;   // 没有底色格：寻路不走它，不补
-                    }
-                    cells.put(key, new CellRef(base.mapCellId(), base.passable(), base.moveCost(),
-                            rs.getString("map_building_id"),
-                            rs.getObject("is_entrance", Integer.class) != null
-                                    && rs.getObject("is_entrance", Integer.class) == 1));
-                },
-                mapId, MapBuildingStatuses.INTACT);
     }
 
     /** 本图上「在图中」的其它角色坐标（排除移动者自己；起点不算被占，与旧实现一致）。 */
@@ -520,17 +478,16 @@ public class MovementManager {
      *
      * 地图不存在属于数据被改坏（调用方已先用 40407 校验过），这里给 `40000` 兜底而不是 500。
      */
-    private int[] requireMapSize(String mapId) {
+    private int[] requireMapSize(String campaignId, String mapId) {
         if (mapId == null || mapId.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "没有可移动的地图");
         }
-        List<int[]> sizes = jdbc.query("select row_count, col_count from public.t_map where map_id = ?",
-                (rs, rowNum) -> new int[] {rs.getInt("row_count"), rs.getInt("col_count")},
-                mapId);
-        if (sizes.isEmpty()) {
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map =
+                mirror.mapOfSourceMap(campaignId, mapId);
+        if (map == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "地图不存在：" + mapId);
         }
-        return sizes.get(0);
+        return new int[] {map.rowCount(), map.colCount()};
     }
 
     // ==================== 四、坐标工具 ====================

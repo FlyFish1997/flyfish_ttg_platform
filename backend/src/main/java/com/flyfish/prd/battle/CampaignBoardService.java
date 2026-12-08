@@ -1,6 +1,7 @@
 package com.flyfish.prd.battle;
 
 import com.flyfish.prd.asset.DefaultAssets;
+import com.flyfish.prd.campaignsnapshot.CampaignMirrorReader;
 import com.flyfish.prd.campaignbuff.CampaignBuffDtos;
 import com.flyfish.prd.campaignbuff.CampaignBuffService;
 import com.flyfish.prd.campaignbuff.CampaignBuffTypes;
@@ -70,9 +71,6 @@ public class CampaignBoardService {
     private static final String CAMPAIGN_CHARACTER_ACTIVE = "ACTIVE";
     private static final String MEMBER_ACTIVE = "ACTIVE";
     private static final String POSITION_ON_MAP = "ON_MAP";
-    /** 生效落位 = 完好 ∪ 已摧毁（撤下不画，与 PositionService / BattleService 同一口径）。 */
-    private static final List<String> ACTIVE_PLACEMENT_STATUSES = List.of("INTACT", "DESTROYED");
-
     private final JdbcTemplate jdbc;
     private final BattleService battleService;
 
@@ -128,6 +126,13 @@ public class CampaignBoardService {
      */
     private final com.flyfish.prd.campaign.VisionService visionService;
 
+    /**
+     * （批次 159 / 契约 §149.3）**战役镜像只读口**：章节 / 地图 / 格子 / 建筑一律读快照表，
+     * 不回查实际 {@code T_CHAPTER} / {@code T_MAP} / {@code T_MAP_CELL} / {@code T_MAP_BUILDING} /
+     * {@code T_BUILDING}（业务规则 §90 R2）。
+     */
+    private final CampaignMirrorReader mirror;
+
     public CampaignBoardService(JdbcTemplate jdbc, BattleService battleService,
                                 CharacterStaminaStore staminaStore,
                                 CharacterAbilityService characterAbilityService,
@@ -135,7 +140,8 @@ public class CampaignBoardService {
                                 CampaignBuffService campaignBuffService,
                                 com.flyfish.prd.character.CharacterProgressService characterProgressService,
                                 com.flyfish.prd.character.CharacterCapService characterCapService,
-                                com.flyfish.prd.campaign.VisionService visionService) {
+                                com.flyfish.prd.campaign.VisionService visionService,
+                                CampaignMirrorReader mirror) {
         this.jdbc = jdbc;
         this.battleService = battleService;
         this.staminaStore = staminaStore;
@@ -145,6 +151,7 @@ public class CampaignBoardService {
         this.characterProgressService = characterProgressService;
         this.characterCapService = characterCapService;
         this.visionService = visionService;
+        this.mirror = mirror;
     }
 
     /**
@@ -160,7 +167,7 @@ public class CampaignBoardService {
         int currentChapterNo = campaign.currentChapterNo() == null ? 1 : campaign.currentChapterNo();
         // 进度章节（`progressChapterId/Name` 两个字段）**永远由 current_chapter_no 决定**，
         // 与"正在看第几章"无关（契约 §64.2 / ②.4：按了「推进章节」桌面立刻跟着变，看旧章时进度不变）。
-        ChapterRef progress = chapterOf(campaign.scenarioId(), currentChapterNo);
+        ChapterRef progress = chapterOf(campaignId, currentChapterNo);
         // 当前回合行动者只取自一个实现（`BattleService#currentActorCampaignCharacterId`）：
         // 响应字段要它、批次 85 的默认地图解析也要它，读一次共用，不重复问回合引擎。
         String currentActorCampaignCharacterId =
@@ -177,8 +184,8 @@ public class CampaignBoardService {
             // 解析实现只有 `CampaignDefaultMap` 一份：无战斗的战役层动作也用同一份（`BattleService`），
             // 否则会出现「桌面画 A 图、动作用 B 图判距离」的错位。
             CampaignDefaultMap.Resolved resolved = CampaignDefaultMap.resolve(
-                    jdbc, campaignId, currentActorCampaignCharacterId);
-            map = resolved.mapId() == null ? null : mapOfChapter(resolved.chapterId());
+                    jdbc, mirror, campaignId, currentActorCampaignCharacterId);
+            map = resolved.chapterId() == null ? null : mapOfChapter(campaignId, resolved.chapterId());
             displayedChapterNo = resolved.chapterNo() == null ? currentChapterNo : resolved.chapterNo();
             mapSource = resolved.source();
         } else {
@@ -191,13 +198,13 @@ public class CampaignBoardService {
                                 + " 章，只能查看第 1 ~ " + currentChapterNo + " 章");
             }
             ChapterRef viewed = targetChapterNo == currentChapterNo
-                    ? progress : chapterOf(campaign.scenarioId(), targetChapterNo);
+                    ? progress : chapterOf(campaignId, targetChapterNo);
             if (viewed == null) {
                 // 显式点了某一章却没有这一章（剧本章节被删 / 重排）：同样是"不能查看"
                 throw new BizException(ErrorCode.CHAPTER_NOT_SWITCHABLE,
                         "本剧本没有第 " + targetChapterNo + " 章");
             }
-            map = mapOfChapter(viewed.chapterId());
+            map = mapOfChapter(campaignId, viewed.chapterId());
             displayedChapterNo = targetChapterNo;
             mapSource = CampaignDefaultMap.SOURCE_CHAPTER;
         }
@@ -205,8 +212,9 @@ public class CampaignBoardService {
         // 不拿 40952 把整张桌面打死——桌面没图是正常空态，打不开不是。
         // （批次 85 起默认路径的降级由 `CampaignDefaultMap` 完成：地图分量全 null、chapterNo 仍是进度章。）
 
-        List<CampaignBoardDtos.CellView> cells = map == null ? List.of() : cellsOf(map.mapId());
-        List<CampaignBoardDtos.BuildingView> buildings = map == null ? List.of() : buildingsOf(map.mapId());
+        List<CampaignBoardDtos.CellView> cells = map == null ? List.of() : cellsOf(map.mapSnapshotId());
+        List<CampaignBoardDtos.BuildingView> buildings =
+                map == null ? List.of() : buildingsOf(campaignId, map.mapSnapshotId());
         // （批次 125 / 契约 §118）：参与行动排序的卡集合——不在集合里的卡 `turnOrder` 按空读，
         // 与回合引擎的当前行动者判定（`BattleService#campaignActors`）同一口径，避免「面板写着 3、
         // 但回合永远轮不到它」这种两套真源。
@@ -215,11 +223,10 @@ public class CampaignBoardService {
         // 同一口径（空按 1），不另起一次查询——这行本来就已经读出来了。
         int bubbleRoundNo = campaign.roundNo() == null ? 1 : campaign.roundNo();
         List<CampaignBoardDtos.CharacterView> characters =
-                charactersOf(campaignId, map == null ? null : map.mapId(), campaign.scenarioId(),
-                        turnParticipants, bubbleRoundNo);
+                charactersOf(campaignId, map == null ? null : map.mapId(), turnParticipants, bubbleRoundNo);
         // 契约 §73：格增减益是**稀疏顶层数组**（不塞进 cells[]，守住桌面画布的体积纪律）
         List<CampaignBoardDtos.CellBuffView> cellBuffs =
-                cellBuffsOf(campaignId, map == null ? null : map.mapId());
+                cellBuffsOf(campaignId, map == null ? null : map.mapSnapshotId());
 
         return new CampaignBoardDtos.CampaignBoardView(
                 campaign.campaignId(), campaign.campaignName(), campaign.status(),
@@ -235,7 +242,7 @@ public class CampaignBoardService {
                 map == null ? null : map.mapType(),
                 cells, buildings, characters,
                 displayedChapterNo,
-                chaptersOf(campaign.scenarioId(), currentChapterNo),
+                chaptersOf(campaignId, currentChapterNo),
                 cellBuffs,
                 // （批次 85 / D107）这一张图是怎么来的：ACTOR / ACTOR_FALLBACK / CHAPTER
                 mapSource,
@@ -320,16 +327,10 @@ public class CampaignBoardService {
      * 查的是 `T_CHAPTER.scenario_id`（不是"最新已结束场次"）——（契约 §64）起当前章节是战役表上的
      * 一个明确数值，桌面只负责把它翻译成章节行，不再自己推导进度（契约 §64.2）。
      */
-    private ChapterRef chapterOf(String scenarioId, int chapterNo) {
-        if (scenarioId == null) {
-            return null;
-        }
-        return jdbc.query(
-                "select chapter_id, chapter_name from public.t_chapter"
-                        + " where scenario_id = ? and chapter_no = ?",
-                rs -> rs.next() ? new ChapterRef(
-                        rs.getString("chapter_id"), rs.getString("chapter_name")) : null,
-                scenarioId, chapterNo);
+    private ChapterRef chapterOf(String campaignId, int chapterNo) {
+        // （批次 159 / 契约 §149.3）：章节只认**本战役的镜像章节**；实际后来新增的章节不在清单里。
+        CampaignMirrorReader.Chapter chapter = mirror.chapterOf(campaignId, chapterNo);
+        return chapter == null ? null : new ChapterRef(chapter.chapterId(), chapter.chapterName());
     }
 
     /**
@@ -342,50 +343,48 @@ public class CampaignBoardService {
      * 只放**真实存在**的章节行：章节序号可能有空洞（摘下 / 重排），列出不存在的章号会让切换器
      * 点进去就 40952。
      */
-    private List<CampaignBoardDtos.BoardChapterView> chaptersOf(String scenarioId, int currentChapterNo) {
-        if (scenarioId == null) {
-            return List.of();
+    private List<CampaignBoardDtos.BoardChapterView> chaptersOf(String campaignId, int currentChapterNo) {
+        // （批次 159 / 契约 §149.1 / §149.3）：章节清单只列**镜像章节**（1..当前进度章），
+        // hasMap 由镜像地图行的存在与否决定；实际后来新增的章节不进清单，也就不可切换、不可推进。
+        List<CampaignMirrorReader.MapRef> maps = mirror.maps(campaignId);
+        java.util.Set<String> mappedChapterIds = new java.util.HashSet<>();
+        for (CampaignMirrorReader.MapRef map : maps) {
+            if (map.chapterId() != null) {
+                mappedChapterIds.add(map.chapterId());
+            }
         }
-        return jdbc.query(
-                "select c.chapter_id, c.chapter_name, c.chapter_no, m.map_id"
-                        + " from public.t_chapter c"
-                        + " left join public.t_map m on m.chapter_id = c.chapter_id"
-                        + " where c.scenario_id = ? and c.chapter_no <= ?"
-                        + " order by c.chapter_no",
-                (rs, rowNum) -> new CampaignBoardDtos.BoardChapterView(
-                        rs.getObject("chapter_no", Integer.class),
-                        rs.getString("chapter_id"),
-                        rs.getString("chapter_name"),
-                        rs.getString("map_id") != null,
-                        true,
-                        Integer.valueOf(currentChapterNo).equals(rs.getObject("chapter_no", Integer.class))),
-                scenarioId, currentChapterNo);
+        List<CampaignBoardDtos.BoardChapterView> views = new ArrayList<>();
+        for (CampaignMirrorReader.Chapter chapter : mirror.chapters(campaignId)) {
+            Integer no = chapter.chapterNo();
+            if (no == null || no > currentChapterNo) {
+                continue;   // 未来章不在清单里（契约 §64.2 两道门之一）
+            }
+            views.add(new CampaignBoardDtos.BoardChapterView(
+                    no, chapter.chapterId(), chapter.chapterName(),
+                    mappedChapterIds.contains(chapter.chapterId()), true,
+                    Integer.valueOf(currentChapterNo).equals(no)));
+        }
+        return views;
     }
 
     /** 章节的地图（`uq_t_map_chapter` 保证最多一张）；该章没画图 → `null`。 */
-    private MapRef mapOfChapter(String chapterId) {
-        return jdbc.query(
-                "select map_id, map_name, row_count, col_count, map_type from public.t_map"
-                        + " where chapter_id = ?",
-                rs -> rs.next() ? new MapRef(
-                        rs.getString("map_id"), rs.getString("map_name"),
-                        rs.getObject("row_count", Integer.class),
-                        rs.getObject("col_count", Integer.class),
-                        rs.getString("map_type")) : null,
-                chapterId);
+    private MapRef mapOfChapter(String campaignId, String chapterId) {
+        CampaignMirrorReader.MapRef map = mirror.mapOfChapter(campaignId, chapterId);
+        return map == null ? null : new MapRef(map.sourceMapId(), map.mapSnapshotId(),
+                map.mapName(), map.rowCount(), map.colCount(), map.mapType());
     }
 
     // ---------- 地形 / 落位 ----------
 
-    private List<CampaignBoardDtos.CellView> cellsOf(String mapId) {
-        return jdbc.query(
-                "select row_no, col_no, cell_type, passable, move_cost from public.t_map_cell"
-                        + " where map_id = ? order by row_no, col_no",
-                (rs, rowNum) -> new CampaignBoardDtos.CellView(
-                        rs.getObject("row_no", Integer.class), rs.getObject("col_no", Integer.class),
-                        rs.getString("cell_type"), rs.getObject("passable", Integer.class),
-                        rs.getObject("move_cost", Integer.class)),
-                mapId);
+    private List<CampaignBoardDtos.CellView> cellsOf(String mapSnapshotId) {
+        // （批次 159 / 契约 §149.3 收口）：返回**镜像的生效地形**——落位物化格已覆盖，
+        // passable / moveCost 就是这一格的实际值（不再是未合并的底色格）。
+        List<CampaignBoardDtos.CellView> views = new ArrayList<>();
+        for (CampaignMirrorReader.Cell cell : mirror.cells(mapSnapshotId)) {
+            views.add(new CampaignBoardDtos.CellView(cell.rowNo(), cell.colNo(),
+                    cell.cellType(), cell.passable(), cell.moveCost()));
+        }
+        return views;
     }
 
     /**
@@ -394,37 +393,25 @@ public class CampaignBoardService {
      * 先查落位、再一次查出全部物化格再分组（不在行回调里嵌套查询：同一连接上边读
      * `ResultSet` 边发新查询不可移植——与 `BattleService#initiativeRows` 同一条做法）。
      */
-    private List<CampaignBoardDtos.BuildingView> buildingsOf(String mapId) {
-        List<PlacementRow> placements = jdbc.query(
-                "select b.map_building_id, b.status, d.building_name from public.t_map_building b"
-                        + " left join public.t_building d on d.building_id = b.building_id"
-                        + " where b.map_id = ? and b.status in (?, ?)"
-                        + " order by b.created_at, b.map_building_id",
-                (rs, rowNum) -> new PlacementRow(
-                        rs.getString("map_building_id"), rs.getString("building_name"),
-                        rs.getString("status")),
-                mapId, ACTIVE_PLACEMENT_STATUSES.get(0), ACTIVE_PLACEMENT_STATUSES.get(1));
-        if (placements.isEmpty()) {
-            return List.of();
-        }
-        List<CampaignBoardDtos.BuildingView> views = new ArrayList<>(placements.size());
-        for (PlacementRow placement : placements) {
+    private List<CampaignBoardDtos.BuildingView> buildingsOf(String campaignId, String mapSnapshotId) {
+        // （批次 159 / 契约 §149.3）：名称 / 状态读建筑镜像；形状在格快照（map_building_id = 来源落位）。
+        List<CampaignBoardDtos.BuildingView> views = new ArrayList<>();
+        for (CampaignMirrorReader.Building building : mirror.buildings(campaignId, mapSnapshotId)) {
             views.add(new CampaignBoardDtos.BuildingView(
-                    placement.mapBuildingId(), placement.buildingName(), placement.status(),
-                    placementCellsOf(placement.mapBuildingId())));
+                    building.sourceMapBuildingId(), building.buildingName(), building.status(),
+                    placementCellsOf(mapSnapshotId, building.sourceMapBuildingId())));
         }
         return views;
     }
 
-    private List<CampaignBoardDtos.BuildingCellView> placementCellsOf(String mapBuildingId) {
-        return jdbc.query(
-                "select row_no, col_no, cell_type, is_entrance, passable, move_cost"
-                        + " from public.t_map_building_cell where map_building_id = ? order by row_no, col_no",
-                (rs, rowNum) -> new CampaignBoardDtos.BuildingCellView(
-                        rs.getObject("row_no", Integer.class), rs.getObject("col_no", Integer.class),
-                        rs.getString("cell_type"), rs.getObject("is_entrance", Integer.class),
-                        rs.getObject("passable", Integer.class), rs.getObject("move_cost", Integer.class)),
-                mapBuildingId);
+    private List<CampaignBoardDtos.BuildingCellView> placementCellsOf(String mapSnapshotId,
+                                                                      String mapBuildingId) {
+        List<CampaignBoardDtos.BuildingCellView> views = new ArrayList<>();
+        for (CampaignMirrorReader.Cell cell : mirror.buildingCells(mapSnapshotId, mapBuildingId)) {
+            views.add(new CampaignBoardDtos.BuildingCellView(cell.rowNo(), cell.colNo(),
+                    cell.cellType(), cell.isEntrance(), cell.passable(), cell.moveCost()));
+        }
+        return views;
     }
 
     // ---------- 格增减益（契约 §73 / 批次 76 §1） ----------
@@ -443,18 +430,19 @@ public class CampaignBoardService {
      *
      * 排序 `rowNo → colNo → buffId`：稳定、可断言，也让前端按行扫过去就是显示顺序。
      */
-    private List<CampaignBoardDtos.CellBuffView> cellBuffsOf(String campaignId, String mapId) {
-        if (mapId == null) {
+    private List<CampaignBoardDtos.CellBuffView> cellBuffsOf(String campaignId, String mapSnapshotId) {
+        if (mapSnapshotId == null) {
             return List.of();
         }
+        // （批次 159 / 契约 §149.3）：实例行的 target_id 仍是**来源** map_cell_id，
+        // 坐标从镜像格（source_map_cell_id ↔ row/col）取，不回查 T_MAP_CELL。
         Map<String, PositionRef> cellCoords = new HashMap<>();
-        jdbc.query("select map_cell_id, row_no, col_no from public.t_map_cell where map_id = ?",
-                rs -> {
-                    cellCoords.put(rs.getString("map_cell_id"),
-                            new PositionRef(rs.getObject("row_no", Integer.class),
-                                    rs.getObject("col_no", Integer.class)));
-                },
-                mapId);
+        for (CampaignMirrorReader.Cell cell : mirror.cells(mapSnapshotId)) {
+            if (cell.sourceMapCellId() != null) {
+                cellCoords.put(cell.sourceMapCellId(),
+                        new PositionRef(cell.rowNo(), cell.colNo()));
+            }
+        }
 
         List<CampaignBoardDtos.CellBuffView> views = new ArrayList<>();
         for (CampaignBuffDtos.CampaignBuffView instance
@@ -503,7 +491,6 @@ public class CampaignBoardService {
      * 所以鬼魂态与数值段不可能各算各的；读侧派生，一个字节都不回写。
      */
     private List<CampaignBoardDtos.CharacterView> charactersOf(String campaignId, String mapId,
-                                                               String scenarioId,
                                                                java.util.Set<String> turnParticipants,
                                                                int roundNo) {
         List<CharacterRow> rows = jdbc.query(
@@ -520,20 +507,26 @@ public class CampaignBoardService {
                         // （批次 155 / 契约 §146）：**只认本战役剧本章节图上的位置**。NPC 卡跨战役共用，
                         // 同一张卡可能还站在别的剧本的图上；那种位置对**这个**战役没有意义，
                         // 都不能算「已落位」（否则「新角色落位」选不到它、地图上也看不到它）。
-                        + " (select p.map_id from public.t_character_position p"
-                        + "    join public.t_map m on m.map_id = p.map_id"
-                        + "    join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                        // （批次 159 / 契约 §149.3）：位置行仍按**来源地图 id** 匹配镜像地图
+                        // （m.source_map_id = p.map_id），章节号来自镜像章节行——不回查 T_MAP / T_CHAPTER。
+                        + " (select m.source_map_id from public.t_character_position p"
+                        + "    join public.t_campaign_map_snapshot m"
+                        + "      on m.campaign_id = ? and m.source_map_id = p.map_id"
+                        + "    join public.t_campaign_scenario_snapshot s"
+                        + "      on s.campaign_id = m.campaign_id and s.chapter_id = m.chapter_id"
                         + "    where p.character_id = cc.character_id and p.status = 'ON_MAP'"
-                        + "      and ch.scenario_id = ?"
+                        + "      and m.status = 'ENABLED' and s.status = 'ENABLED'"
                         + "    order by p.updated_at desc, p.position_id limit 1) as on_map_id,"
                         // （批次 153 / 契约 §144.5）：角色当前所在地图**属于第几章**——
                         // 桌面点行动顺序立绘要「跳到它所在的地图」，而 `/board` 一次只返回一张图，
-                        // 前端必须知道该切到哪一章。没有本剧本章节图上的位置 → null（= 还没落位）。
-                        + " (select ch.chapter_no from public.t_character_position p"
-                        + "    join public.t_map m on m.map_id = p.map_id"
-                        + "    join public.t_chapter ch on ch.chapter_id = m.chapter_id"
+                        // 前端必须知道该切到哪一章。没有本战役镜像地图上的位置 → null（= 还没落位）。
+                        + " (select s.chapter_no from public.t_character_position p"
+                        + "    join public.t_campaign_map_snapshot m"
+                        + "      on m.campaign_id = ? and m.source_map_id = p.map_id"
+                        + "    join public.t_campaign_scenario_snapshot s"
+                        + "      on s.campaign_id = m.campaign_id and s.chapter_id = m.chapter_id"
                         + "    where p.character_id = cc.character_id and p.status = 'ON_MAP'"
-                        + "      and ch.scenario_id = ?"
+                        + "      and m.status = 'ENABLED' and s.status = 'ENABLED'"
                         + "    order by p.updated_at desc, p.position_id limit 1) as on_map_chapter_no,"
                         // （D167 / 契约 §140.3）：视野距离（实际卡列）与共享开关（本战役行自己的列）
                         + " c.vision_range, cc.vision_shared_to_players"
@@ -570,7 +563,7 @@ public class CampaignBoardService {
                         rs.getObject("on_map_chapter_no", Integer.class),
                         rs.getObject("vision_range", Integer.class),
                         rs.getObject("vision_shared_to_players", Integer.class)),
-                scenarioId, scenarioId, campaignId, CAMPAIGN_CHARACTER_ACTIVE);
+                campaignId, campaignId, campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         if (rows.isEmpty()) {
             return List.of();
         }
@@ -789,10 +782,8 @@ public class CampaignBoardService {
     private record ChapterRef(String chapterId, String chapterName) {
     }
 
-    private record MapRef(String mapId, String mapName, Integer rowCount, Integer colCount, String mapType) {
-    }
-
-    private record PlacementRow(String mapBuildingId, String buildingName, String status) {
+    private record MapRef(String mapId, String mapSnapshotId, String mapName,
+                          Integer rowCount, Integer colCount, String mapType) {
     }
 
     private record CharacterRow(String campaignCharacterId, String characterId, String characterName,

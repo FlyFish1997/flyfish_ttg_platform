@@ -1200,6 +1200,22 @@ export interface CampaignHistoryView extends CampaignView {
   attendanceSummary: AttendanceSummary
 }
 
+/**
+ * **战役世界观（剧本发布快照，只读）**（批次 159 / 契约 §149.5）：
+ * `GET /api/campaigns/{campaignId}/worldview` 的响应体。
+ *
+ * 数据源只有 `T_SCENARIO_WORLDVIEW_SNAPSHOT`（**不回查实际世界观**，剧本归档 / 改名 / 停用 / 转让都不影响）；
+ * 该剧本发布时没有冻结世界观（或剧本无世界观）→ 接口 `data = null`（**不是 404**），界面按空态显示。
+ * 权限 = 战役可见者（店家 / 管理员 / 本战役成员；他人 `40411`）。正文按**纯文本**展示，不渲染 Markdown / HTML。
+ */
+export interface CampaignWorldviewView {
+  worldviewId: string
+  title: string
+  content: string
+  /** 快照时间（剧本首次发布时抄下的世界观版本时间）；无则 null。 */
+  snapshotAt: string | null
+}
+
 /** 字典 `CAMPAIGN_MEMBER_STATUS`：ACTIVE 在团 / LEFT 已退团。 */
 export interface CampaignMemberView {
   memberId: string

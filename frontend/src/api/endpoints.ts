@@ -36,6 +36,7 @@ import type {
   CampaignSkillCooldownsView,
   CampaignView,
   CampaignVisionExploreView,
+  CampaignWorldviewView,
   CellSpec,
   CellTypeStaminaView,
   CellUpsert,
@@ -1029,6 +1030,16 @@ export const campaignApi = {
   history: () => http.get<CampaignHistoryView[]>('/api/campaigns/history'),
 
   get: (campaignId: string) => http.get<CampaignView>(`/api/campaigns/${campaignId}`),
+
+  /**
+   * **战役世界观 · 只读 · 剧本发布快照**（批次 159 / 契约 §149.5）：
+   * `GET /api/campaigns/{campaignId}/worldview` → `ApiResponse<CampaignWorldviewView>`。
+   *
+   * 数据源只有 `T_SCENARIO_WORLDVIEW_SNAPSHOT`（不回查实际世界观）；剧本发布时没有冻结世界观 → **`data = null`**（不是 404）。
+   * 权限 = 战役可见者（店家 / 管理员 / 本战役成员；他人 `40411`）。前端只读展示，没有任何编辑入口。
+   */
+  worldview: (campaignId: string) =>
+    http.get<CampaignWorldviewView | null>(`/api/campaigns/${campaignId}/worldview`),
 
   /**
    * **战役桌面聚合**（契约 **§54.5**）：

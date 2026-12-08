@@ -5,7 +5,13 @@ import { aiApi, campaignApi } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import { auth } from '../../stores/auth'
-import type { AiNarrativeView, CampaignSessionView, CampaignView, JoinedCampaignView } from '../../api/types'
+import type {
+  AiNarrativeView,
+  CampaignSessionView,
+  CampaignView,
+  CampaignWorldviewView,
+  JoinedCampaignView
+} from '../../api/types'
 
 /**
  * 玩家侧「战役详情」抽屉（Lead 裁定：**不新增路由**，从 `/my-campaigns` 与
@@ -41,6 +47,9 @@ interface SessionRow extends CampaignSessionView {
 
 const campaign = ref<CampaignView | null>(null)
 const sessions = ref<CampaignSessionView[]>([])
+/** 世界观（剧本发布快照，只读；批次 159 / 契约 §149.5）：`null` = 该剧本发布时没有冻结世界观。 */
+const worldview = ref<CampaignWorldviewView | null>(null)
+const worldviewError = ref('')
 const loading = ref(false)
 const errorText = ref('')
 
@@ -174,12 +183,15 @@ async function load(id: string): Promise<void> {
   sessions.value = []
   narratives.value = []
   narrativeError.value = ''
+  worldview.value = null
+  worldviewError.value = ''
   objectedDecisions.value = {}
-  // 三个请求互不依赖：一个失败不该把另一个的结果也丢掉
-  const [info, list, narrative] = await Promise.allSettled([
+  // 四个请求互不依赖：一个失败不该把另一个的结果也丢掉
+  const [info, list, narrative, worldviewRead] = await Promise.allSettled([
     campaignApi.get(id),
     campaignApi.sessions(id),
-    aiApi.narrative(id)
+    aiApi.narrative(id),
+    campaignApi.worldview(id)
   ] as const)
   if (info.status === 'fulfilled') {
     campaign.value = info.value
@@ -196,6 +208,12 @@ async function load(id: string): Promise<void> {
   } else {
     // 叙事消息读不到只影响这一块（老库 / 非成员等），不把整页打成错误
     narrativeError.value = errText(narrative.reason)
+  }
+  if (worldviewRead.status === 'fulfilled') {
+    worldview.value = worldviewRead.value
+  } else {
+    // 世界观读不到只影响这一块（契约 §149.5：没有快照回 null，不报错），不把整页打成错误
+    worldviewError.value = errText(worldviewRead.reason)
   }
   loading.value = false
 }
@@ -226,6 +244,28 @@ watch(
         <el-descriptions-item v-for="d in infoRows" :key="d.label" :label="d.label">{{ d.value }}</el-descriptions-item>
       </el-descriptions>
       <el-empty v-else-if="!errorText" description="没有读到战役信息" />
+
+      <el-divider />
+
+      <!-- 批次 159（契约 §149.5）：只读「世界观（剧本发布快照）」，与店家侧详情同一个接口。 -->
+      <div class="sub-title" data-testid="campaign-worldview">世界观（剧本发布快照）</div>
+      <template v-if="worldview">
+        <div class="worldview-title" data-testid="campaign-worldview-title">{{ worldview.title || '（无标题）' }}</div>
+        <el-text v-if="worldview.snapshotAt" size="small" type="info" class="note">
+          快照时间：{{ fmt(worldview.snapshotAt) }}
+        </el-text>
+        <div class="worldview-content" data-testid="campaign-worldview-content">{{ worldview.content || '（正文为空）' }}</div>
+      </template>
+      <el-empty v-else description="本剧本发布时没有冻结世界观" data-testid="campaign-worldview-empty" />
+      <el-text
+        v-if="worldviewError"
+        size="small"
+        type="warning"
+        class="note"
+        data-testid="campaign-worldview-error"
+      >
+        {{ worldviewError }}
+      </el-text>
 
       <el-divider />
 
@@ -350,6 +390,16 @@ watch(
   white-space: pre-wrap;
   word-break: break-word;
   line-height: 1.6;
+}
+/* 批次 159（契约 §149.5）：只读世界观块 */
+.worldview-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.worldview-content {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.7;
 }
 .inline-tag {
   margin-left: 0;

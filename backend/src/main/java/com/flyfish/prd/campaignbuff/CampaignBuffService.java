@@ -128,6 +128,11 @@ public class CampaignBuffService {
      * 依赖方向单向：它只依赖 JdbcTemplate，不依赖本类。
      */
     private final com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport;
+    /**
+     * （批次 159 / 契约 §149.3）战役镜像只读口：格增减益的「第 X 行第 Y 列」标签按镜像格取，
+     * 不回查 {@code T_MAP_CELL}。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror;
 
     public CampaignBuffService(CampaignBuffRepository campaignBuffRepository,
                                CampaignRepository campaignRepository,
@@ -137,7 +142,8 @@ public class CampaignBuffService {
                                com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
                                com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader,
                                jakarta.persistence.EntityManager entityManager,
-                               com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport) {
+                               com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport,
+                               com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror) {
         this.campaignBuffRepository = campaignBuffRepository;
         this.campaignRepository = campaignRepository;
         this.campaignCharacterRepository = campaignCharacterRepository;
@@ -147,6 +153,7 @@ public class CampaignBuffService {
         this.campaignSnapshotReader = campaignSnapshotReader;
         this.entityManager = entityManager;
         this.fixedBuildingSupport = fixedBuildingSupport;
+        this.mirror = mirror;
     }
 
     /**
@@ -733,7 +740,7 @@ public class CampaignBuffService {
         for (CampaignBuffEntity row : rows) {
             if (CampaignBuffTypes.MAP_CELL.equals(row.getTargetType()) && row.getTargetId() != null
                     && !cellLabels.containsKey(row.getTargetId())) {
-                cellLabels.put(row.getTargetId(), cellLabelOf(row.getTargetId()));
+                cellLabels.put(row.getTargetId(), cellLabelOf(row.getCampaignId(), row.getTargetId()));
             }
             if (CampaignBuffTypes.CHARACTER.equals(row.getTargetType()) && row.getTargetId() != null
                     && !characterNames.containsKey(row.getTargetId())) {
@@ -767,15 +774,20 @@ public class CampaignBuffService {
     }
 
     /** 地图格坐标 → `"第 X 行第 Y 列"`（存储从 0 起、显示从 1 起，契约 §70.7）。 */
-    private String cellLabelOf(String mapCellId) {
-        List<int[]> coords = jdbc.query(
-                "select row_no, col_no from public.t_map_cell where map_cell_id = ?",
-                (rs, rowNum) -> new int[]{rs.getInt("row_no"), rs.getInt("col_no")},
-                mapCellId);
-        if (coords.isEmpty()) {
+    private String cellLabelOf(String campaignId, String mapCellId) {
+        // （批次 159 / 契约 §149.3）：坐标取本战役镜像格（source_map_cell_id = 实例行的 target_id）。
+        if (campaignId == null || mapCellId == null) {
             return "";
         }
-        return "第 " + (coords.get(0)[0] + 1) + " 行第 " + (coords.get(0)[1] + 1) + " 列";
+        for (com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map : mirror.maps(campaignId)) {
+            for (com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Cell cell
+                    : mirror.cells(map.mapSnapshotId())) {
+                if (mapCellId.equals(cell.sourceMapCellId())) {
+                    return "第 " + (cell.rowNo() + 1) + " 行第 " + (cell.colNo() + 1) + " 列";
+                }
+            }
+        }
+        return "";
     }
 
     /** 战役角色卡 → 角色名（`T_CHARACTER.character_name`）；取不到返回 `null`（由调用方回落）。 */

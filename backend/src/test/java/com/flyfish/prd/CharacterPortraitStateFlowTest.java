@@ -139,12 +139,13 @@ class CharacterPortraitStateFlowTest extends AbstractApiTest {
                 body("bookshelfName", "三态立绘书架_" + label + "_" + suffix), token))
                 .get("bookshelfId").toString();
         post("/api/bookshelves/" + bookshelfId + "/scenarios", body("scenarioId", scenarioId), token);
-        String campaignId = data(post("/api/campaigns", body(
-                "campaignName", "三态立绘团_" + label + "_" + suffix, "scenarioId", scenarioId), token))
-                .get("campaignId").toString();
+        // （批次 159 冻结口径）先建地图、再建战役：建战役冻结章节地图镜像。
         String mapId = data(post("/api/maps", body(
                 "chapterId", chapterId, "mapName", "三态立绘图_" + label + "_" + suffix,
                 "rowCount", 3, "colCount", 3, "mapType", "OUTDOOR"), token)).get("mapId").toString();
+        String campaignId = data(post("/api/campaigns", body(
+                "campaignName", "三态立绘团_" + label + "_" + suffix, "scenarioId", scenarioId), token))
+                .get("campaignId").toString();
         post("/api/campaigns/" + campaignId + "/members",
                 body("userId", userIdOf(playerToken)), token);
         return new World(token, playerToken, campaignId, mapId);

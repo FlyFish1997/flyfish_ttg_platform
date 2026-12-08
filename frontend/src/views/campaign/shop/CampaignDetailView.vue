@@ -10,6 +10,7 @@ import type {
   CampaignMemberView,
   CampaignSessionView,
   CampaignView,
+  CampaignWorldviewView,
   ChapterSummary,
   PlayerBriefView,
   PlayerCardCandidateView,
@@ -57,6 +58,14 @@ const members = ref<CampaignMemberView[]>([])
 const sessions = ref<CampaignSessionView[]>([])
 const chapters = ref<ChapterSummary[]>([])
 const attendance = ref<SessionAttendanceView[]>([])
+
+/**
+ * **世界观（剧本发布快照，只读）**（批次 159 / 契约 §149.5）：
+ * `null` = 该剧本发布时没有冻结世界观；读失败只影响这一块（`worldviewError`），不阻断页面其它区块。
+ */
+const worldview = ref<CampaignWorldviewView | null>(null)
+const worldviewLoading = ref(false)
+const worldviewError = ref('')
 
 const loading = ref(false)
 const acting = ref(false)
@@ -492,6 +501,28 @@ async function loadChapters(scenarioId: string): Promise<void> {
   }
 }
 
+/**
+ * **世界观（剧本发布快照）**（批次 159 / 契约 §149.5）：只读，数据源是剧本发布时冻结的快照，
+ * **不回查实际世界观**（剧本归档 / 改名 / 停用 / 转让都不影响这里的内容）。
+ *
+ * 与页面其它区块**并行读**、**失败不阻断**：读不到只在世界观卡片里留错误并弹一条警告，
+ * 成员 / 场次 / 出勤照常可用。`null` = 该剧本发布时没有冻结世界观（不是 404）。
+ */
+async function loadWorldview(): Promise<void> {
+  worldview.value = null
+  worldviewError.value = ''
+  worldviewLoading.value = true
+  try {
+    worldview.value = await campaignApi.worldview(campaignId.value)
+  } catch (e) {
+    // 只提示不阻断：这一块读不到不影响战役详情其它区块
+    worldviewError.value = errText(e)
+    ElMessage.warning(`世界观（剧本发布快照）读取失败：${worldviewError.value}`)
+  } finally {
+    worldviewLoading.value = false
+  }
+}
+
 async function refreshCampaign(): Promise<void> {
   try {
     campaign.value = await campaignApi.get(campaignId.value)
@@ -506,11 +537,13 @@ async function loadAll(): Promise<void> {
   try {
     const detail = await campaignApi.get(campaignId.value)
     campaign.value = detail
-    await Promise.all([loadMembers(), loadSessions(), loadChapters(detail.scenarioId)])
+    await Promise.all([loadMembers(), loadSessions(), loadChapters(detail.scenarioId), loadWorldview()])
   } catch (e) {
     campaign.value = null
     members.value = []
     sessions.value = []
+    worldview.value = null
+    worldviewError.value = ''
     errorText.value = errText(e)
   } finally {
     loading.value = false
@@ -1089,6 +1122,42 @@ watch(
         <el-descriptions-item label="战役ID" :span="3">{{ campaign?.campaignId }}</el-descriptions-item>
       </el-descriptions>
       <el-empty v-else-if="!loading" description="战役不存在，或者你不是它的店家 / 成员（40411）。" />
+    </el-card>
+
+    <!--
+      批次 159（契约 §149.5）：**只读**「世界观（剧本发布快照）」。
+      数据源 = 剧本发布时冻结的快照（`T_SCENARIO_WORLDVIEW_SNAPSHOT`），**不回查实际世界观**；
+      没有快照 → `data = null` → 空态。只读，没有任何编辑 / 换挂入口（换挂在剧本侧）。
+    -->
+    <el-card v-if="campaign" v-loading="worldviewLoading" data-testid="campaign-worldview">
+      <template #header>
+        <span>世界观（剧本发布快照）<el-text size="small" type="info" class="title-hint">（只读）</el-text></span>
+      </template>
+      <template v-if="worldview">
+        <div class="worldview-head">
+          <div class="worldview-title" data-testid="campaign-worldview-title">
+            {{ worldview.title || '（无标题）' }}
+          </div>
+          <el-text v-if="worldview.snapshotAt" size="small" type="info">
+            快照时间：{{ fmtDateTime(worldview.snapshotAt) }}
+          </el-text>
+        </div>
+        <div class="worldview-content" data-testid="campaign-worldview-content">{{ worldview.content || '（正文为空）' }}</div>
+      </template>
+      <el-empty
+        v-else-if="!worldviewLoading"
+        description="本剧本发布时没有冻结世界观"
+        data-testid="campaign-worldview-empty"
+      />
+      <el-text
+        v-if="!worldviewLoading && worldviewError"
+        size="small"
+        type="warning"
+        class="worldview-error"
+        data-testid="campaign-worldview-error"
+      >
+        {{ worldviewError }}
+      </el-text>
     </el-card>
 
     <el-card v-if="campaign">
@@ -1754,5 +1823,27 @@ watch(
   flex-direction: column;
   gap: 2px;
   line-height: 1.3;
+}
+/* 批次 159（契约 §149.5）：只读世界观卡片 */
+.worldview-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.worldview-title {
+  font-weight: 600;
+  font-size: 15px;
+}
+.worldview-content {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.7;
+  color: var(--el-text-color-regular);
+}
+.worldview-error {
+  display: block;
+  margin-top: 8px;
 }
 </style>

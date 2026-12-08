@@ -4,11 +4,9 @@ import com.flyfish.prd.ai.AiPendingGuard;
 import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
-import com.flyfish.prd.scenario.ChapterEntity;
-import com.flyfish.prd.scenario.ChapterRepository;
 import com.flyfish.prd.scenario.ContentStatuses;
 import com.flyfish.prd.scenario.ScenarioEntity;
-import com.flyfish.prd.scenario.ScenarioRepository;
+
 import com.flyfish.prd.scenario.ScenarioService;
 import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.shelf.BookshelfEntity;
@@ -80,9 +78,18 @@ public class CampaignService {
 
     private final BookshelfRepository bookshelfRepository;
     private final BookshelfScenarioRepository shelfScenarioRepository;
-    private final ScenarioRepository scenarioRepository;
     private final ScenarioService scenarioService;
-    private final ChapterRepository chapterRepository;
+    /**
+     * （批次 159 / 契约 §149.3）战役镜像只读口：剧本名 / 章节名 / 章节校验全部读
+     * {@code T_CAMPAIGN_SCENARIO_SNAPSHOT}，不回查 {@code T_SCENARIO} / {@code T_CHAPTER}
+     * （业务规则 §90 R2：实际后来新增的章节在战役内不可推进、不可查看）。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror;
+    /**
+     * 剧本发布时冻结的世界观快照读口（契约 §149.5 / 业务规则 §90 R4）：只读
+     * {@code T_SCENARIO_WORLDVIEW_SNAPSHOT}，不新增战役级世界观表、不回查实际世界观。
+     */
+    private final com.flyfish.prd.worldview.ScenarioWorldviewSnapshotService scenarioWorldviewSnapshotService;
     private final UserRepository userRepository;
     /**
      * （契约 §47.2）：**待审窗口闸门**——结束 / 取消战役、结束 / 取消场次都会改变战役状态，
@@ -115,21 +122,23 @@ public class CampaignService {
      */
     private final com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager;
 
-    public CampaignService(CampaignRepository campaignRepository,
+    public CampaignService(com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror,
+                           com.flyfish.prd.worldview.ScenarioWorldviewSnapshotService scenarioWorldviewSnapshotService,
+                           CampaignRepository campaignRepository,
                            CampaignMemberRepository memberRepository,
                            SessionRepository sessionRepository,
                            SessionAttendanceRepository attendanceRepository,
                            CampaignCharacterRepository campaignCharacterRepository,
                            BookshelfRepository bookshelfRepository,
                            BookshelfScenarioRepository shelfScenarioRepository,
-                           ScenarioRepository scenarioRepository,
                            ScenarioService scenarioService,
-                           ChapterRepository chapterRepository,
                            UserRepository userRepository,
                            AiPendingGuard aiPendingGuard,
                            com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager,
                            com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
                            com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager) {
+        this.mirror = mirror;
+        this.scenarioWorldviewSnapshotService = scenarioWorldviewSnapshotService;
         this.campaignRepository = campaignRepository;
         this.memberRepository = memberRepository;
         this.sessionRepository = sessionRepository;
@@ -137,9 +146,7 @@ public class CampaignService {
         this.campaignCharacterRepository = campaignCharacterRepository;
         this.bookshelfRepository = bookshelfRepository;
         this.shelfScenarioRepository = shelfScenarioRepository;
-        this.scenarioRepository = scenarioRepository;
         this.scenarioService = scenarioService;
-        this.chapterRepository = chapterRepository;
         this.userRepository = userRepository;
         this.aiPendingGuard = aiPendingGuard;
         this.mapCellBuffManager = mapCellBuffManager;
@@ -185,18 +192,24 @@ public class CampaignService {
         campaign.setCreatedAt(now);
         campaign.setUpdatedAt(now);
         campaignRepository.save(campaign);
-        // （契约 §70.8）：建战役即物化**第 1 章**的地图格增减益。
-        // 之后只在章节开放时物化新章（raiseCurrentChapterTo / advanceCurrentChapter 各一次）。
-        materializeChapterBuffs(campaign.getCampaignId(), 1);
 
-        // （契约 §72 / 业务规则 §29 R2，D95）：建战役即镜像剧本名 + 全部已发布章节行，
-        // 并物化第 1 章地图（含格子与生效落位物化格）。镜像幂等（唯一键命中即跳过）；
-        // 空转不报错——镜像不是业务动作，不影响建团成败。
+        // （契约 §72 / 业务规则 §29 R2，D95）：建战役即镜像剧本名 + 全部已发布章节行。
+        // （契约 §149.1 / 业务规则 §90 R1，批次 159）：同一时机**一次性冻结全部已发布章节及其地图**
+        // ——每章地图 + 全部格子 + 生效落位物化格 + 建筑定义，不再只物化第 1 章。
+        // 镜像幂等（唯一键命中即跳过）；空转不报错——镜像不是业务动作，不影响建团成败。
         // ⚠️ 镜像内部走 jdbc（同形制 MapCellBuffManager 的 jdbc 查询），**看不到 JPA 一级缓存**
         // 里尚未 flush 的战役行——先 saveAndFlush，否则镜像侧查不到本战役而空转。
         campaignRepository.saveAndFlush(campaign);
         campaignSnapshotManager.snapshotScenarioIfNeeded(campaign.getCampaignId());
-        campaignSnapshotManager.materializeMapIfNeeded(campaign.getCampaignId(), 1);
+        campaignSnapshotManager.materializeAllChapterMapsIfNeeded(campaign.getCampaignId());
+
+        // （契约 §70.8 / §149.1，批次 159）：建战役即物化**全部镜像章节**的地图格增减益实例行
+        // （原先只物化「第 1 章」）。模板之后改动不进战役；逐章物化幂等（唯一键命中即跳过），
+        // 章节开放时的既有调用点（raiseCurrentChapterTo / advanceCurrentChapter）保留不变。
+        // 遍历的是**镜像章节**（快照表），不回查实际章节（业务规则 §90 R2）。
+        for (Integer chapterNo : campaignSnapshotManager.mirroredChapterNos(campaign.getCampaignId())) {
+            materializeChapterBuffs(campaign.getCampaignId(), chapterNo);
+        }
 
         return toViews(List.of(campaign)).get(0);
     }
@@ -234,6 +247,29 @@ public class CampaignService {
     @Transactional(readOnly = true)
     public CampaignDtos.CampaignView detail(String campaignId, String viewerId) {
         return toViews(List.of(requireVisibleCampaign(campaignId, viewerId))).get(0);
+    }
+
+    /**
+     * 战役详情里的**只读世界观**（契约 §149.5 / 业务规则 §90 R4；批次 159）。
+     *
+     * <p>权限与详情同一份可见性：{@link #requireVisibleCampaign} → 别人读 **40411**
+     * （不可见即 404，与 §14.1 判法一致）。
+     *
+     * <p>数据源只有剧本发布时冻结的 {@code T_SCENARIO_WORLDVIEW_SNAPSHOT}：实际世界观改名 / 改正文 /
+     * 停用都不影响；剧本发布时没有挂世界观（或历史剧本没有快照）→ {@code null}（接口 {@code data = null}，
+     * 不是 404——空态是正常结果）。
+     */
+    @Transactional(readOnly = true)
+    public CampaignDtos.CampaignWorldviewView worldview(String campaignId, String viewerId) {
+        CampaignEntity campaign = requireVisibleCampaign(campaignId, viewerId);   // 40411
+        if (campaign.getScenarioId() == null) {
+            return null;
+        }
+        return scenarioWorldviewSnapshotService.findByScenarioId(campaign.getScenarioId())
+                .map(snapshot -> new CampaignDtos.CampaignWorldviewView(
+                        snapshot.getWorldviewId(), snapshot.getWorldviewTitle(),
+                        snapshot.getWorldviewContent(), snapshot.getCreatedAt()))
+                .orElse(null);
     }
 
     /**
@@ -301,7 +337,9 @@ public class CampaignService {
                     "战役当前状态是 " + campaign.getStatus() + "，只有进行中（ONGOING）才能推进章节");
         }
         int current = currentChapterNoOf(campaign);
-        int target = requireChapterNoOfScenario(chapterNo, campaign.getScenarioId());   // 40000
+        // （批次 159 / 契约 §149.1 / §149.3）：只认**本战役镜像章节**——实际后来新增的章节
+        // 不进战役，推进到它就是 40000（既有语义：本剧本没有这一章）。
+        int target = requireChapterNoOfCampaign(chapterNo, campaign.getCampaignId());   // 40000
         if (target < current) {                                              // 40951
             throw new BizException(ErrorCode.CHAPTER_PROGRESS_BACKWARD,
                     "章节进度只能往前推进，当前是第 " + current + " 章，收到第 " + target + " 章");
@@ -309,9 +347,9 @@ public class CampaignService {
         if (target > current) {
             campaign.setCurrentChapterNo(target);
             campaign.setUpdatedAt(LocalDateTime.now());
-            // （契约 §70.8）：推进章节时对新开放的每一章各物化一次（与结束场次共用同一实现）。
-            // 幂等分支（target == current）刻意不走这里：原地推进不是一次修改，物化也不该重跑。
-            materializeOpenedChapters(campaign.getCampaignId(), current, target);
+            // （批次 159 / 契约 §149.1 冻结口径）**章节开放不再从实际表补镜像 / 补实例**：
+            // 建战役时已一次性物化全部镜像章节的地图（含建筑快照）与格增减益实例，
+            // 实际后来新增的章节不进战役，所以这里只抬进度数字。
         }
         return new CampaignDtos.CurrentChapterView(campaign.getCampaignId(), campaign.getCurrentChapterNo());
     }
@@ -322,33 +360,35 @@ public class CampaignService {
     }
 
     /**
-     * 校验「推进到第几章」：必填、正整数、且**该章真实存在于这个剧本**（不超过最后一章）。否则 `40000`。
+     * 校验「推进到第几章」：必填、正整数、且**该章存在于本战役的镜像章节**。否则 `40000`。
      *
-     * 为什么不只判 `≤ 最后一章`：章节可以被摘下 / 重排（{@code ChapterDetachRenumberTest}），
-     * 留一个不存在的章号会让桌面进到一个"没有章节的进度"状态。
+     * <p>（批次 159 / 契约 §149.1 / §149.3）只认建战役时冻结的镜像章节：
+     * 实际后来新增的章节**不进战役**，推进到它就是「本战役没有这一章」。
+     * 镜像章节序号可能有空洞（实际摘下 / 重排后冻结的行仍按原序号），所以按存在性判、不按最大值判。
      *
-     * @return 命中的章节序号（用库里的真实值，不用请求值）
+     * @return 命中的章节序号（用镜像里的真实值，不用请求值）
      */
-    private int requireChapterNoOfScenario(Integer chapterNo, String scenarioId) {
+    private int requireChapterNoOfCampaign(Integer chapterNo, String campaignId) {
         if (chapterNo == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "chapterNo 必填");
         }
         if (chapterNo < 1) {
             throw new BizException(ErrorCode.PARAM_INVALID, "chapterNo 必须是正整数，收到 " + chapterNo);
         }
-        List<ChapterEntity> chapters = chapterRepository.findByScenarioIdOrderByChapterNoAsc(scenarioId);
+        List<com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Chapter> chapters =
+                mirror.chapters(campaignId);
         if (chapters.isEmpty()) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "这个剧本还没有章节，无处可推进");
+            throw new BizException(ErrorCode.PARAM_INVALID, "这个战役还没有冻结的章节，无处可推进");
         }
-        for (ChapterEntity chapter : chapters) {
-            if (Integer.valueOf(chapterNo).equals(chapter.getChapterNo())) {
+        for (com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Chapter chapter : chapters) {
+            if (Integer.valueOf(chapterNo).equals(chapter.chapterNo())) {
                 return chapterNo;
             }
         }
-        int last = chapters.get(chapters.size() - 1).getChapterNo() == null
-                ? 0 : chapters.get(chapters.size() - 1).getChapterNo();
+        int last = chapters.get(chapters.size() - 1).chapterNo() == null
+                ? 0 : chapters.get(chapters.size() - 1).chapterNo();
         throw new BizException(ErrorCode.PARAM_INVALID,
-                "本剧本只有第 1 ~ " + last + " 章，没有第 " + chapterNo + " 章");
+                "本战役只有第 1 ~ " + last + " 章（建战役时冻结的章节），没有第 " + chapterNo + " 章");
     }
 
     /**
@@ -695,13 +735,13 @@ public class CampaignService {
         aiPendingGuard.requireClear(campaign.getCampaignId());
         requirePlanned(session, "结束");                                   // 40902
         if (request.progressChapterId() != null && !request.progressChapterId().isBlank()) {
-            ChapterEntity progressChapter = requireChapterOfScenario(
-                    request.progressChapterId(), campaign.getScenarioId());
+            com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Chapter progressChapter =
+                    requireMirrorChapterOf(campaign.getCampaignId(), request.progressChapterId());
             session.setProgressChapterId(request.progressChapterId());
             // （契约 §64.2 第 1 条）：写了进度章节就**同事务**把战役当前章节抬到该章（只升不降）。
             // 这是（契约 §41）「结束场次推进」的落点，原来的推导来源（最新已结束场次）改成本列后行为不变，
             // 但「主持人推进章节」才能与它共用同一个真源。
-            raiseCurrentChapterTo(campaign, progressChapter.getChapterNo());
+            raiseCurrentChapterTo(campaign, progressChapter.chapterNo());
         }
         if (request.summary() != null) {
             session.setSummary(request.summary());
@@ -877,11 +917,15 @@ public class CampaignService {
      * 契约 §64 起把命中的章节行**返回**给调用方：结束场次要拿它的 `chapter_no` 抬战役当前章节
      * （同一件事只查一次，别让调用方再查第二遍）。
      */
-    private ChapterEntity requireChapterOfScenario(String chapterId, String scenarioId) {
-        ChapterEntity chapter = chapterRepository.findById(chapterId)
-                .orElseThrow(() -> new BizException(ErrorCode.CHAPTER_NOT_FOUND, "进度章节不存在"));
-        if (!scenarioId.equals(chapter.getScenarioId())) {
-            throw new BizException(ErrorCode.CHAPTER_NOT_FOUND, "进度章节不属于这个战役所用的剧本");
+    private com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Chapter requireMirrorChapterOf(
+            String campaignId, String chapterId) {
+        // （批次 159 / 契约 §149.3）：进度章节必须是**本战役镜像章节**；实际章节被删 / 重排 /
+        // 后来新增都不影响判定（战役只认冻结副本）。
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Chapter chapter =
+                mirror.chapterOfId(campaignId, chapterId);
+        if (chapter == null) {
+            throw new BizException(ErrorCode.CHAPTER_NOT_FOUND,
+                    "进度章节不存在或不属于这个战役（战役只认建团时冻结的章节）");
         }
         return chapter;
     }
@@ -901,32 +945,18 @@ public class CampaignService {
         int current = campaign.getCurrentChapterNo() == null ? 1 : campaign.getCurrentChapterNo();
         if (chapterNo > current) {
             campaign.setCurrentChapterNo(chapterNo);
-            // （契约 §70.8）：**只物化新开放的章**（current+1 .. chapterNo）——
-            // 已经物化过的章不重做（物化本身也幂等，但这里先从源上避免无谓的整章复制）。
+            // （批次 159 / 契约 §149.1 冻结口径）章节开放不再补镜像 / 补实例：
+            // 建战役时已一次性冻结全部镜像章节（地图 + 建筑 + 格增减益实例），之后只抬进度数字。
             // 只升不降沿（契约 §64）口径：章节进度倒退时不回收已物化的实例行（回收会凭空产生"负回合"）。
-            materializeOpenedChapters(campaign.getCampaignId(), current, chapterNo);
         }
     }
 
     /**
-     * （契约 §70.8）：把 `fromChapterNo+1 .. toChapterNo` 这几章的地图格增减益各物化一次。
+     * 单章物化的唯一调用形状（**只有建战役一次性冻结**经它）。
      *
-     * **两条抬升路径共用这一个私有方法**（契约 §70.8 明写）：
-     * 结束场次写进度章节（{@link #finishSession}）与主持人推进章节（{@link #advanceCurrentChapter}）。
-     * 共用而不是各写一遍，是因为「哪些章算新开放」这件事只能有一处判断。
-     *
-     * 幂等由 {@link com.flyfish.prd.campaignbuff.MapCellBuffManager#materializeChapter} 保证
-     * （唯一键命中即跳过），所以这里不做额外的"物化过没有"记录——多一份记录就是多一个会漂的真源。
-     *
-     * 空转不报错：某章没有地图 / 没有挂靠都不影响建团与推进（物化不是业务动作）。
+     * <p>（批次 159 / 契约 §149.1）不再有「章节开放时补镜像」的调用点：建战役时已对全部镜像章节
+     * 调用本方法；之后实际新增章节不进战役，开放新章只抬进度数字。
      */
-    private void materializeOpenedChapters(String campaignId, int fromChapterNo, int toChapterNo) {
-        for (int chapterNo = fromChapterNo + 1; chapterNo <= toChapterNo; chapterNo++) {
-            materializeChapterBuffs(campaignId, chapterNo);
-        }
-    }
-
-    /** 单章物化的唯一调用形状（建战役第 1 章、抬升章节批量物化都经它）。 */
     private void materializeChapterBuffs(String campaignId, int chapterNo) {
         mapCellBuffManager.materializeChapter(campaignId, chapterNo);
         // （契约 §72 / 业务规则 §29 R2，D95）：同一时机镜像该章地图（含格子与生效落位物化格）。
@@ -1035,8 +1065,9 @@ public class CampaignService {
             return List.of();
         }
         List<String> campaignIds = campaigns.stream().map(CampaignEntity::getCampaignId).toList();
-        Map<String, String> scenarioNames = scenarioNamesOf(campaigns.stream()
-                .map(CampaignEntity::getScenarioId).toList());
+        // （批次 159 / 契约 §149.3）剧本名读**战役镜像**（T_CAMPAIGN_SCENARIO_SNAPSHOT 剧本级行），
+        // 实际剧本改名 / 归档后战役照常显示冻结时的名字。
+        Map<String, String> scenarioNames = mirror.scenarioNamesOfCampaigns(campaignIds);
 
         Map<String, Long> activeMembers = new HashMap<>();
         for (CampaignMemberEntity member : memberRepository.findByCampaignIdIn(campaignIds)) {
@@ -1054,7 +1085,7 @@ public class CampaignService {
             List<SessionEntity> sessions = sessionsByCampaign.getOrDefault(campaign.getCampaignId(), List.of());
             views.add(new CampaignDtos.CampaignView(
                     campaign.getCampaignId(), campaign.getCampaignName(), campaign.getShopId(),
-                    campaign.getScenarioId(), scenarioNames.get(campaign.getScenarioId()),
+                    campaign.getScenarioId(), scenarioNames.get(campaign.getCampaignId()),
                     campaign.getStatus(), campaign.getStartDate(), campaign.getEndDate(),
                     campaign.getPlayerLimit(), campaign.getSummary(),
                     activeMembers.getOrDefault(campaign.getCampaignId(), 0L),
@@ -1092,8 +1123,8 @@ public class CampaignService {
             return List.of();
         }
         List<String> campaignIds = campaigns.stream().map(CampaignEntity::getCampaignId).toList();
-        Map<String, String> scenarioNames = scenarioNamesOf(campaigns.stream()
-                .map(CampaignEntity::getScenarioId).toList());
+        // （批次 159 / 契约 §149.3）剧本名读战役镜像（与 toViews 同一份口径）。
+        Map<String, String> scenarioNames = mirror.scenarioNamesOfCampaigns(campaignIds);
         Map<String, UserEntity> shops = usersOf(campaigns.stream().map(CampaignEntity::getShopId).toList());
 
         Map<String, Long> activeMembers = new HashMap<>();
@@ -1122,7 +1153,7 @@ public class CampaignService {
             UserEntity shop = shops.get(campaign.getShopId());
             views.add(new CampaignDtos.JoinedCampaignView(
                     campaign.getCampaignId(), campaign.getCampaignName(), campaign.getStatus(),
-                    campaign.getScenarioId(), scenarioNames.get(campaign.getScenarioId()),
+                    campaign.getScenarioId(), scenarioNames.get(campaign.getCampaignId()),
                     campaign.getShopId(), shop == null ? null : shop.getNickname(),
                     activeMembers.getOrDefault(campaign.getCampaignId(), 0L), sessions.size(),
                     campaign.getStartDate(), campaign.getEndDate(), nextSessionAt(sessions),
@@ -1136,7 +1167,9 @@ public class CampaignService {
         if (sessions.isEmpty()) {
             return List.of();
         }
-        Map<String, String> chapterNames = chapterNamesOf(sessions.stream()
+        // （批次 159 / 契约 §149.3）进度章节名读**战役章节镜像**（T_CAMPAIGN_SCENARIO_SNAPSHOT），
+        // 实际章节改名 / 删除后场次列表照常显示冻结时的名字。
+        Map<String, String> chapterNames = mirror.chapterNamesOfIds(sessions.stream()
                 .map(SessionEntity::getProgressChapterId)
                 .filter(java.util.Objects::nonNull)
                 .toList());
@@ -1176,22 +1209,6 @@ public class CampaignService {
                 .map(CampaignMemberEntity::getCampaignId)
                 .distinct()
                 .toList();
-    }
-
-    private Map<String, String> scenarioNamesOf(Collection<String> scenarioIds) {
-        Map<String, String> names = new HashMap<>();
-        for (ScenarioEntity scenario : scenarioRepository.findAllById(scenarioIds.stream().distinct().toList())) {
-            names.put(scenario.getScenarioId(), scenario.getScenarioName());
-        }
-        return names;
-    }
-
-    private Map<String, String> chapterNamesOf(Collection<String> chapterIds) {
-        Map<String, String> names = new HashMap<>();
-        for (ChapterEntity chapter : chapterRepository.findAllById(chapterIds.stream().distinct().toList())) {
-            names.put(chapter.getChapterId(), chapter.getChapterName());
-        }
-        return names;
     }
 
     private Map<String, UserEntity> usersOf(Collection<String> userIds) {

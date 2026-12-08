@@ -12,6 +12,7 @@ import com.flyfish.prd.campaign.VisionService;
 import com.flyfish.prd.campaignbuff.CampaignBuffDtos;
 import com.flyfish.prd.campaignbuff.MapCellBuffEntity;
 import com.flyfish.prd.campaignbuff.MapCellBuffRepository;
+import com.flyfish.prd.campaignsnapshot.CampaignMapMirrorLookup;
 import com.flyfish.prd.character.CharacterEntity;
 import com.flyfish.prd.character.CharacterRepository;
 import com.flyfish.prd.common.BizException;
@@ -118,6 +119,17 @@ public class MapService {
      */
     private final VisionService visionService;
 
+    /**
+     * （批次 159 / 契约 §149.4 / 业务规则 §90 R3）删除地图时判「这张图是否已被任一战役镜像」的
+     * **只读**组件：命中 → 图上位置行保持原样（战役继续可玩）；未命中 → 维持批次 158 的离场清理。
+     *
+     * 做成 campaignsnapshot 包里的只读组件（只依赖 JdbcTemplate），而不是注入
+     * {@code CampaignSnapshotManager}——后者承担数值双轨写入，且方向 campaignsnapshot → map
+     * 已经存在，反着注入业务服务容易绕出 Spring bean 环。方向 map → campaignsnapshot 只对这一个
+     * 无业务依赖的组件成立。
+     */
+    private final CampaignMapMirrorLookup campaignMapMirrorLookup;
+
     public MapService(MapRepository mapRepository,
                       MapCellRepository cellRepository,
                       ChapterService chapterService,
@@ -131,7 +143,8 @@ public class MapService {
                       BuffGroupGate buffGroupGate,
                       PositionRepository positionRepository,
                       CharacterRepository characterRepository,
-                      VisionService visionService) {
+                      VisionService visionService,
+                      CampaignMapMirrorLookup campaignMapMirrorLookup) {
         this.mapRepository = mapRepository;
         this.cellRepository = cellRepository;
         this.chapterService = chapterService;
@@ -146,6 +159,7 @@ public class MapService {
         this.positionRepository = positionRepository;
         this.characterRepository = characterRepository;
         this.visionService = visionService;
+        this.campaignMapMirrorLookup = campaignMapMirrorLookup;
     }
 
     // ---------- 建图 ----------
@@ -332,6 +346,8 @@ public class MapService {
     // 级联只清**这张图自己的**数据；`T_CAMPAIGN_MAP_SNAPSHOT` / 快照格是**副本**，涉及 `source_map_id`
     // 只是溯源，一律不动（删模板不影响已建战役的副本，与增减益模板 / 实例同一条纪律）。
     // 唯一不删的是位置行：既有约定「离场不删行」，所以按**离场**处理（`OFF_MAP` + 坐标清空）。
+    // （批次 159 / 契约 §149.4）例外：这张图**已被任一战役镜像**时，位置行保持原样（战役读镜像地图
+    // 继续可玩）；是否镜像按 `T_CAMPAIGN_MAP_SNAPSHOT.source_map_id` 判定（CampaignMapMirrorLookup）。
 
     /**
      * 删除一张地图，并**按表逐张显式级联**（同一事务；本项目不用 JPA 关联，没有级联映射）。
@@ -339,7 +355,9 @@ public class MapService {
      * <p>顺序（每一步只依赖已成立的前一步，不依赖数据库约束——表之间**没有外键**）：
      * <ol>
      *   <li>`T_CHARACTER_POSITION`：本图的位置行 → **离场**（`OFF_MAP`，坐标 / 落位 / `enteredAt` 清空）；
-     *       **不删行**（既有约定 2：离场不删行，"他来过这张图"的历史还留着）；</li>
+     *       **不删行**（既有约定 2：离场不删行，"他来过这张图"的历史还留着）；
+     *       **例外（批次 159 / 契约 §149.4 / 业务规则 §90 R3）**：该图已被任一战役镜像时，
+     *       位置行**保持原样**（`ON_MAP`、坐标 / 落位 / `enteredAt` 都不清）——战役继续可玩；</li>
      *   <li>`T_MAP_BUILDING_CELL` → `T_MAP_BUILDING`：本图全部落位（完好 / 已摧毁 / 已撤下都算）与物化格；</li>
      *   <li>`T_MAP_CELL_BUFF`：本图的格增减益**模板行**（战役里的实例行是副本，不动）；</li>
      *   <li>`T_MAP_CELL`：本图的全部格子；</li>
@@ -356,18 +374,23 @@ public class MapService {
         MapEntity map = requireOwnedBy(mapId, userId);                       // 40407
         LocalDateTime now = LocalDateTime.now();
 
-        // 1) 位置行：按"离场"处理，不删行（约定 2）
-        List<PositionEntity> positions = positionRepository.findByMapId(mapId);
-        for (PositionEntity position : positions) {
-            position.setStatus(PositionStatuses.OFF_MAP);
-            position.setRowNo(null);
-            position.setColNo(null);
-            position.setMapBuildingId(null);
-            position.setEnteredAt(null);
-            position.setUpdatedAt(now);
-        }
-        if (!positions.isEmpty()) {
-            positionRepository.saveAll(positions);
+        // 1) 位置行（约定 2）：默认按"离场"处理、不删行。
+        // （批次 159 / 契约 §149.4 / 业务规则 §90 R3）**该图已被任一战役镜像时保持原样**：
+        // 战役读镜像地图继续可玩；地图行 / 格子 / 落位仍物理删除，战役快照一行不动。
+        // 判定只认 `T_CAMPAIGN_MAP_SNAPSHOT.source_map_id`（不新增错误码、不改快照）。
+        if (!campaignMapMirrorLookup.isMapMirrored(mapId)) {
+            List<PositionEntity> positions = positionRepository.findByMapId(mapId);
+            for (PositionEntity position : positions) {
+                position.setStatus(PositionStatuses.OFF_MAP);
+                position.setRowNo(null);
+                position.setColNo(null);
+                position.setMapBuildingId(null);
+                position.setEnteredAt(null);
+                position.setUpdatedAt(now);
+            }
+            if (!positions.isEmpty()) {
+                positionRepository.saveAll(positions);
+            }
         }
 
         // 2) 落位与物化格：三种状态（完好 / 已摧毁 / 已撤下）全删，不做部分保留

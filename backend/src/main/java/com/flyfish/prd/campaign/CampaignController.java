@@ -92,6 +92,18 @@ public class CampaignController {
         return ApiResponse.ok(campaignService.detail(campaignId, CurrentUser.id()));
     }
 
+    /**
+     * **战役世界观（只读）**（契约 §149.5 / 业务规则 §90 R4；批次 159）。
+     *
+     * <p>战役可见者（店家 / 管理员 / 本战役成员）可读，别人 → {@code 40411}；
+     * 数据源只有剧本发布时冻结的 {@code T_SCENARIO_WORLDVIEW_SNAPSHOT}，
+     * **没有世界观时 {@code data = null}**（不是 404，前端按空态展示）。
+     */
+    @GetMapping("/{campaignId}/worldview")
+    public ApiResponse<CampaignDtos.CampaignWorldviewView> worldview(@PathVariable String campaignId) {
+        return ApiResponse.ok(campaignService.worldview(campaignId, CurrentUser.id()));
+    }
+
     /** 改战役：名字 / 简介 / 人数上限 / 起止日期（**换剧本不做**）。 */
     @PutMapping("/{campaignId}")
     @PreAuthorize(Roles.SHOP_OR_ADMIN)
