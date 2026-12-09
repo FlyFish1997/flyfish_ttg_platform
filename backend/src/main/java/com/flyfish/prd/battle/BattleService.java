@@ -310,6 +310,12 @@ public class BattleService {
      */
     private final com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror;
 
+    /**
+     * （批次 162 / 契约 §152）**视野闸门的唯一判定来源**：动作前校验「目标在不在视野里」、
+     * 移动前校验「目标格探没探索过」，都委托给它——不在这里另写一份可见性判定。
+     */
+    private final com.flyfish.prd.campaign.VisionService visionService;
+
     public BattleService(CampaignActionRepository actionRepository,
                          JdbcTemplate jdbc,
                          CharacterStaminaStore staminaStore,
@@ -335,7 +341,8 @@ public class BattleService {
                          CampaignDialogueService campaignDialogueService,
                          CampaignCharacterEventService campaignCharacterEventService,
                          PositionService positionService,
-                         com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror) {
+                         com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror,
+                         com.flyfish.prd.campaign.VisionService visionService) {
         this.actionRepository = actionRepository;
         this.jdbc = jdbc;
         this.staminaStore = staminaStore;
@@ -362,6 +369,7 @@ public class BattleService {
         this.campaignCharacterEventService = campaignCharacterEventService;
         this.positionService = positionService;
         this.mirror = mirror;
+        this.visionService = visionService;
     }
 
     // ==================== 战役级结算行动顺序（契约 §1） ====================
@@ -2040,11 +2048,15 @@ public class BattleService {
             throw new BizException(ErrorCode.CELL_OCCUPIED_BY_CHARACTER,
                     "(" + toRowNo + "," + toColNo + ") 已经有别的角色了");      // 40913
         }
+
         requireStats(actor.characterId());
         // （批次 77）路径解析 / 校验与战斗内共用同一份实现：以 D97 契约 §3 判序为准。
         MovementDtos.MoveResolution resolution = movementManager.resolveMove(
                 context.campaignId(), context.mapId(), actor.characterId(), from.rowNo(), from.colNo(),
                 toRowNo, toColNo, request.pathCells());
+        // （批次 162 / 契约 §152.2）不能走进**未探索**的区域，且**整条路径都要判**
+        // （用户 2026-12-10 确认：不是只判落点）。判在路径解析之后、扣体力之前。
+        requireMovePathExplored(context, actor, resolution.path());                         // 40973
         int staminaCost = resolution.staminaCost();
         // （批次 77 D97 P1 修复）先触发格增减益、再扣体力：理由与战斗内 `move()` 同一处注释
         // （即时结算必须读移动前的生效卡面；同一事务、失败整体回滚，最终状态与顺序无关）。
@@ -2108,6 +2120,14 @@ public class BattleService {
                 actor.characterId(), primaryTarget == null ? null : primaryTarget.characterId(),
                 primaryTarget == null ? null : positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                            // 40003 / 40000 / 40949
+        // （批次 162 / 契约 §152.1 R3）**释放点必须在视野内**——不能主动瞄准看不见的格。
+        // 效果覆盖到的超视野目标不受限（用户原话：「此时也对超视野区域结算伤害与增减益」）。
+        requireReleasePointInVision(context, "技能伤害", actor, release);                       // 40972
+        // （批次 162 / 契约 §152.1）视野闸：单体技能的目标必须在视野中；
+        // 范围技能只在**释放点**上过闸（见下），效果覆盖到的超视野目标照常结算。
+        if (!area && primaryTarget != null) {
+            requireTargetInVision(context, "技能伤害", actor, primaryTarget);                    // 40972
+        }
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), context.campaignId(),
                 actor.characterId(), release, effectRange,
                 primaryTarget == null ? null : effectTargetOfCard(primaryTarget));          // 40000（显式点空集合）
@@ -2178,6 +2198,8 @@ public class BattleService {
         // （契约 §59）：武器攻击距离（空手 = 1），与战斗内同一口径
         requireTargetInRange(context.campaignId(), context.mapId(), "武器伤害",
                 weapon.attackRange(), actor.characterId(), target.characterId());              // 40949
+        // （批次 162 / 契约 §152.1）看不见的目标不能打：距离够也不行
+        requireTargetInVision(context, "武器伤害", actor, target);                              // 40972
 
         BattleModifiers modifiers = BattleModifiers.ZERO;
         CharacterStats attackerStats = requireStats(actor.characterId());
@@ -2367,6 +2389,10 @@ public class BattleService {
         ReleasePoint release = resolveReleasePoint(context.campaignId(), context.mapId(), "使用物品", useRange,
                 actor.characterId(), primaryTarget.characterId(), positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                        // 40003 / 40000 / 40949
+        // （批次 162 / 契约 §152.1）视野闸：目标（= 主目标）必须在视野中；
+        // 释放点若是显式指定的格，也必须在视野内。范围溢出目标不受限。
+        requireTargetInVision(context, "使用物品", actor, primaryTarget);                 // 40972
+        requireReleasePointInVision(context, "使用物品", actor, release);                 // 40972
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), context.campaignId(),
                 actor.characterId(), release, effectRange,
                 effectTargetOfCard(primaryTarget));                                     // 40000（显式点空集合）
@@ -2457,6 +2483,12 @@ public class BattleService {
         ReleasePoint release = resolveReleasePoint(context.campaignId(), context.mapId(), "施放技能", useRange,
                 actor.characterId(), primaryTarget.characterId(), positionOf(primaryTarget.characterId(), context.mapId()),
                 request.releaseRowNo(), request.releaseColNo());                        // 40003 / 40000 / 40949
+        // （批次 162 / 契约 §152.1）视野闸：单体技能的目标必须在视野中；范围技能只卡释放点。
+        // 效果覆盖到的超视野目标照常结算（用户原话）。
+        if (!"AREA".equals(skillRangeType(skillId))) {
+            requireTargetInVision(context, "施放技能", actor, primaryTarget);              // 40972
+        }
+        requireReleasePointInVision(context, "施放技能", actor, release);                 // 40972
         List<EffectTarget> targets = resolveEffectTargets(context.mapId(), context.campaignId(),
                 actor.characterId(), release, effectRange,
                 effectTargetOfCard(primaryTarget));                                     // 40000（显式点空集合）
@@ -2559,6 +2591,8 @@ public class BattleService {
         if (targetId != null && !targetId.isBlank()) {
             CampaignCharacterRef target = requireCampaignActorTarget(context.campaignId(), targetId);  // 40414
             requireSayTargetInteractable(target.campaignCharacterId());                              // 40967
+            // （批次 162 / 契约 §152.1）看不见的对象不能对话
+            requireTargetInVision(context, "对话", actor, target);                                   // 40972
             requireCampaignAdjacent(context, actor, target);                                        // 40949
             action.setTargetCampaignCharacterId(target.campaignCharacterId());
         }
@@ -3403,6 +3437,120 @@ public class BattleService {
     /**
      * 无战斗动作的上下文（契约 §57.4 / 批次 85 §82）：战役 + 回合 + **当前行动者所在地图**（回退进度章节）+ 战役种子。
      */
+    // ==================== 视野闸门（批次 162 / 契约 §152） ====================
+
+    /**
+     * 角色所属阵营（批次 162 / 契约 §152.1）：玩家卡 → {@code PLAYER}，其余（NPC / 固定物建筑）→ {@code NPC}。
+     *
+     * <p>视野按**阵营**取并集（用户口径「店家用全体NPC视野，玩家用全体玩家视野」），
+     * 所以先要认出「这个行动者属于哪一边」。
+     */
+    private com.flyfish.prd.campaign.VisionService.Faction factionOf(String characterId) {
+        String kind = jdbc.queryForObject(
+                "select character_kind from public.t_character where character_id = ?",
+                String.class, characterId);
+        return com.flyfish.prd.character.CharacterKinds.PLAYER.equals(kind)
+                ? com.flyfish.prd.campaign.VisionService.Faction.PLAYER
+                : com.flyfish.prd.campaign.VisionService.Faction.NPC;
+    }
+
+    /**
+     * **对象必须在视野中**（批次 162 / 契约 §152.1；用户原话：「角色不能对不在视野中的对象
+     * 使用物品、施放技能、对话、攻击」）。
+     *
+     * <p>判序：先算目标所在格，再问 {@code VisionService#isCellVisible}（阵营并集视野）。
+     * 三类「判不了就不拦」的情形与既有距离判定同纪律：
+     * <ul>
+     *   <li>没有地图 → 不判；</li>
+     *   <li>目标没有这张图的位置行 → 不判（与 {@code requireTargetInRange} 同一口径）；</li>
+     *   <li>目标 = 行动者本人 → 跳过（对自身使用 / 施放恒合法）。</li>
+     * </ul>
+     *
+     * <p><b>范围溢出不走这里</b>：范围技能 / 物品只在「释放点」上过闸，效果覆盖到的超视野目标
+     * 照常结算（用户原话「此时也对超视野区域结算伤害与增减益」）。
+     */
+    private void requireTargetInVision(CampaignActionContext context, String actionLabel,
+                                       CampaignCharacterRef actor, CampaignCharacterRef target) {
+        if (context.mapId() == null || target == null) {
+            return;
+        }
+        if (actor.campaignCharacterId().equals(target.campaignCharacterId())) {
+            return;   // 对自身：恒合法
+        }
+        PositionRef targetPos = positionOf(target.characterId(), context.mapId());
+        if (targetPos == null) {
+            return;   // 判不了就不判（与距离判定同一纪律）
+        }
+        // 判可见性时**排除目标自己**：它当然看得见自己，不排除这条闸门就形同虚设
+        if (!visionService.isCellVisible(context.campaignId(), context.mapId(),
+                factionOf(actor.characterId()), targetPos.rowNo(), targetPos.colNo(),
+                target.campaignCharacterId())) {
+            throw new BizException(ErrorCode.TARGET_NOT_IN_VISION,
+                    actionLabel + "目标不在视野中：请先让视野覆盖它（或在视野内接近）");   // 40972
+        }
+    }
+
+    /**
+     * **释放点必须在视野内**（批次 162 / 契约 §152.1 R3）。
+     *
+     * <p>用户原话：「如果是范围技能、物品覆盖到了超视野区域是允许的（此时也对超视野区域
+     * 结算伤害与增减益）。」——所以闸只卡**瞄准点**，不卡溢出目标。
+     *
+     * <p>释放点为未知（{@code ReleasePoint.unknown()}，即单体 / 无显式点）时不判：
+     * 那种情况由 {@link #requireTargetInVision} 按目标判。
+     */
+    private void requireReleasePointInVision(CampaignActionContext context, String actionLabel,
+                                             CampaignCharacterRef actor, ReleasePoint release) {
+        if (context.mapId() == null || release == null || release.cell() == null) {
+            return;
+        }
+        if (!visionService.isCellVisible(context.campaignId(), context.mapId(),
+                factionOf(actor.characterId()), release.cell().rowNo(), release.cell().colNo())) {
+            throw new BizException(ErrorCode.TARGET_NOT_IN_VISION,
+                    actionLabel + "释放点不在视野中：不能瞄准看不见的格子");                     // 40972
+        }
+    }
+
+    /**
+     * **不能走进未探索的区域**（批次 162 / 契约 §152.2；用户口径「角色不能移动到超视野区域」）。
+     *
+     * <p>用户 2026-12-10 两次确认：①「未探索不能走，已探索但当前不可见可以走」；
+     * ②「整条路径都要判」——不是只判落点，路径上任何一格未探索都拒。
+     *
+     * <p>判据 = 该格在**探索记忆**里，或**当前视野**覆盖到。两条任一成立即放行：
+     * 探索记忆是「见过」，当前视野是「正看着」，都算「知道那里是什么」。
+     * 从未见过又不在视野里的格，玩家连地形都不知道，不允许盲走。
+     *
+     * <p>探索记忆按战役 × 地图共享（业务规则 §84 R5），所以读的是**全战役**的记忆，
+     * 不是单个角色的。一次读全表再比对，避免逐格查库（长路径会变成 N 次查询）。
+     */
+    private void requireMovePathExplored(CampaignActionContext context, CampaignCharacterRef actor,
+                                         List<com.flyfish.prd.movement.MovementDtos.PathCell> path) {
+        if (context.mapId() == null || path == null || path.isEmpty()) {
+            return;
+        }
+        java.util.Set<String> explored = new java.util.HashSet<>();
+        for (var cell : visionService.exploredCells(context.campaignId(), context.mapId())) {
+            explored.add(cell.rowNo() + ":" + cell.colNo());
+        }
+        com.flyfish.prd.campaign.VisionService.Faction faction = factionOf(actor.characterId());
+        for (var cell : path) {
+            if (cell.rowNo() == null || cell.colNo() == null) {
+                continue;
+            }
+            if (explored.contains(cell.rowNo() + ":" + cell.colNo())) {
+                continue;
+            }
+            if (visionService.isCellVisible(context.campaignId(), context.mapId(), faction,
+                    cell.rowNo(), cell.colNo())) {
+                continue;
+            }
+            throw new BizException(ErrorCode.MOVE_TO_UNEXPLORED_DENIED,
+                    "不能移动到未探索的区域：路径上的 (" + cell.rowNo() + "," + cell.colNo()
+                            + ") 还没探索过，请先让视野覆盖那里");                                  // 40973
+        }
+    }
+
     private record CampaignActionContext(String campaignId, int roundNo, String mapId, Integer seed) {
     }
 

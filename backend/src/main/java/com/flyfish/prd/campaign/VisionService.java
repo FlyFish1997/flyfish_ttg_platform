@@ -262,6 +262,103 @@ public class VisionService {
         return observers;
     }
 
+    /**
+     * 阵营（批次 162 / 契约 §152）：**按行动的角色**取视野，不按操作者取。
+     *
+     * <p>用户 2026-12-10 口径：「店家用全体NPC视野，玩家用全体玩家视野」。
+     * 所以视野来源只看**这个角色属于哪一阵营**，与是谁在点按钮无关。
+     */
+    public enum Faction {
+        /** 玩家角色：取本战役**全部玩家卡**的视野并集。 */
+        PLAYER,
+        /** NPC / 固定物建筑：取本战役**全部 NPC 线角色**的视野并集。 */
+        NPC
+    }
+
+    /**
+     * 按**阵营**取观察者集合（批次 162 / 契约 §152.1）：同一阵营全部角色的视野并集。
+     *
+     * <p>与 {@link #observers} 的区别：那个是「玩家视角能看到什么」（玩家卡 + 店家共享的 NPC），
+     * 用于画桌面迷雾；这个是「这个角色能不能感知到那个格」，用于动作校验。
+     * 两者的**判定规则**（切比雪夫距离 / 建筑分区 / 遮挡）共用 {@link #visibleCells}，不另写一份。
+     */
+    public List<Observer> observersOfFaction(String campaignId, String mapId, Faction faction) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "select cc.campaign_character_id, p.row_no, p.col_no, c.character_kind,"
+                        + " c.vision_range as actual_range, s.vision_range as mirror_range"
+                        + " from public.t_campaign_character cc"
+                        + " join public.t_character c on c.character_id = cc.character_id"
+                        + " join public.t_character_position p on p.character_id = cc.character_id"
+                        + "   and p.map_id = ? and p.status = ?"
+                        + " left join public.t_campaign_character_snapshot s"
+                        + "   on s.campaign_character_id = cc.campaign_character_id"
+                        + " where cc.campaign_id = ? and cc.status = ?",
+                mapId, POSITION_ON_MAP, campaignId, CAMPAIGN_CHARACTER_ACTIVE);
+        List<Observer> observers = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            String kind = stringOf(row.get("CHARACTER_KIND"));
+            boolean player = CharacterKinds.PLAYER.equals(kind);
+            if (faction == Faction.PLAYER ? !player : player) {
+                continue;
+            }
+            Object range = row.get("MIRROR_RANGE") != null ? row.get("MIRROR_RANGE") : row.get("ACTUAL_RANGE");
+            observers.add(new Observer(stringOf(row.get("CAMPAIGN_CHARACTER_ID")),
+                    numberOf(row.get("ROW_NO")), numberOf(row.get("COL_NO")),
+                    rangeOf(range instanceof Number n ? n.intValue() : null)));
+        }
+        return observers;
+    }
+
+    /**
+     * 一个格是否在某阵营的**当前视野**内（批次 162 / 契约 §152）。
+     *
+     * <p>判定完全复用 {@link #visibleCells}（切比雪夫距离 + 建筑分区 + Bresenham 遮挡），
+     * 不另写一份——两份实现迟早会改岔。
+     *
+     * <p>地图尺寸从**镜像地图**读（批次 159 / 契约 §149.3）：实际图删了也照常判。
+     *
+     * @return 该格是否可见；地图不存在 / 尺寸非法时返回 {@code true}（判不了就不拦，
+     *         与既有「任一方没有位置行时不判」同一纪律）
+     */
+    @Transactional(readOnly = true)
+    public boolean isCellVisible(String campaignId, String mapId, Faction faction, int rowNo, int colNo) {
+        return isCellVisible(campaignId, mapId, faction, rowNo, colNo, null);
+    }
+
+    /**
+     * 同上，但**排除一个观察者**（批次 162 / 契约 §152.1）。
+     *
+     * <p>为什么要排除：判「目标在不在视野里」时，**目标自己就是一个观察者**——
+     * 不排除的话，任何角色都能「看见自己」，于是「看不见的对象不能交互」这条闸门
+     * 对同阵营角色永远形同虚设（实测：NPC 打 6 格外的 NPC 直接放行）。
+     * 判目标可见性时传目标自己的战役角色卡 id，语义才成立。
+     */
+    @Transactional(readOnly = true)
+    public boolean isCellVisible(String campaignId, String mapId, Faction faction, int rowNo, int colNo,
+                                 String excludeCampaignCharacterId) {
+        if (mapId == null) {
+            return true;
+        }
+        com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.MapRef map = mirror.mapOfSourceMap(campaignId, mapId);
+        if (map == null || map.rowCount() <= 0 || map.colCount() <= 0) {
+            return true;
+        }
+        if (rowNo < 0 || colNo < 0 || rowNo >= map.rowCount() || colNo >= map.colCount()) {
+            return false;
+        }
+        List<Observer> observers = observersOfFaction(campaignId, mapId, faction);
+        if (excludeCampaignCharacterId != null) {
+            observers = observers.stream()
+                    .filter(observer -> !excludeCampaignCharacterId.equals(observer.campaignCharacterId()))
+                    .toList();
+        }
+        if (observers.isEmpty()) {
+            return false;
+        }
+        Set<Cell> visible = visibleCells(campaignId, mapId, map.rowCount(), map.colCount(), observers);
+        return visible.contains(new Cell(rowNo, colNo));
+    }
+
     /** 店家已开共享的战役角色卡（给主持区面板回显；主持人视角的 {@code vision} 块用）。 */
     public List<String> sharedCampaignCharacterIds(String campaignId) {
         return jdbc.queryForList(
