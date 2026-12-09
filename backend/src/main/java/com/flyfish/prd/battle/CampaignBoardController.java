@@ -43,7 +43,14 @@ public class CampaignBoardController {
     @GetMapping("/{campaignId}/board")
     public ApiResponse<CampaignBoardDtos.CampaignBoardView> board(
             @PathVariable String campaignId,
-            @RequestParam(required = false) Integer chapterNo) {
-        return ApiResponse.ok(boardService.board(campaignId, CurrentUser.id(), chapterNo));
+            @RequestParam(required = false) Integer chapterNo,
+            /**
+             * （批次 161 / 契约 §151）店家的「雾预览」：只看**渲染视角**，不改任何判定。
+             *
+             * <p>不传 / false = 主持人看全图（批次 148 口径）；true = 按玩家口径算一遍掩码。
+             * 玩家传 true 无效果（他本来就是玩家口径）。这是**查看参数、不落库**。
+             */
+            @RequestParam(required = false, defaultValue = "false") boolean fogPreview) {
+        return ApiResponse.ok(boardService.board(campaignId, CurrentUser.id(), chapterNo, fogPreview));
     }
 }

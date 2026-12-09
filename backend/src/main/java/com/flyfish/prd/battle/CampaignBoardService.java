@@ -161,7 +161,8 @@ public class CampaignBoardService {
      *                  （解析不到回退当前进度章节 —— {@link CampaignDefaultMap}）
      */
     @Transactional(readOnly = true)
-    public CampaignBoardDtos.CampaignBoardView board(String campaignId, String viewerId, Integer chapterNo) {
+    public CampaignBoardDtos.CampaignBoardView board(String campaignId, String viewerId, Integer chapterNo,
+                                                     boolean fogPreview) {
         CampaignRow campaign = requireVisibleCampaign(campaignId, viewerId);   // 40411 / 40302
 
         int currentChapterNo = campaign.currentChapterNo() == null ? 1 : campaign.currentChapterNo();
@@ -247,7 +248,8 @@ public class CampaignBoardService {
                 // （批次 85 / D107）这一张图是怎么来的：ACTOR / ACTOR_FALLBACK / CHAPTER
                 mapSource,
                 // （D167 / 契约 §140.3）视野块：玩家给掩码表，主持人 enabled = false
-                visionOf(campaign, viewerId, map, cells));
+                // （批次 161 / 契约 §151）主持人可开「雾预览」，按玩家口径算一遍给自己看
+                visionOf(campaign, viewerId, map, cells, fogPreview));
     }
 
     /**
@@ -257,18 +259,19 @@ public class CampaignBoardService {
      * 已探索 = 持久化记忆 ∪ 本次可见。
      */
     private CampaignBoardDtos.VisionView visionOf(CampaignRow campaign, String viewerId,
-                                                 MapRef map, List<CampaignBoardDtos.CellView> cells) {
+                                                 MapRef map, List<CampaignBoardDtos.CellView> cells,
+                                                 boolean fogPreview) {
         boolean host = campaign.shopId().equals(viewerId);
         Integer rowCount = map == null ? null : map.rowCount();
         Integer colCount = map == null ? null : map.colCount();
         com.flyfish.prd.campaign.VisionService.VisionResult result = visionService.boardVision(
-                campaign.campaignId(), map == null ? null : map.mapId(), rowCount, colCount, host);
+                campaign.campaignId(), map == null ? null : map.mapId(), rowCount, colCount, host, fogPreview);
         return new CampaignBoardDtos.VisionView(result.enabled(), result.visionRange(),
                 result.visibleRows().stream()
                         .map(row -> new CampaignBoardDtos.VisionRowView(row.rowNo(), row.mask())).toList(),
                 result.exploredRows().stream()
                         .map(row -> new CampaignBoardDtos.VisionRowView(row.rowNo(), row.mask())).toList(),
-                result.sharedCampaignCharacterIds());
+                result.sharedCampaignCharacterIds(), result.fogPreview());
     }
 
     // ---------- 权限 ----------

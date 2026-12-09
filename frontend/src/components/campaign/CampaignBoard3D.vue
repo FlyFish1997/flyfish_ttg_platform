@@ -410,6 +410,25 @@ const COLOR_FOG_MIST = 0x93a7b8
 /** 迷雾视觉风格的可验证标尺值（契约 §150.3）：与 2D 的 FOG_STYLE 必须相同。 */
 const FOG_STYLE = 'mist'
 const FOG_EXPLORED_OPACITY = 0.46
+/**
+ * 未探索格里那层**极淡地形轮廓**的不透明度（批次 161 / 契约 §151 R2）。
+ * 与 2D 的 FOG_GHOST_ALPHA 同一个取值：只给「那边不是空的」这一层暗示，不透出具体地形。
+ */
+const FOG_GHOST_OPACITY = 0.34
+/**
+ * 幽灵地形色向雾色靠拢的比例（与 2D 的 FOG_GHOST_DESATURATE 同值）。
+ *
+ * **为什么必须靠拢**：直接用地形原色会把整片未探索区染成绿色（2D 实测过），
+ * 读起来是「绿色雾」而不是「雾里的地形」。靠拢后仍保留地形间差异，色相留在雾的冷灰蓝里。
+ */
+const FOG_GHOST_DESATURATE = 0.72
+/**
+ * 幽灵地形薄板的高度：必须**高于**雾板（FOG_PLANE_Y = 0.09）。
+ *
+ * 为什么：未探索格的雾板是**不透明**的（信息量要求），幽灵地形若在它下面会被整块盖掉、
+ * 一点都看不见。抬到雾板之上，才符合「极淡地形轮廓浮在雾面上」的观感（与 2D 一致）。
+ */
+const FOG_GHOST_PLANE_Y = 0.12
 /** 雾贴图边长（像素）。256 够软，也不至于每格一张 1K 图拖慢首次重建。 */
 const FOG_TEXTURE_SIZE = 256
 /** 迷雾薄板的高度：略高于地面顶面（0.04）与拾取平面（0.07），低于建筑顶面（0.56）。 */
@@ -480,6 +499,21 @@ function parseHexColor(value: string | undefined | null): number | null {
 function cellTypeColor(cellType: string | null | undefined): number {
   const fromDict = parseHexColor(dict.color('MAP_CELL_TYPE', cellType ?? DEFAULT_CELL_TYPE))
   return fromDict ?? COLOR_FLOOR
+}
+
+/**
+ * 把地形色向雾色靠拢（批次 161 / 契约 §151 R2；与 2D 的 ghostTint 同一算法）。
+ *
+ * 不做这一步的后果是实测过的：整片未探索草地会把雾染成绿色。
+ * 靠拢后地形之间的差异仍在（那是轮廓的来源），但整体色相留在雾的冷灰蓝里。
+ */
+function ghostTint(hex: number): number {
+  const k = FOG_GHOST_DESATURATE
+  const mix = (from: number, to: number): number => Math.round(from * (1 - k) + to * k)
+  const r = mix((hex >> 16) & 0xff, (COLOR_FOG_MIST >> 16) & 0xff)
+  const g = mix((hex >> 8) & 0xff, (COLOR_FOG_MIST >> 8) & 0xff)
+  const b = mix(hex & 0xff, COLOR_FOG_MIST & 0xff)
+  return (r << 16) | (g << 8) | b
 }
 
 /** 亮度微调（±4%）：逐通道缩放并夹到 0~255，返回新的数值色。 */
@@ -718,6 +752,8 @@ function rebuildScene(): void {
     // ① 先数一遍：每个格类型各几格、被高亮的共几格、两张迷雾蒙层各几格
     //    （InstancedMesh 的 count 建时就要定死）。
     const typeCounts = new Map<string, number>()
+    // （批次 161 / 契约 §151 R2）未探索格的幽灵地形：按格类型计数，单独一层极淡薄板。
+    const ghostCounts = new Map<string, number>()
     let highlightCount = 0
     let blockedCount = 0
     let hiddenCount = 0
@@ -728,6 +764,10 @@ function rebuildScene(): void {
         const fogState = fog.stateAt(rowNo, colNo)
         if (fogState === 0) {
           hiddenCount += 1
+          // （批次 161 / 契约 §151 R2）未探索格也要有一份「幽灵地形」：按格类型分组，
+          // 画在雾**之下**、用很低的不透明度——只看得出「那边不是空的」。
+          const ghostType = cellMap.get(`${rowNo}:${colNo}`)?.cellType ?? DEFAULT_CELL_TYPE
+          ghostCounts.set(ghostType, (ghostCounts.get(ghostType) ?? 0) + 1)
           continue
         }
         if (fogState === 1) {
@@ -791,6 +831,26 @@ function rebuildScene(): void {
         sharedCellTextures.add(fogMistTexture)
       }
     }
+    // （批次 161 / 契约 §151 R2）幽灵地形层：每格类型一个极淡薄板，画在雾**之下**。
+    // 目的是「那边不是空的」这一层暗示，不是「透出地图」——所以不透明度压得很低。
+    const ghostMeshes = new Map<string, import('three').InstancedMesh>()
+    const ghostCursor = new Map<string, number>()
+    for (const [ghostType, count] of ghostCounts) {
+      const mesh = new THREE_.InstancedMesh(
+        cellGeo,
+        new THREE_.MeshBasicMaterial({
+          color: ghostTint(cellTypeColor(ghostType)),
+          transparent: true,
+          opacity: FOG_GHOST_OPACITY,
+          depthWrite: false
+        }),
+        count
+      )
+      ghostMeshes.set(ghostType, mesh)
+      ghostCursor.set(ghostType, 0)
+      scene.add(mesh)
+    }
+
     let hiddenMesh: import('three').InstancedMesh | null = null
     if (hiddenCount > 0) {
       hiddenMesh = new THREE_.InstancedMesh(
@@ -843,6 +903,16 @@ function rebuildScene(): void {
       for (let colNo = 0; colNo < props.colCount; colNo++) {
         const fogState = fog.stateAt(rowNo, colNo)
         if (fogState === 0) {
+          // 幽灵地形：极淡地形色浮在雾板之上（雾板不透明，压下面会完全看不见）
+          const ghostType = cellMap.get(`${rowNo}:${colNo}`)?.cellType ?? DEFAULT_CELL_TYPE
+          const ghostMesh = ghostMeshes.get(ghostType)
+          if (ghostMesh) {
+            const ghostIndex = ghostCursor.get(ghostType) ?? 0
+            ghostCursor.set(ghostType, ghostIndex + 1)
+            dummy.position.set(worldX(colNo), FOG_GHOST_PLANE_Y, worldZ(rowNo))
+            dummy.updateMatrix()
+            ghostMesh.setMatrixAt(ghostIndex, dummy.matrix)
+          }
           if (hiddenMesh) {
             dummy.position.set(worldX(colNo), FOG_PLANE_Y, worldZ(rowNo))
             dummy.updateMatrix()
@@ -912,6 +982,9 @@ function rebuildScene(): void {
       if (highlightMesh.instanceColor) {
         highlightMesh.instanceColor.needsUpdate = true
       }
+    }
+    for (const mesh of ghostMeshes.values()) {
+      mesh.instanceMatrix.needsUpdate = true
     }
     if (hiddenMesh) {
       hiddenMesh.instanceMatrix.needsUpdate = true
@@ -2075,6 +2148,8 @@ defineExpose({
       :data-fog-explored-count="fogGrid.exploredCount"
       :data-fog-hidden-count="fogGrid.hiddenCount"
       :data-fog-style="fogGrid.enabled ? FOG_STYLE : 'none'"
+      :data-fog-ghost="fogGrid.enabled ? '1' : '0'"
+      :data-fog-preview="props.vision?.fogPreview ? '1' : '0'"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"

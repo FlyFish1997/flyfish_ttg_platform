@@ -71,9 +71,15 @@ public class VisionService {
     public record Observer(String campaignCharacterId, int rowNo, int colNo, int visionRange) {
     }
 
-    /** 整张图的视野结果（{@code /board} 的 {@code vision} 块由它拼）。 */
+    /**
+     * 整张图的视野结果（{@code /board} 的 {@code vision} 块由它拼）。
+     *
+     * @param fogPreview 本块是不是**店家的雾预览**（批次 161 / 契约 §151）：
+     *                   主持人打开预览时按玩家口径算掩码，前端据此区分「真迷雾」与「预览迷雾」。
+     */
     public record VisionResult(boolean enabled, int visionRange, List<MaskRow> visibleRows,
-                               List<MaskRow> exploredRows, List<String> sharedCampaignCharacterIds) {
+                               List<MaskRow> exploredRows, List<String> sharedCampaignCharacterIds,
+                               boolean fogPreview) {
     }
 
     /** 一行位掩码：第 {@code c} 个字符对应 {@code colNo = c}，{@code '1'} = 命中。 */
@@ -93,20 +99,25 @@ public class VisionService {
      */
     @Transactional(readOnly = true)
     public VisionResult boardVision(String campaignId, String mapId, Integer rowCount, Integer colCount,
-                                    boolean viewerIsHost) {
-        if (viewerIsHost) {
+                                    boolean viewerIsHost, boolean fogPreview) {
+        // 批次 161 / 契约 §151：主持人打开「雾预览」时，按**玩家口径**算一遍给他看。
+        // 这不是放宽权限（他还是店家、写口不变），只是让同一份判定换一个视角输出。
+        boolean asHost = viewerIsHost && !fogPreview;
+        if (asHost) {
             // 主持人不受限：enabled = false，前端不画迷雾。
-            return new VisionResult(false, DEFAULT_VISION_RANGE, List.of(), List.of(), List.of());
+            return new VisionResult(false, DEFAULT_VISION_RANGE, List.of(), List.of(), List.of(), false);
         }
         if (mapId == null || rowCount == null || colCount == null || rowCount <= 0 || colCount <= 0) {
-            return new VisionResult(true, DEFAULT_VISION_RANGE, List.of(), List.of(), List.of());
+            return new VisionResult(true, DEFAULT_VISION_RANGE, List.of(), List.of(), List.of(),
+                    viewerIsHost);
         }
         List<Observer> observers = observers(campaignId, mapId);
         Set<Cell> visible = visibleCells(campaignId, mapId, rowCount, colCount, observers);
         Set<Cell> explored = new HashSet<>(exploredCells(campaignId, mapId));
         explored.addAll(visible);
         return new VisionResult(true, DEFAULT_VISION_RANGE, toMaskRows(visible, rowCount, colCount),
-                toMaskRows(explored, rowCount, colCount), sharedCampaignCharacterIds(campaignId));
+                toMaskRows(explored, rowCount, colCount), sharedCampaignCharacterIds(campaignId),
+                viewerIsHost);
     }
 
     // ==================== 探索记忆写入 ====================

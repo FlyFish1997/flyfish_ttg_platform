@@ -1276,6 +1276,21 @@ const visionShareRows = computed(() =>
  */
 const visionPanelOpen = ref(true)
 
+/**
+ * 店家的「雾预览」开关（批次 161 / 契约 §151 R4）。
+ *
+ * 打开后，后端按**玩家口径**算一遍掩码给店家看——目的是让店家确认「玩家到底看到什么」。
+ * 这只是**查看视角**：不落库、不改任何判定、也不影响玩家看到的画面。
+ * 玩家侧没有这个开关（他本来就是玩家视角）。
+ */
+const fogPreviewOn = ref(false)
+
+/** 切换雾预览：只重拉桌面（掩码由服务端算，前端不自己拼）。 */
+function onFogPreviewChange(value: unknown): void {
+  fogPreviewOn.value = value === true
+  void loadBoard()
+}
+
 /** 正在切换共享开关的战役角色卡（防连点）。 */
 const visionShareBusy = ref<string | null>(null)
 
@@ -2646,7 +2661,7 @@ async function loadBoard(): Promise<void> {
   const seq = ++boardSeq
   loading.value = true
   try {
-    const data = await campaignApi.board(id, selectedChapterNo.value)
+    const data = await campaignApi.board(id, selectedChapterNo.value, fogPreviewOn.value)
     if (seq !== boardSeq) {
       return
     }
@@ -4846,6 +4861,25 @@ const dialogueEmptyText = computed(() => {
       <div class="host-section">
         <div class="host-section-head">
           <el-text strong>视野共享</el-text>
+          <!--
+            批次 161（契约 §151 R4 / D176 拍板 3B）：店家的「雾预览」开关。
+            打开后后端按玩家口径算掩码——让店家自己确认「玩家看到的是什么」。
+          -->
+          <el-switch
+            v-model="fogPreviewOn"
+            size="small"
+            active-text="雾预览"
+            data-testid="board-host-fog-preview"
+            @change="onFogPreviewChange"
+          />
+          <el-tag
+            v-if="fogPreviewOn"
+            size="small"
+            type="warning"
+            data-testid="board-host-fog-preview-badge"
+          >
+            预览玩家视角
+          </el-tag>
           <el-button
             link
             type="primary"

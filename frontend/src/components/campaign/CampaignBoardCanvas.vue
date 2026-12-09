@@ -214,6 +214,21 @@ const FOG_MIST_TEXTURE_ALPHA = 0.85
 /** 画雾边的最小半宽：菱形只有十几像素时那圈亮边会糊成一片，干脆不画。 */
 const MIN_FOG_EDGE_HALF_W = 6
 /**
+ * 未探索格里那层**极淡地形轮廓**的不透明度（批次 161 / 契约 §151 R2）。
+ *
+ * 取值理由：能看出「这块不是空的」，又读不出地形类型与建筑；
+ * 再高就会变成「透出地图」，那是信息量变化，不是视觉优化。
+ */
+const FOG_GHOST_ALPHA = 0.34
+/**
+ * 幽灵地形色向雾色靠拢的比例（0 = 用地形原色，1 = 完全变成雾色）。
+ *
+ * **为什么必须靠拢**：首版直接叠地形原色，未探索区整片是草地 → 整片雾被染成绿色，
+ * 读起来是「绿色雾」而不是「雾里的地形」。靠拢之后仍保留地形之间的明暗 / 色相差，
+ * 但整体色相留在雾的冷灰蓝里，才既「像雾」又「透得出轮廓」。
+ */
+const FOG_GHOST_DESATURATE = 0.72
+/**
  * 迷雾视觉风格的**可验证标尺值**（批次 160 / D176；契约 §150.3）。
  *
  * 公布到 data-fog-style：冒烟据此区分「这是雾」与「这是黑块」——批次 148 交付的是 black，
@@ -529,6 +544,33 @@ function insideDiamond(x: number, y: number, cx: number, cy: number, pad = 0): b
 
 // ---------- 配色 ----------
 
+/**
+ * 把地形色向雾色靠拢（批次 161 / 契约 §151 R2）。
+ *
+ * 不做这一步的后果是实测过的：未探索区整片草地 → 整片雾被染绿，看起来像「绿色雾」。
+ * 靠拢后地形之间的差异仍在（那是轮廓的来源），但整体色相留在雾的冷灰蓝里。
+ */
+function ghostTint(color: string): string {
+  const from = parseHex(color)
+  const to = parseHex(FOG_HIDDEN_FILL)
+  if (!from || !to) {
+    return FOG_HIDDEN_FILL
+  }
+  const k = FOG_GHOST_DESATURATE
+  const mix = (a: number, b: number): number => Math.round(a * (1 - k) + b * k)
+  return `rgb(${mix(from[0], to[0])}, ${mix(from[1], to[1])}, ${mix(from[2], to[2])})`
+}
+
+/** 解析 `#rrggbb`；解析不了返回 null（调用方走兜底色）。 */
+function parseHex(color: string): [number, number, number] | null {
+  const m = /^#?([0-9a-f]{6})$/i.exec(color.trim())
+  if (!m) {
+    return null
+  }
+  const n = Number.parseInt(m[1], 16)
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff]
+}
+
 function cellColor(cellType: string): string {
   return dict.color('MAP_CELL_TYPE', cellType) ?? FALLBACK_COLOR
 }
@@ -655,6 +697,8 @@ function draw(): void {
   const fog = fogGrid.value
   const hiddenCells: Array<[number, number]> = []
   const exploredCells: Array<[number, number]> = []
+  // （批次 161 / 契约 §151）未探索格的「幽灵地形」：按格类型分组，画完雾后再极淡地叠一层。
+  const ghostGroups = new Map<string, Array<[number, number]>>()
   const terrain = terrainByKey.value
   const reachSet = reachableKeys.value
   const effectSet = effectKeys.value
@@ -667,9 +711,25 @@ function draw(): void {
         continue
       }
       // （批次 148 / 契约 §140.5）未探索格：地形与一切标记都不画，只记进蒙层表。
+      // （批次 161 / D176 追加，契约 §151）但**留一道极淡的地形轮廓**：按格类型记一份
+      // 「幽灵格」，画完雾之后再用很低的透明度叠上去——玩家看得出「那边有地形」，
+      // 但看不出是什么地形、有没有建筑、有没有人。
       const fogState = fog.stateAt(rowNo, colNo)
       if (fogState === 0) {
         hiddenCells.push([x, y])
+        const ghostCell = terrain.get(`${rowNo}:${colNo}`)
+        const ghostType = ghostCell?.cellType ?? DEFAULT_CELL_TYPE
+        let ghostColor = colorCache.get(ghostType)
+        if (ghostColor === undefined) {
+          ghostColor = cellColor(ghostType)
+          colorCache.set(ghostType, ghostColor)
+        }
+        const ghostGroup = ghostGroups.get(ghostType)
+        if (ghostGroup) {
+          ghostGroup.push([x, y])
+        } else {
+          ghostGroups.set(ghostType, [[x, y]])
+        }
         continue
       }
       const cell = terrain.get(`${rowNo}:${colNo}`)
@@ -765,6 +825,19 @@ function draw(): void {
       ctx.stroke()
     }
     drawFogMist(ctx, hiddenCells)
+    // （批次 161 / 契约 §151 R2）极淡地形轮廓：只看得出「那边不是空的」，看不出具体内容。
+    // 画在雾**之上**（雾本身仍然不透明），所以信息量只是「一点点地形暗示」，不是「透出地图」。
+    ctx.save()
+    ctx.globalAlpha = FOG_GHOST_ALPHA
+    for (const [ghostType, cellsOfType] of ghostGroups) {
+      ctx.fillStyle = ghostTint(cellColor(ghostType))
+      ctx.beginPath()
+      for (const [x, y] of cellsOfType) {
+        diamondPath(ctx, x, y)
+      }
+      ctx.fill()
+    }
+    ctx.restore()
   }
 
   // ---- 2) 菱形描边（网格）：halfW 太小就省掉（会糊成一片） ----
@@ -1639,6 +1712,8 @@ defineExpose({
         :data-fog-explored-count="fogGrid.exploredCount"
         :data-fog-hidden-count="fogGrid.hiddenCount"
         :data-fog-style="fogGrid.enabled ? FOG_STYLE : 'none'"
+        :data-fog-ghost="fogGrid.enabled ? '1' : '0'"
+        :data-fog-preview="props.vision?.fogPreview ? '1' : '0'"
         :data-entrance-count="entranceCount"
         :data-scale="Math.round(layoutScale * 1e6) / 1e6"
         :data-busy="busy ? '1' : '0'"

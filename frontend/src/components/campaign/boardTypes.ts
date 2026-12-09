@@ -114,4 +114,11 @@ export interface BoardCanvasVision {
   visibleRows: BoardCanvasVisionRow[]
   exploredRows: BoardCanvasVisionRow[]
   sharedCampaignCharacterIds: string[]
+  /**
+   * 是不是店家的「雾预览」（批次 161 / 契约 §151）。
+   *
+   * 主持人打开预览时后端按**玩家口径**算掩码，前端据此显示「预览」角标——
+   * 让店家一眼知道「这不是我自己看到的画面」。玩家视角恒为 false。
+   */
+  fogPreview?: boolean
 }

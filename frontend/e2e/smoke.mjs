@@ -26664,6 +26664,92 @@ await check('批次148：玩家桌面有迷雾、主持人没有；可见范围 
       fogPixel.b > fogPixel.r,
       '雾色应偏冷（b > r）：实际 rgb(' + fogPixel.r + ',' + fogPixel.g + ',' + fogPixel.b + ')'
     )
+    // 批次 161 / D176 拍板 1B（契约 §151 R2）：未探索格要**透出极淡地形轮廓**。
+    //
+    // 判据设计（首版写错过，记在这里免得再犯）：不能把「整张图所有格」一起抽样——
+    // 那样可见格（草地 rgb 71,136,10）必然拉出巨大色差，判据恒真、什么都没证明。
+    // 正确做法是**只抽未探索格**，再要求两件事：
+    //   ① 未探索格整体仍是雾色（不能黑、也不能被地形染成绿色）；
+    //   ② 未探索格**之间**存在小色差（说明雾下面确实有地形信息，不是一块平色）。
+    // 把本轮玩家视角的掩码塞进页面上下文，供下面的像素抽样区分三态
+    await playerPage.evaluate((vision) => {
+      window.VISION_FOR_PROBE = vision
+    }, vision)
+    const ghostProbe = await playerPage.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="campaign-board-canvas"]')
+      if (!canvas) return null
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return null
+      const hw = Number(canvas.dataset.halfW)
+      const hh = Number(canvas.dataset.halfH)
+      const originX = Number(canvas.dataset.originX)
+      const originY = Number(canvas.dataset.originY)
+      const logicalW = Number(canvas.dataset.logicalWidth)
+      const logicalH = Number(canvas.dataset.logicalHeight)
+      const read = (row, col) => {
+        const lx = originX + (col - row) * hw
+        const ly = originY + (col + row) * hh + hh
+        const px = Math.min(canvas.width - 1, Math.max(0, Math.floor((lx * canvas.width) / logicalW)))
+        const py = Math.min(canvas.height - 1, Math.max(0, Math.floor((ly * canvas.height) / logicalH)))
+        const d = ctx.getImageData(px, py, 1, 1).data
+        return [d[0], d[1], d[2]]
+      }
+      // 只收「未探索」的格：可见格在可见集合里、已探索在已探索集合里，其余都是未探索
+      const visible = new Set()
+      const explored = new Set()
+      const maskInto = (rows, target) => {
+        for (const row of rows ?? []) {
+          const mask = String(row.mask ?? '')
+          for (let c = 0; c < mask.length; c += 1) {
+            if (mask[c] === '1') target.add(Number(row.rowNo) + ':' + c)
+          }
+        }
+      }
+      maskInto(window.VISION_FOR_PROBE.visibleRows, visible)
+      maskInto(window.VISION_FOR_PROBE.exploredRows, explored)
+      const samples = []
+      for (let row = 0; row < 7; row += 1) {
+        for (let col = 0; col < 7; col += 1) {
+          const key = row + ':' + col
+          if (visible.has(key) || explored.has(key)) continue
+          samples.push(read(row, col))
+        }
+      }
+      return { samples, hiddenCount: samples.length }
+    })
+    must(!!ghostProbe, '未探索格抽样应能读到像素')
+    must(
+      (await fogCanvas.getAttribute('data-fog-ghost')) === '1',
+      '有迷雾时 2D 画布应公布 data-fog-ghost="1"（契约 §151 R2 可验证标尺）'
+    )
+    must(ghostProbe.samples.length > 0, '本图应存在未探索格（夹具是 7×7、可见 36 格）')
+    // ① 仍是雾色：不能黑（黑块）、也不能被地形染绿（首版实测会变成 rgb 156,185,175）
+    for (const [r0, g0, b0] of ghostProbe.samples) {
+      must(
+        r0 >= 110 && b0 >= 120,
+        '未探索格必须是雾色而不是黑块：实际 rgb(' + r0 + ',' + g0 + ',' + b0 + ')'
+      )
+      must(
+        b0 >= g0 - 6 && g0 >= r0 - 6,
+        '未探索格不得被地形染绿（雾的冷灰蓝要保住）：实际 rgb(' + r0 + ',' + g0 + ',' + b0 + ')'
+      )
+    }
+    // ② 未探索格之间有小色差：证明雾下面确实有地形轮廓
+    const ghostSpread = (() => {
+      const list = ghostProbe.samples
+      let max = 0
+      for (let i = 0; i < list.length; i += 1) {
+        for (let j = i + 1; j < list.length; j += 1) {
+          const d = Math.abs(list[i][0] - list[j][0]) + Math.abs(list[i][1] - list[j][1]) + Math.abs(list[i][2] - list[j][2])
+          if (d > max) max = d
+        }
+      }
+      return max
+    })()
+    must(
+      ghostSpread >= 8,
+      '未探索格之间应有可见的地形差异（契约 §151 R2「极淡地形轮廓」）：实测最大色差 ' + ghostSpread
+    )
 
     await playerPage.screenshot({ path: path.join(OUT, '158-b148-fog-player.png') })
     // 批次 160 / D176：截图要框到画布本身——整页截图里画布常在首屏之外，
@@ -26707,6 +26793,46 @@ await check('批次148：玩家桌面有迷雾、主持人没有；可见范围 
   } finally {
     await playerContext.close()
   }
+  // 批次 161 / D176 拍板 3B（契约 §151 R4）：店家可以打开「雾预览」看玩家视角。
+  // 判据三条：① 默认无雾（批次 148 口径不变）；② 打开后画布确实有雾且标 preview；
+  // ③ 关掉后回到无雾——证明这是**查看开关**，不是把店家改成玩家。
+  await page.goto(`${BASE}/campaigns/${fresh.campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+  const hostCanvas = page.locator('[data-testid="campaign-board-canvas"]')
+  await hostCanvas.waitFor({ state: 'visible', timeout: 25000 })
+  must(
+    (await hostCanvas.getAttribute('data-fog-enabled')) === 'false',
+    '店家默认视角应无雾（批次 148 口径不变）：实际 ' + (await hostCanvas.getAttribute('data-fog-enabled'))
+  )
+  await page.locator('[data-testid="board-host-fog-preview"]').click()
+  await page
+    .waitForFunction(
+      () => document.querySelector('[data-testid="campaign-board-canvas"]')?.dataset.fogPreview === '1',
+      undefined,
+      { timeout: 20000 }
+    )
+    .catch(() => undefined)
+  must(
+    (await hostCanvas.getAttribute('data-fog-preview')) === '1',
+    '打开「雾预览」后店家画布应标 data-fog-preview="1"（契约 §151 R4）'
+  )
+  must(
+    (await hostCanvas.getAttribute('data-fog-enabled')) === 'true',
+    '雾预览打开后店家画布应有雾：实际 ' + (await hostCanvas.getAttribute('data-fog-enabled'))
+  )
+  must(
+    await page.locator('[data-testid="board-host-fog-preview-badge"]').isVisible(),
+    '雾预览打开时应显示「预览玩家视角」角标（避免店家误以为这是自己看到的画面）'
+  )
+  await hostCanvas.scrollIntoViewIfNeeded().catch(() => undefined)
+  await hostCanvas.screenshot({ path: path.join(OUT, '161-b161-host-fog-preview.png') }).catch(() => undefined)
+  // 关掉 → 回到无雾（证明是查看开关，不是改了身份）
+  await page.locator('[data-testid="board-host-fog-preview"]').click()
+  await page.waitForTimeout(2500)
+  must(
+    (await hostCanvas.getAttribute('data-fog-enabled')) === 'false',
+    '关掉「雾预览」后店家画布应回到无雾：实际 ' + (await hostCanvas.getAttribute('data-fog-enabled'))
+  )
+
   const hostErrs = pageErrors.slice(before)
   must(hostErrs.length === 0, '迷雾链路不该有未捕获异常：' + hostErrs.join(' | '))
 })

@@ -1056,10 +1056,20 @@ export const campaignApi = {
    * 响应末尾带 `chapterNo`（**本次展示的地图所在章节**，可能早于进度章节）、`chapters[]`（可切换清单）
    * 与 `mapSource`（`ACTOR` / `ACTOR_FALLBACK` / `CHAPTER`）。
    */
-  board: (campaignId: string, chapterNo?: number | null) =>
-    http.get<CampaignBoardView>(
-      `/api/campaigns/${campaignId}/board${chapterNo === undefined || chapterNo === null ? '' : `?chapterNo=${chapterNo}`}`
-    ),
+  board: (campaignId: string, chapterNo?: number | null, fogPreview?: boolean) => {
+    const params = new URLSearchParams()
+    if (chapterNo !== undefined && chapterNo !== null) {
+      params.set('chapterNo', String(chapterNo))
+    }
+    // （批次 161 / 契约 §151）店家的「雾预览」：只看渲染视角，不改任何判定。
+    if (fogPreview) {
+      params.set('fogPreview', 'true')
+    }
+    const query = params.toString()
+    return http.get<CampaignBoardView>(
+      `/api/campaigns/${campaignId}/board${query ? `?${query}` : ''}`
+    )
+  },
 
   /**
    * **写入探索记忆**（批次 148 / 契约 §140.4）：`POST /api/campaigns/{campaignId}/vision/explore`。
