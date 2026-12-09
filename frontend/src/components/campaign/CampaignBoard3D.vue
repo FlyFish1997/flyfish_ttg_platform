@@ -230,6 +230,14 @@ const typeMeshes = new Map<string, import('three').InstancedMesh>()
 let cellTextureEpoch = 0
 
 /**
+ * 迷雾贴图（批次 160 / D176；契约 §150.2）：**跨场景重建复用**的一张雾贴图。
+ *
+ * 与格类型贴图同一套生命周期纪律（见 {@link cellTextures}）：重建不释放、卸载才释放，
+ * 并登记进 `sharedCellTextures`，免得 `disposeMaterial` 在重建时把它当成立绘贴图释放掉。
+ */
+let fogMistTexture: import('three').Texture | null = null
+
+/**
  * 每个格心在 canvas CSS 盒子里的坐标（row-major 的 `[x0,y0,x1,y1,…]`）。
  *
  * 只在格数 ≤ `MAX_PUBLISHED_CELL_CENTERS` 时算；模板把它序列化成 `data-cell-centers`。
@@ -390,13 +398,20 @@ const COLOR_TOKEN_BUILDING = 0x78716c
 const COLOR_TOKEN_CURRENT = 0xf59e0b
 const COLOR_BG = 0xf4f6fa
 /**
- * 迷雾配色（批次 148 / 契约 §140.5；业务规则 §84 R4）：与 2D 渲染器同一套色值，两处一起改。
- * - 未探索 = **全黑**（不透明薄板，盖住这一格的地面）；
- * - 已探索 = 半透明压暗（保留地形与建筑轮廓）。
+ * 迷雾配色（批次 148 / 契约 §140.5 的三态；**批次 160 / D176 把「黑块」换成「雾」**，
+ * 口径见契约 §150 / 业务规则 §91）。与 2D 渲染器同一套色值，两处一起改。
+ * - 未探索 = **不透明雾**（薄板盖住这一格，地形仍然什么都看不到）；
+ * - 已探索 = **半透明雾**（地形与建筑轮廓从雾里透出来）。
+ *
+ * 雾的质感来自 {@link makeFogMistTexture} 生成的贴图（径向雾团 + 淡噪理），
+ * 再叠一层按格坐标确定的亮度抖动（{@link fogShadeAt}）——同一张贴图不会看出「一格一格的复制感」。
  */
-const COLOR_FOG_HIDDEN = 0x0b1120
-const COLOR_FOG_EXPLORED = 0x0b1120
-const FOG_EXPLORED_OPACITY = 0.52
+const COLOR_FOG_MIST = 0x93a7b8
+/** 迷雾视觉风格的可验证标尺值（契约 §150.3）：与 2D 的 FOG_STYLE 必须相同。 */
+const FOG_STYLE = 'mist'
+const FOG_EXPLORED_OPACITY = 0.46
+/** 雾贴图边长（像素）。256 够软，也不至于每格一张 1K 图拖慢首次重建。 */
+const FOG_TEXTURE_SIZE = 256
 /** 迷雾薄板的高度：略高于地面顶面（0.04）与拾取平面（0.07），低于建筑顶面（0.56）。 */
 const FOG_PLANE_Y = 0.09
 
@@ -559,6 +574,72 @@ function syncCellTextures(): void {
   }
 }
 
+/**
+ * 生成一张「雾」贴图（批次 160 / D176；契约 §150.2）。
+ *
+ * 画法（顺序不能反）：① 雾色铺底；② 几团白色径向渐变（雾团）；③ 几团更暗的径向渐变（雾的厚度差）。
+ * 不做成完全均匀的色块，否则 3D 上看就是一块灰板；但也不能太花，不然一格一格看得出花纹。
+ *
+ * 贴图挂在**模块级**缓存上（`fogMistTexture`），重建场景时复用、卸载时释放：
+ * 每次重建都新建一张 256×256 的 canvas 贴图是纯浪费（重建很频繁）。
+ */
+function makeFogMistTexture(THREE_: typeof import('three')): import('three').Texture | null {
+  if (typeof document === 'undefined') {
+    return null
+  }
+  const size = FOG_TEXTURE_SIZE
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    return null
+  }
+  ctx.fillStyle = '#93a7b8'
+  ctx.fillRect(0, 0, size, size)
+  // 雾团：固定的一组位置（不用随机数，保证每次重建同一张图，观感稳定）
+  const lights: Array<[number, number, number, string]> = [
+    [0.3, 0.28, 0.46, 'rgba(255, 255, 255, 0.5)'],
+    [0.72, 0.36, 0.4, 'rgba(255, 255, 255, 0.38)'],
+    [0.46, 0.74, 0.44, 'rgba(240, 248, 255, 0.34)'],
+    [0.86, 0.82, 0.3, 'rgba(255, 255, 255, 0.26)']
+  ]
+  for (const [cx, cy, radius, color] of lights) {
+    const gradient = ctx.createRadialGradient(cx * size, cy * size, 0, cx * size, cy * size, radius * size)
+    gradient.addColorStop(0, color)
+    gradient.addColorStop(1, 'rgba(255, 255, 255, 0)')
+    ctx.fillStyle = gradient
+    ctx.fillRect(0, 0, size, size)
+  }
+  // 厚度差：两团更暗的雾，让整片雾不至于「越往中间越白」
+  const shadows: Array<[number, number, number]> = [
+    [0.18, 0.72, 0.42],
+    [0.62, 0.12, 0.36]
+  ]
+  for (const [cx, cy, radius] of shadows) {
+    const gradient = ctx.createRadialGradient(cx * size, cy * size, 0, cx * size, cy * size, radius * size)
+    gradient.addColorStop(0, 'rgba(74, 94, 116, 0.26)')
+    gradient.addColorStop(1, 'rgba(74, 94, 116, 0)')
+    ctx.fillStyle = gradient
+    ctx.fillRect(0, 0, size, size)
+  }
+  const texture = new THREE_.CanvasTexture(canvas)
+  texture.colorSpace = THREE_.SRGBColorSpace
+  texture.needsUpdate = true
+  return texture
+}
+
+/**
+ * 某一格迷雾的亮度抖动（0.94~1.06，按格坐标确定）。
+ *
+ * 为什么要它：所有格共用一张雾贴图，若每格亮度一样，平铺出来就是规则的重复花纹。
+ * 按 (row + col) 的奇偶与行列偏移给一点点差异，相邻格就看不出「复制」。
+ */
+function fogShadeAt(rowNo: number, colNo: number): number {
+  const wobble = ((rowNo * 7 + colNo * 13) % 5) / 5
+  return 0.94 + wobble * 0.12
+}
+
 // ---------- 场景搭建 ----------
 
 /** 建一张格子地面 + 建筑 + 角色（重建时整场清空，格子数少，代价可接受）。 */
@@ -701,13 +782,24 @@ function rebuildScene(): void {
     }
     let highlightCursor = 0
 
-    // ④ 两张迷雾蒙层（批次 148 / 契约 §140.5）：未探索 = 不透明黑幕，已探索 = 半透明压暗。
-    //    两者都是「一格一个实例」的 InstancedMesh，4 万格也只有各 1 次 draw call。
+    // ④ 两张迷雾蒙层（批次 148 / 契约 §140.5 的三态；批次 160 / D176 换成「雾」）：
+    //    未探索 = 不透明雾板，已探索 = 半透明雾板。两者都是「一格一个实例」的 InstancedMesh，
+    //    4 万格也只有各 1 次 draw call；雾贴图只有一张，跨重建复用（fogMistTexture）。
+    if (!fogMistTexture) {
+      fogMistTexture = makeFogMistTexture(THREE_)
+      if (fogMistTexture) {
+        sharedCellTextures.add(fogMistTexture)
+      }
+    }
     let hiddenMesh: import('three').InstancedMesh | null = null
     if (hiddenCount > 0) {
       hiddenMesh = new THREE_.InstancedMesh(
         cellGeo,
-        new THREE_.MeshBasicMaterial({ color: COLOR_FOG_HIDDEN }),
+        new THREE_.MeshBasicMaterial(
+          fogMistTexture
+            ? { color: 0xffffff, map: fogMistTexture }
+            : { color: COLOR_FOG_MIST }
+        ),
         hiddenCount
       )
       scene.add(hiddenMesh)
@@ -717,7 +809,8 @@ function rebuildScene(): void {
       exploredMesh = new THREE_.InstancedMesh(
         cellGeo,
         new THREE_.MeshBasicMaterial({
-          color: COLOR_FOG_EXPLORED,
+          color: fogMistTexture ? 0xffffff : COLOR_FOG_MIST,
+          map: fogMistTexture ?? undefined,
           transparent: true,
           opacity: FOG_EXPLORED_OPACITY,
           depthWrite: false
@@ -754,6 +847,9 @@ function rebuildScene(): void {
             dummy.position.set(worldX(colNo), FOG_PLANE_Y, worldZ(rowNo))
             dummy.updateMatrix()
             hiddenMesh.setMatrixAt(hiddenCursor, dummy.matrix)
+            // 每格一点点亮度差：同一张雾贴图平铺时不会读成「复制花纹」（见 fogShadeAt）
+            color.setHex(shadeColor(0xffffff, fogShadeAt(rowNo, colNo)))
+            hiddenMesh.setColorAt(hiddenCursor, color)
             hiddenCursor += 1
           }
           continue
@@ -791,10 +887,12 @@ function rebuildScene(): void {
           blockedCursor += 1
         }
         if (fogState === 1 && exploredMesh) {
-          // 压暗层单独一块薄板，位置与地面错开（避免共面闪烁）。
+          // 雾层单独一块薄板，位置与地面错开（避免共面闪烁）。
           dummy.position.set(worldX(colNo), FOG_PLANE_Y, worldZ(rowNo))
           dummy.updateMatrix()
           exploredMesh.setMatrixAt(exploredCursor, dummy.matrix)
+          color.setHex(shadeColor(0xffffff, fogShadeAt(rowNo, colNo)))
+          exploredMesh.setColorAt(exploredCursor, color)
           exploredCursor += 1
         }
       }
@@ -817,9 +915,15 @@ function rebuildScene(): void {
     }
     if (hiddenMesh) {
       hiddenMesh.instanceMatrix.needsUpdate = true
+      if (hiddenMesh.instanceColor) {
+        hiddenMesh.instanceColor.needsUpdate = true
+      }
     }
     if (exploredMesh) {
       exploredMesh.instanceMatrix.needsUpdate = true
+      if (exploredMesh.instanceColor) {
+        exploredMesh.instanceColor.needsUpdate = true
+      }
     }
 
     // ⑤ 贴图：缓存命中就地贴、没缓存就异步拉（**不重建场景**，见文件头「更新路径」）
@@ -1852,6 +1956,9 @@ function teardown(): void {
   cellTextures.clear()
   sharedCellTextures.clear()
   pendingCellTextures.clear()
+  // 批次 160 / D176：迷雾贴图也归组件所有，卸载时就地释放（重建时复用，见 fogMistTexture）
+  fogMistTexture?.dispose()
+  fogMistTexture = null
   THREE = null
 }
 
@@ -1967,6 +2074,7 @@ defineExpose({
       :data-fog-visible-count="fogGrid.visibleCount"
       :data-fog-explored-count="fogGrid.exploredCount"
       :data-fog-hidden-count="fogGrid.hiddenCount"
+      :data-fog-style="fogGrid.enabled ? FOG_STYLE : 'none'"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
@@ -2091,10 +2199,10 @@ defineExpose({
   background: #e9edf2;
 }
 .dot.fog-explored {
-  background: rgba(11, 17, 32, 0.52);
+  background: linear-gradient(135deg, rgba(122, 146, 168, 0.62), rgba(147, 167, 184, 0.34));
 }
 .dot.fog-hidden {
-  background: #0b1120;
+  background: linear-gradient(135deg, #93a7b8, #d7e2ec 55%, #93a7b8);
 }
 .hint {
   margin-left: 6px;

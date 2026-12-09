@@ -26629,7 +26629,80 @@ await check('批次148：玩家桌面有迷雾、主持人没有；可见范围 
     const hiddenCount = Number(await fogCanvas.getAttribute('data-fog-hidden-count'))
     must(hiddenCount === 49 - 36, '画布未探索格计数应为 13：实际 ' + hiddenCount)
 
+    // 批次 160 / D176：迷雾必须是「雾」而不是「黑块」（契约 §150.3 可验证标尺）
+    const fogStyle2d = await fogCanvas.getAttribute('data-fog-style')
+    must(
+      fogStyle2d === 'mist',
+      '2D 画布应公布 data-fog-style="mist"（契约 §150.3）：实际 ' + fogStyle2d
+    )
+    // 未探索格 (0,6) 的像素：与 2D 渲染器 centerOf 同一套等距公式换算到后备像素
+    const fogPixel = await playerPage.evaluate(() => {
+      const canvas = document.querySelector('[data-testid="campaign-board-canvas"]')
+      if (!canvas) return null
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return null
+      const hw = Number(canvas.dataset.halfW)
+      const hh = Number(canvas.dataset.halfH)
+      const originX = Number(canvas.dataset.originX)
+      const originY = Number(canvas.dataset.originY)
+      const logicalW = Number(canvas.dataset.logicalWidth)
+      const logicalH = Number(canvas.dataset.logicalHeight)
+      const lx = originX + (6 - 0) * hw
+      const ly = originY + (0 + 6) * hh + hh
+      const px = Math.min(canvas.width - 1, Math.max(0, Math.floor((lx * canvas.width) / logicalW)))
+      const py = Math.min(canvas.height - 1, Math.max(0, Math.floor((ly * canvas.height) / logicalH)))
+      const d = ctx.getImageData(px, py, 1, 1).data
+      return { r: d[0], g: d[1], b: d[2], a: d[3], px, py }
+    })
+    must(!!fogPixel, '未探索格应能读到像素（2D 画布 + canvas 2D 上下文）')
+    must(
+      fogPixel.r >= 110 && fogPixel.b >= 120,
+      '未探索格必须是雾色而不是黑块（批次 160 / D176）：实际 rgb(' +
+        fogPixel.r + ',' + fogPixel.g + ',' + fogPixel.b + ')'
+    )
+    must(
+      fogPixel.b > fogPixel.r,
+      '雾色应偏冷（b > r）：实际 rgb(' + fogPixel.r + ',' + fogPixel.g + ',' + fogPixel.b + ')'
+    )
+
     await playerPage.screenshot({ path: path.join(OUT, '158-b148-fog-player.png') })
+    // 批次 160 / D176：截图要框到画布本身——整页截图里画布常在首屏之外，
+    // 拿到的是一张空白页，等于没有证据（本批首跑就踩了：3D 那张整页图是空的）。
+    await fogCanvas.scrollIntoViewIfNeeded().catch(() => undefined)
+    await fogCanvas.screenshot({ path: path.join(OUT, '160-b160-fog-2d-player.png') }).catch(() => undefined)
+
+    // 3D 渲染器同一套雾效（契约 §150.2）：本机有 WebGL2，默认 URL 应走 3D 并公布同样的标尺
+    await playerPage.goto(`${BASE}/my-campaigns/${fresh.campaignId}`, { waitUntil: 'domcontentloaded' })
+    const board3d = playerPage.locator('[data-testid="campaign-board-3d"]')
+    await board3d.waitFor({ state: 'visible', timeout: 25000 }).catch(() => undefined)
+    must(
+      await board3d.isVisible(),
+      '本机应走 3D 渲染器（campaign-board-3d 不可见说明 WebGL2 没起来），3D 迷雾判据无法成立'
+    )
+    await playerPage
+      .waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="campaign-board-3d"]')
+          return !!el && el.getAttribute('data-fog-enabled') === 'true'
+        },
+        undefined,
+        { timeout: 20000 }
+      )
+      .catch(() => undefined)
+    const fogStyle3d = await board3d.getAttribute('data-fog-style')
+    must(
+      fogStyle3d === 'mist',
+      '3D 画布应公布 data-fog-style="mist"（契约 §150.3）：实际 ' + fogStyle3d
+    )
+    const hiddenCount3d = Number(await board3d.getAttribute('data-fog-hidden-count'))
+    must(
+      hiddenCount3d === 49 - 36,
+      '3D 画布未探索格计数应为 13：实际 ' + hiddenCount3d
+    )
+    await board3d.scrollIntoViewIfNeeded().catch(() => undefined)
+    await playerPage.waitForTimeout(800)
+    await board3d.screenshot({ path: path.join(OUT, '160-b160-fog-3d-player.png') }).catch(() => undefined)
+
     must(playerPageErrors.length === 0, '玩家迷雾链路不该有未捕获异常：' + playerPageErrors.join(' | '))
   } finally {
     await playerContext.close()

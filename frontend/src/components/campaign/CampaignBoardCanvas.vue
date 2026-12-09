@@ -178,14 +178,48 @@ const BUBBLE_FILL = 'rgba(255, 255, 255, 0.96)'
 const BUBBLE_STROKE = 'rgba(15, 23, 42, 0.55)'
 const BUBBLE_TEXT = '#0f172a'
 /**
- * 迷雾配色（批次 148 / 契约 §140.5；业务规则 §84 R4）：
- * - 未探索 = **全黑**（不透明：这一格什么都不画）；
- * - 已探索 = 半透明压暗（保留地形与建筑轮廓）。
+ * 迷雾配色（批次 148 / 契约 §140.5 的三态；**批次 160 / D176 把「黑块」换成「雾」**，
+ * 口径见契约 §150 / 业务规则 §91）。
  *
- * 与 3D 渲染器同一套色值，两处一起改。
+ * 用户 2026-12-09 原话：「将地图格用黑色遮着……不美观，也不符合『迷雾』的概念。」
+ * 于是**信息量一点不变**，只把「黑块」换成「雾」：
+ * - 未探索 = **不透明雾灰蓝**（仍然什么都不画：地形 / 建筑 / 角色 / 增减益都不透）；
+ * - 已探索 = **半透明雾**（地形与建筑轮廓从雾里透出来，但明显隔着一层雾）；
+ * - 可见 = 不画任何东西。
+ *
+ * 雾的质感靠**一张平铺的雾贴图**（{@link fogMistPattern}）：雾色底 + 柔和雾团 + 厚度差，
+ * 与 3D 那边生成的雾贴图是同一套画法（两处色值一起改）。
+ *
+ * 为什么不是「每格画几个圆」：首版就是那么做的，结果每格的圆各自为政，
+ * 缩到看全图时整片雾变成一片**圆点**（实测截图就是这样），完全不像雾。
+ * 平铺贴图没有「格」的概念，雾团自然连成一片，缩小时也只是变淡而不是变成点。
  */
-const FOG_HIDDEN_FILL = '#0b1120'
-const FOG_EXPLORED_FILL = 'rgba(11, 17, 32, 0.52)'
+const FOG_HIDDEN_FILL = '#93a7b8'
+/** 未探索格的雾边（略亮于底色：相邻两格之间看得出雾的层次，但不会读成网格）。 */
+const FOG_HIDDEN_EDGE = 'rgba(232, 240, 247, 0.5)'
+/** 已探索：半透明雾（保留地形与建筑轮廓，但整体「隔着雾」）。 */
+const FOG_EXPLORED_FILL = 'rgba(122, 146, 168, 0.46)'
+/** 雾贴图边长（像素）：平铺时一个瓦片覆盖若干格，纹理尺度与 3D 贴图一致。 */
+const FOG_TEXTURE_SIZE = 256
+/**
+ * 雾贴图**一个瓦片覆盖多少逻辑像素**（不是格）：取 220 与格宽无关，
+ * 于是放大缩小只改「雾的密度」，不会突然出现一格一格的花纹。
+ */
+const FOG_TILE_LOGICAL = 220
+/**
+ * 雾纹理的不透明度：纹理只是「厚度感」，不能盖掉底色（未探索要盖住地形、已探索要透出轮廓）。
+ * 未探索与已探索用**同一张**纹理，差别由调用方的底色承担（不透明雾色 vs 半透明雾色）。
+ */
+const FOG_MIST_TEXTURE_ALPHA = 0.85
+/** 画雾边的最小半宽：菱形只有十几像素时那圈亮边会糊成一片，干脆不画。 */
+const MIN_FOG_EDGE_HALF_W = 6
+/**
+ * 迷雾视觉风格的**可验证标尺值**（批次 160 / D176；契约 §150.3）。
+ *
+ * 公布到 data-fog-style：冒烟据此区分「这是雾」与「这是黑块」——批次 148 交付的是 black，
+ * 本批起恒为 mist。改风格时这里和 3D 的 FOG_STYLE 一起改（两处必须相同）。
+ */
+const FOG_STYLE = 'mist'
 /**
  * 气泡文本折行由共享模块 {@link wrapSpeechBubbleText} 提供（2D / 3D 两个渲染器同一规则）。
  * 用户 2026-12-03 追加要求：**不截断**，显示全文；长句按每行字数上限折行，气泡高度随行数增长。
@@ -392,6 +426,95 @@ function diamondPath(ctx: CanvasRenderingContext2D, cx: number, cy: number): voi
   ctx.lineTo(cx, cy + hh)
   ctx.lineTo(cx - hw, cy)
   ctx.closePath()
+}
+
+/** 雾贴图的缓存（模块级）：一张 256×256 的 canvas，整页共用，不随重绘重建。 */
+let fogMistTile: HTMLCanvasElement | null = null
+let fogMistPattern: CanvasPattern | null = null
+
+/**
+ * 生成雾贴图（批次 160 / D176；契约 §150.2）。
+ *
+ * 画法与 3D 的 `makeFogMistTexture` **同一套**：雾色铺底 → 几团白色径向渐变（雾团）→
+ * 两团更暗的径向渐变（厚度差）。位置是**写死的**（不用随机数）：同一张图每次生成都一样，
+ * 观感稳定、可复现，也便于两处对照。
+ *
+ * 只生成一次并缓存：`createPattern` 的结果可以直接复用，重绘时不必重新画 256×256。
+ */
+function ensureFogMistPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
+  if (fogMistPattern) {
+    return fogMistPattern
+  }
+  if (!fogMistTile) {
+    const size = FOG_TEXTURE_SIZE
+    const canvas = document.createElement('canvas')
+    canvas.width = size
+    canvas.height = size
+    const tile = canvas.getContext('2d')
+    if (!tile) {
+      return null
+    }
+    tile.fillStyle = FOG_HIDDEN_FILL
+    tile.fillRect(0, 0, size, size)
+    const lights: Array<[number, number, number, string]> = [
+      [0.3, 0.28, 0.46, 'rgba(255, 255, 255, 0.5)'],
+      [0.72, 0.36, 0.4, 'rgba(255, 255, 255, 0.38)'],
+      [0.46, 0.74, 0.44, 'rgba(240, 248, 255, 0.34)'],
+      [0.86, 0.82, 0.3, 'rgba(255, 255, 255, 0.26)']
+    ]
+    for (const [cx, cy, radius, color] of lights) {
+      const gradient = tile.createRadialGradient(cx * size, cy * size, 0, cx * size, cy * size, radius * size)
+      gradient.addColorStop(0, color)
+      gradient.addColorStop(1, 'rgba(255, 255, 255, 0)')
+      tile.fillStyle = gradient
+      tile.fillRect(0, 0, size, size)
+    }
+    for (const [cx, cy, radius] of [[0.18, 0.72, 0.42], [0.62, 0.12, 0.36]] as Array<[number, number, number]>) {
+      const gradient = tile.createRadialGradient(cx * size, cy * size, 0, cx * size, cy * size, radius * size)
+      gradient.addColorStop(0, 'rgba(74, 94, 116, 0.26)')
+      gradient.addColorStop(1, 'rgba(74, 94, 116, 0)')
+      tile.fillStyle = gradient
+      tile.fillRect(0, 0, size, size)
+    }
+    fogMistTile = canvas
+  }
+  fogMistPattern = ctx.createPattern(fogMistTile, 'repeat')
+  return fogMistPattern
+}
+
+/**
+ * 在一片雾格上铺「雾」（批次 160 / D176；契约 §150.2 / 业务规则 §91 R2）。
+ *
+ * 两条纪律：
+ * ① **只画在雾格里**：先用整片雾格做一次 clip（所有菱形一次 union，不是逐格 clip——
+ *    逐格 clip 在 6000 格时是明显卡顿），雾贴图再怎么铺也不会漏到旁边的可见格上；
+ *    漏了这条，可见地形上会蒙一层白。
+ * ② **贴图按逻辑坐标平铺**（不是每格一张）：于是雾团跨格连成一片，缩小时只是变淡，
+ *    不会退化成「一格一个圆点」（首版就是这么退化的，实测截图可见）。
+ *
+ * `fillStyle` 由调用方给底色；这里只负责在底色之上叠雾纹理。
+ */
+function drawFogMist(ctx: CanvasRenderingContext2D, cells: Array<[number, number]>): void {
+  if (cells.length === 0) {
+    return
+  }
+  const pattern = ensureFogMistPattern(ctx)
+  if (!pattern) {
+    return
+  }
+  // 贴图按「逻辑像素」缩放：一个瓦片覆盖 FOG_TILE_LOGICAL，与格宽解耦
+  const k = FOG_TILE_LOGICAL / FOG_TEXTURE_SIZE
+  pattern.setTransform(new DOMMatrix([k, 0, 0, k, 0, 0]))
+  ctx.save()
+  ctx.beginPath()
+  for (const [x, y] of cells) {
+    diamondPath(ctx, x, y)
+  }
+  ctx.clip()
+  ctx.globalAlpha = FOG_MIST_TEXTURE_ALPHA
+  ctx.fillStyle = pattern
+  ctx.fillRect(0, 0, logicalWidth.value, logicalHeight.value)
+  ctx.restore()
 }
 
 /** 点是否在某个格子的菱形内（点击复核用）。 */
@@ -621,7 +744,9 @@ function draw(): void {
     }
   }
 
-  // ---- 1b) 未探索格：全黑蒙层（批次 148 / 契约 §140.5；业务规则 §84 R4）----
+  // ---- 1b) 未探索格：**雾**（批次 160 / D176；契约 §150 / 业务规则 §91 R1）----
+  // 与批次 148 的信息量完全一致（这一格的地形 / 建筑 / 角色 / 增减益都不画），只是把
+  // 「纯黑块」换成「有厚度的雾」：先铺雾色底，再逐格叠几团错位的亮雾点。
   if (hiddenCells.length > 0) {
     ctx.fillStyle = FOG_HIDDEN_FILL
     ctx.beginPath()
@@ -629,6 +754,17 @@ function draw(): void {
       diamondPath(ctx, x, y)
     }
     ctx.fill()
+    // 雾边：只描不填，让相邻两格之间有一点层次（否则整片未探索区是一块死板的色板）
+    if (halfW.value >= MIN_FOG_EDGE_HALF_W) {
+      ctx.strokeStyle = FOG_HIDDEN_EDGE
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      for (const [x, y] of hiddenCells) {
+        diamondPath(ctx, x, y)
+      }
+      ctx.stroke()
+    }
+    drawFogMist(ctx, hiddenCells)
   }
 
   // ---- 2) 菱形描边（网格）：halfW 太小就省掉（会糊成一片） ----
@@ -786,7 +922,9 @@ function draw(): void {
     }
   }
 
-  // ---- 6b) 已探索格压暗（批次 148 / 契约 §140.5）：保留地形与建筑轮廓，不画角色与增减益 ----
+  // ---- 6b) 已探索格：**薄雾**（批次 160 / D176；契约 §150 / 业务规则 §91 R1）----
+  // 保留地形与建筑轮廓（不画角色与增减益这一条不变），把原来的「52% 黑压暗」换成半透明雾：
+  // 轮廓仍在，但一眼看得出「这是记忆里的、隔着雾」。
   if (exploredCells.length > 0) {
     ctx.fillStyle = FOG_EXPLORED_FILL
     ctx.beginPath()
@@ -794,6 +932,7 @@ function draw(): void {
       diamondPath(ctx, x, y)
     }
     ctx.fill()
+    drawFogMist(ctx, exploredCells)
   }
 
   // ---- 7) 棋子（按 y 升序，靠前的后画） ----
@@ -1499,6 +1638,7 @@ defineExpose({
         :data-fog-visible-count="fogGrid.visibleCount"
         :data-fog-explored-count="fogGrid.exploredCount"
         :data-fog-hidden-count="fogGrid.hiddenCount"
+        :data-fog-style="fogGrid.enabled ? FOG_STYLE : 'none'"
         :data-entrance-count="entranceCount"
         :data-scale="Math.round(layoutScale * 1e6) / 1e6"
         :data-busy="busy ? '1' : '0'"
@@ -1632,9 +1772,9 @@ defineExpose({
   background: #e9edf2;
 }
 .swatch-fog-explored {
-  background: rgba(11, 17, 32, 0.52);
+  background: linear-gradient(135deg, rgba(122, 146, 168, 0.62), rgba(147, 167, 184, 0.34));
 }
 .swatch-fog-hidden {
-  background: #0b1120;
+  background: linear-gradient(135deg, #93a7b8, #d7e2ec 55%, #93a7b8);
 }
 </style>
