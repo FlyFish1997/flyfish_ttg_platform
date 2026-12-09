@@ -3534,20 +3534,30 @@ public class BattleService {
             explored.add(cell.rowNo() + ":" + cell.colNo());
         }
         com.flyfish.prd.campaign.VisionService.Faction faction = factionOf(actor.characterId());
+        // 已经「走进去过」的完好落位（批次 162）：建筑内外互不可见（§140.2 R3），
+        // 站在室外永远看不见室内——若不给这条，**所有建筑都会变成永远进不去**。
+        // 口径：路径上先经过的**入口格**一旦可见 / 已探索，这栋楼的内部格就视为已知
+        // （从门口往里看的那一眼）；这栋楼之外仍是逐格判。
+        java.util.Set<String> knownBuildings = new java.util.HashSet<>();
         for (var cell : path) {
             if (cell.rowNo() == null || cell.colNo() == null) {
                 continue;
             }
-            if (explored.contains(cell.rowNo() + ":" + cell.colNo())) {
-                continue;
+            String key = cell.rowNo() + ":" + cell.colNo();
+            boolean known = explored.contains(key)
+                    || visionService.isCellVisible(context.campaignId(), context.mapId(), faction,
+                            cell.rowNo(), cell.colNo());
+            com.flyfish.prd.building.BuildingZoneLookup.Zone zone = buildingZoneLookup.zoneAt(
+                    context.campaignId(), context.mapId(), cell.rowNo(), cell.colNo());
+            boolean insideKnownBuilding = zone != null && knownBuildings.contains(zone.mapBuildingId());
+            if (!known && !insideKnownBuilding) {
+                throw new BizException(ErrorCode.MOVE_TO_UNEXPLORED_DENIED,
+                        "不能移动到未探索的区域：路径上的 (" + cell.rowNo() + "," + cell.colNo()
+                                + ") 还没探索过，请先让视野覆盖那里");                              // 40973
             }
-            if (visionService.isCellVisible(context.campaignId(), context.mapId(), faction,
-                    cell.rowNo(), cell.colNo())) {
-                continue;
+            if (known && zone != null && zone.entrance()) {
+                knownBuildings.add(zone.mapBuildingId());
             }
-            throw new BizException(ErrorCode.MOVE_TO_UNEXPLORED_DENIED,
-                    "不能移动到未探索的区域：路径上的 (" + cell.rowNo() + "," + cell.colNo()
-                            + ") 还没探索过，请先让视野覆盖那里");                                  // 40973
         }
     }
 
