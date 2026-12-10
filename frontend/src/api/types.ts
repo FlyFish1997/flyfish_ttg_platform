@@ -1673,6 +1673,8 @@ export interface CampaignBoardView {
    * ⚠️ **可选**：后端字段落地前是 `undefined`，消费方按「没有迷雾」降级，**不要猜**。
    */
   vision?: CampaignBoardVisionView
+  /** 行动者阵营视野（批次 163 / 契约 §153）：桌面预过滤的读点；老后端缺失 → 不预过滤。 */
+  actorVision?: CampaignBoardActorVisionView
 }
 
 /** `/board.vision` 的一行位掩码：`mask` 第 `c` 个字符对应 `colNo = c`，`'1'` = 命中。 */
@@ -1693,6 +1695,44 @@ export interface CampaignBoardVisionView {
   exploredRows: CampaignBoardVisionRowView[]
   /** 店家已开共享的战役角色卡。 */
   sharedCampaignCharacterIds: string[]
+}
+
+/**
+ * `/board.actorVision`：**行动者阵营视野**（批次 163 / 契约 §153）。
+ *
+ * 与 `vision` 的区别：`vision` 是「**看的人**能看见什么」（画迷雾），本块是
+ * 「**动的这个角色**能感知什么」（桌面预过滤：目标候选 / 可达格）。店家视角的 `vision`
+ * 不可用（`enabled = false`），但他代打 NPC 时仍按 NPC 阵营判——所以本块与观看者无关。
+ *
+ * `enabled = false` = 没有可用掩码（无行动者 / 无地图），前端**不得**预过滤。
+ */
+export interface CampaignBoardActorVisionView {
+  /** 这份掩码是给哪个战役角色行算的；没有行动者时为 `null`。 */
+  actorCampaignCharacterId: string | null
+  /** 掩码是否可用；`false` 时两个数组都是空数组。 */
+  enabled: boolean
+  /** `PLAYER` / `NPC`；`enabled = false` 时为 `null`。 */
+  faction: string | null
+  visionRange: number
+  /** 当前阵营视野。 */
+  visibleRows: CampaignBoardVisionRowView[]
+  /** 可走范围 = 探索记忆 ∪ 当前阵营视野（与 `40973` 的判据同口径）。 */
+  exploredRows: CampaignBoardVisionRowView[]
+  /**
+   * 逐目标可见性：**已排除目标自己**。
+   *
+   * 前端**不得**用 `visibleRows` 判断「这个目标看不看得见」：目标自己也是观察者，
+   * 并集掩码里必然包含它的格，那样过滤等于没过滤（批次 162 的后端闸门踩过这一次）。
+   */
+  targets: CampaignBoardTargetVisibilityView[]
+}
+
+/** `/board.actorVision.targets[]` 的一项（批次 163 / 契约 §153.1）。 */
+export interface CampaignBoardTargetVisibilityView {
+  /** 目标的战役角色行 id。 */
+  campaignCharacterId: string
+  /** 除它自己以外的同阵营观察者里，有任何一个看得见它吗；行动者本人恒 `true`。 */
+  visible: boolean
 }
 
 /** `POST /api/campaigns/{id}/vision/explore` 的回执（契约 §140.4）。 */

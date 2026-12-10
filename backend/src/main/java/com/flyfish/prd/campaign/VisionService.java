@@ -120,6 +120,143 @@ public class VisionService {
                 viewerIsHost);
     }
 
+    // ==================== 行动者阵营视野（批次 163 / 契约 §153）====================
+
+    /**
+     * 行动者所属阵营（批次 162 / 契约 §152.1；批次 163 从 BattleService 搬来成为唯一实现）。
+     *
+     * <p>玩家卡 → PLAYER，其余（NPC / 固定物建筑）→ NPC。
+     * 搬过来的理由与 {@code isCellVisible} 一样：桌面预过滤与动作闸门必须用**同一份**阵营判定，
+     * 两份实现迟早会改岔（改了闸门没改桌面 = 又回到「点了必然被拒」）。
+     *
+     * @param characterId 角色卡 id（T_CHARACTER.character_id），不是战役角色行 id
+     */
+    public Faction factionOf(String characterId) {
+        String kind = jdbc.queryForObject(
+                "select character_kind from public.t_character where character_id = ?",
+                String.class, characterId);
+        return CharacterKinds.PLAYER.equals(kind) ? Faction.PLAYER : Faction.NPC;
+    }
+
+    /**
+     * 行动者阵营视野结果（批次 163 / 契约 §153）。
+     *
+     * <p>{@code enabled = false} 表示**没有可用的掩码**（没有行动者 / 没有地图），
+     * 前端此时**不得**预过滤（与「判不了就不判」同一条纪律）。
+     *
+     * @param actorCampaignCharacterId 这份掩码是给哪个行动者算的（回显用）
+     * @param faction                  PLAYER / NPC；enabled = false 时为 null
+     */
+    public record ActorVisionResult(String actorCampaignCharacterId, boolean enabled, String faction,
+                                    int visionRange, List<MaskRow> visibleRows, List<MaskRow> exploredRows,
+                                    List<TargetVisibility> targets) {
+    }
+
+    /**
+     * 一个可交互目标对**行动者阵营**是否可见（批次 163 / 契约 §153）。
+     *
+     * <p>为什么必须逐目标给，不能只用一张掩码：**目标自己也是观察者**。
+     * 批次 162 已经踩过一次（{@code isCellVisible} 的 exclude 参数）——不排除目标，
+     * 任何角色都「看得见自己」，于是「看不见的目标不能交互」对同阵营目标永远放行。
+     * 单张并集掩码里必然包含目标自己的格，前端拿它过滤等于没过滤。
+     *
+     * @param campaignCharacterId 目标的战役角色行 id
+     * @param visible             除它自己以外的同阵营观察者里，有任何一个看得见它吗
+     */
+    public record TargetVisibility(String campaignCharacterId, boolean visible) {
+    }
+
+    /**
+     * 桌面预过滤用的**行动者阵营视野**（批次 163 / 契约 §153）。
+     *
+     * <p>与 {@link #boardVision} 的分工：那个是「**看的人**能看见什么」（画迷雾，玩家口径 + 店家共享），
+     * 这个是「**动的这个角色**能感知什么」（判动作，按阵营并集）。两者判定共用
+     * {@link #visibleCells}，只有观察者集合不同——这正是批次 162 已经定下的两条口径。
+     *
+     * <p>为什么必须由后端给：店家视角 {@code boardVision} 的 {@code enabled = false}（他不画迷雾），
+     * 前端手里就没有任何已探索掩码；而店家**代打 NPC** 同样要过 §152 的闸门。
+     * 所以行动者掩码与「谁在看」无关，恒按行动者阵营算。
+     */
+    @Transactional(readOnly = true)
+    public ActorVisionResult actorBoardVision(String campaignId, String mapId, Integer rowCount, Integer colCount,
+                                              String actorCampaignCharacterId) {
+        if (mapId == null || rowCount == null || colCount == null || rowCount <= 0 || colCount <= 0
+                || actorCampaignCharacterId == null || actorCampaignCharacterId.isBlank()) {
+            return new ActorVisionResult(actorCampaignCharacterId, false, null, DEFAULT_VISION_RANGE,
+                    List.of(), List.of(), List.of());
+        }
+        String characterId = characterIdOfCampaignCharacter(campaignId, actorCampaignCharacterId);
+        if (characterId == null) {
+            // 行动者不是本战役在用卡（脏数据 / 已停用）：不给掩码，前端不预过滤。
+            return new ActorVisionResult(actorCampaignCharacterId, false, null, DEFAULT_VISION_RANGE,
+                    List.of(), List.of(), List.of());
+        }
+        Faction faction = factionOf(characterId);
+        List<Observer> observers = observersOfFaction(campaignId, mapId, faction);
+        Set<Cell> visible = visibleCells(campaignId, mapId, rowCount, colCount, observers);
+        // 与 requireMovePathExplored 同口径：可走 = 探索记忆 ∪ 当前阵营视野。
+        Set<Cell> explored = new HashSet<>(exploredCells(campaignId, mapId));
+        explored.addAll(visible);
+        return new ActorVisionResult(actorCampaignCharacterId, true, faction.name(), DEFAULT_VISION_RANGE,
+                toMaskRows(visible, rowCount, colCount), toMaskRows(explored, rowCount, colCount),
+                targetVisibilities(campaignId, mapId, rowCount, colCount, observers, actorCampaignCharacterId));
+    }
+
+    /**
+     * 逐目标算「行动者阵营看不看得见它」（批次 163 / 契约 §153）。
+     *
+     * <p><b>必须排除目标自己</b>：它也是观察者，不排除就永远看得见（批次 162 已踩过）。
+     * 实现上先按**单个观察者**算一遍可见集（每人只算一次），再对每个目标把「除它自己以外的
+     * 同阵营观察者」并起来看是否命中它的格——不能拿整张并集掩码代替，那里面必然含目标自己的格。
+     *
+     * <p>行动者本人恒为 {@code visible = true}（对自身使用 / 施放恒合法，与后端同口径）。
+     */
+    private List<TargetVisibility> targetVisibilities(String campaignId, String mapId, int rowCount, int colCount,
+                                                      List<Observer> observers, String actorCampaignCharacterId) {
+        Map<String, Set<Cell>> visibleByObserver = new HashMap<>();
+        for (Observer observer : observers) {
+            visibleByObserver.put(observer.campaignCharacterId(),
+                    visibleCells(campaignId, mapId, rowCount, colCount, List.of(observer)));
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "select cc.campaign_character_id, p.row_no, p.col_no"
+                        + " from public.t_campaign_character cc"
+                        + " join public.t_character_position p on p.character_id = cc.character_id"
+                        + "   and p.map_id = ? and p.status = ?"
+                        + " where cc.campaign_id = ? and cc.status = ?",
+                mapId, POSITION_ON_MAP, campaignId, CAMPAIGN_CHARACTER_ACTIVE);
+        List<TargetVisibility> targets = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            String targetId = stringOf(row.get("CAMPAIGN_CHARACTER_ID"));
+            Cell cell = new Cell(numberOf(row.get("ROW_NO")), numberOf(row.get("COL_NO")));
+            if (targetId != null && targetId.equals(actorCampaignCharacterId)) {
+                targets.add(new TargetVisibility(targetId, true));   // 行动者对自己恒合法
+                continue;
+            }
+            boolean seen = false;
+            for (Map.Entry<String, Set<Cell>> entry : visibleByObserver.entrySet()) {
+                if (entry.getKey().equals(targetId)) {
+                    continue;   // 排除目标自己：它就是「永远看得见自己」的来源
+                }
+                if (entry.getValue().contains(cell)) {
+                    seen = true;
+                    break;
+                }
+            }
+            targets.add(new TargetVisibility(targetId, seen));
+        }
+        return targets;
+    }
+
+    /** 战役角色行 id → 角色卡 id；不是本战役在用卡 → null。 */
+    private String characterIdOfCampaignCharacter(String campaignId, String campaignCharacterId) {
+        List<String> rows = jdbc.queryForList(
+                "select character_id from public.t_campaign_character"
+                        + " where campaign_id = ? and campaign_character_id = ? and status = ?",
+                String.class, campaignId, campaignCharacterId, CAMPAIGN_CHARACTER_ACTIVE);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     // ==================== 探索记忆写入 ====================
 
     /**

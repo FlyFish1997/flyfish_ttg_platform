@@ -101,7 +101,14 @@ public final class CampaignBoardDtos {
              * 判定唯一实现在 {@code VisionService}。`cells[]` / `characters[]` / `buildings[]` /
              * `cellBuffs[]` 的形状**全部不变**——本批只做前端滤镜（契约 §140.6）。
              */
-            VisionView vision) {
+            VisionView vision,
+            /**
+             * **行动者阵营视野**（批次 163 / 契约 §153）：桌面目标预过滤与可达格预过滤的读点。
+             *
+             * 与 {@link #vision} 分开两块：{@code vision} 是「看的人能看见什么」（画迷雾），
+             * 本块是「动的这个角色能感知什么」（判动作）。店家视角 {@code vision} 不可用时本块照常有值。
+             */
+            ActorVisionView actorVision) {
     }
 
     /** `/board.vision` 的一行位掩码：第 `c` 个字符对应 `colNo = c`，`'1'` = 命中。 */
@@ -122,6 +129,46 @@ public final class CampaignBoardDtos {
                               * 玩家视角恒为 false。
                               */
                              boolean fogPreview) {
+    }
+
+    /**
+     * **行动者阵营视野**（批次 163 / 契约 §153）：桌面预过滤的读点。
+     *
+     * <p>与 {@link VisionView} 的区别：那个是「**看的人**能看见什么」（画迷雾），
+     * 这个是「**动的这个角色**能感知什么」（判动作）。店家视角的 vision.enabled = false
+     * （不画迷雾），但他**代打 NPC** 时仍要按 NPC 阵营判——所以本块与观看者无关，恒按行动者算。
+     *
+     * <p>{@code enabled = false} = 没有可用掩码（无行动者 / 无地图 / 行动者不是在用卡），
+     * 前端此时**不得**预过滤（后端仍是唯一判定方）。
+     */
+    public record ActorVisionView(
+            /** 这份掩码是给哪个战役角色行算的；没有行动者时为 null。 */
+            String actorCampaignCharacterId,
+            /** 掩码是否可用；false 时两个数组都是空数组。 */
+            boolean enabled,
+            /** PLAYER / NPC；enabled = false 时为 null。 */
+            String faction,
+            int visionRange,
+            /** 当前阵营视野。 */
+            List<VisionRowView> visibleRows,
+            /** 可走范围 = 探索记忆 ∪ 当前阵营视野（与 40973 的判据同口径）。 */
+            List<VisionRowView> exploredRows,
+            /** 逐目标可见性：**已排除目标自己**，前端不得用并集掩码代替（见下）。 */
+            List<TargetVisibilityView> targets) {
+    }
+
+    /**
+     * 一个可交互目标对**行动者阵营**是否可见（批次 163 / 契约 §153.1）。
+     *
+     * <p>为什么不给「一张掩码让前端自己查」：**目标自己也是观察者**，
+     * 并集掩码里必然包含目标自己的格，前端拿它过滤等于没过滤。
+     * 批次 162 的后端闸门就踩过这一次（`isCellVisible` 的不含自己参数）。
+     */
+    public record TargetVisibilityView(
+            /** 目标的战役角色行 id。 */
+            String campaignCharacterId,
+            /** 除它自己以外的同阵营观察者里，有任何一个看得见它吗；行动者本人恒 `true`。 */
+            boolean visible) {
     }
 
     /**

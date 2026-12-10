@@ -3446,12 +3446,9 @@ public class BattleService {
      * 所以先要认出「这个行动者属于哪一边」。
      */
     private com.flyfish.prd.campaign.VisionService.Faction factionOf(String characterId) {
-        String kind = jdbc.queryForObject(
-                "select character_kind from public.t_character where character_id = ?",
-                String.class, characterId);
-        return com.flyfish.prd.character.CharacterKinds.PLAYER.equals(kind)
-                ? com.flyfish.prd.campaign.VisionService.Faction.PLAYER
-                : com.flyfish.prd.campaign.VisionService.Faction.NPC;
+        // 批次 163 / 契约 §153：判定搬进 `VisionService#factionOf` —— 桌面的目标 / 可达格预过滤
+        // 也要认阵营，两份实现迟早会改岔（改了闸门没改桌面 = 又回到「点了必然被拒」）。
+        return visionService.factionOf(characterId);
     }
 
     /**

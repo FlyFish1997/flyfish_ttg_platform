@@ -13,7 +13,7 @@
  * `vision.enabled === false`（主持人视角）时**没有迷雾**：所有格一律按「可见」算，
  * 三个计数分别是 `totalCount / 0 / 0`，渲染器据此不画任何蒙层。
  */
-import type { BoardCanvasVision, BoardFogState } from './boardTypes'
+import type { BoardCanvasActorVision, BoardCanvasVision, BoardFogState } from './boardTypes'
 
 /** 迷雾分类结果：渲染器只读它，不再自己判状态。 */
 export interface VisionGrid {
@@ -58,6 +58,90 @@ function maskInto(target: Set<number>, rows: { rowNo: number; mask: string }[] |
  * @param rowCount 地图行数（`/board` 的 `rowCount`；无图时传 0）。
  * @param colCount 地图列数。
  */
+/**
+ * **行动者阵营视野**的解码（批次 163 / 契约 §153）：桌面预过滤只读它。
+ *
+ * 与 {@link decodeVision} 复用同一套位掩码解码（{@link maskInto}），区别只在语义：
+ *
+ * - `decodeVision`：**看的人**能看见什么（画迷雾，`enabled = false` = 主持人无雾）；
+ * - `decodeActorVision`：**动的这个角色**能感知什么（判动作，`enabled = false` = 无掩码 → **不预过滤**）。
+ *
+ * `enabled = false` 时必须返回「全部放行」而不是「全部拦死」：后端仍是唯一判定方，
+ * 前端拿不到掩码就不该自己编规则（与后端「判不了就不判」同一条纪律）。
+ */
+/** 逐目标可见性查询（批次 163 / 契约 §153.1）。 */
+export interface ActorTargetVisibility {
+  /** `false` = 没有可用掩码（无行动者 / 老后端）→ 调用方**不得**预过滤。 */
+  enabled: boolean
+  /** 这个目标对行动者阵营看得见吗；未知目标按**放行**（判不了就不拦）。 */
+  isTargetVisible(campaignCharacterId: string | null | undefined): boolean
+}
+
+export function decodeTargetVisibility(
+  actorVision: BoardCanvasActorVision | null | undefined,
+): ActorTargetVisibility {
+  const enabled = !!actorVision && actorVision.enabled === true
+  if (!enabled) {
+    return { enabled: false, isTargetVisible: () => true }
+  }
+  const byId = new Map<string, boolean>()
+  for (const target of actorVision?.targets ?? []) {
+    byId.set(target.campaignCharacterId, !!target.visible)
+  }
+  return {
+    enabled: true,
+    // 未知目标（不在 targets 里，例如没有本图位置行）按放行：与后端「判不了就不判」同口径。
+    isTargetVisible: (campaignCharacterId) =>
+      !campaignCharacterId ? true : (byId.get(campaignCharacterId) ?? true),
+  }
+}
+
+export function decodeActorVision(
+  actorVision: BoardCanvasActorVision | null | undefined,
+  rowCount: number,
+  colCount: number,
+): ActorVisionGrid {
+  const rows = Number.isFinite(rowCount) && rowCount > 0 ? Math.floor(rowCount) : 0
+  const cols = Number.isFinite(colCount) && colCount > 0 ? Math.floor(colCount) : 0
+  const enabled = !!actorVision && actorVision.enabled === true
+  if (!enabled) {
+    return { enabled: false, stateAt: () => 2, isVisible: () => true, isTraversable: () => true }
+  }
+  const visible = new Set<number>()
+  const explored = new Set<number>()
+  maskInto(visible, actorVision?.visibleRows)
+  maskInto(explored, actorVision?.exploredRows)
+  const stateAt = (rowNo: number, colNo: number): BoardFogState => {
+    if (rowNo < 0 || colNo < 0 || rowNo >= rows || colNo >= cols) {
+      return 0
+    }
+    const key = cellKey(rowNo, colNo)
+    if (visible.has(key)) {
+      return 2
+    }
+    return explored.has(key) ? 1 : 0
+  }
+  return {
+    enabled: true,
+    stateAt,
+    isVisible: (rowNo: number, colNo: number) => stateAt(rowNo, colNo) === 2,
+    // 可走 = 探索记忆 ∪ 当前阵营视野（与后端 requireMovePathExplored 逐字同口径）
+    isTraversable: (rowNo: number, colNo: number) => stateAt(rowNo, colNo) > 0,
+  }
+}
+
+/** 行动者阵营视野的分类结果：只回答「能不能看见 / 能不能走」，不参与绘制。 */
+export interface ActorVisionGrid {
+  /** `false` = 没有掩码（无行动者 / 老后端）→ 调用方**不得**预过滤。 */
+  enabled: boolean
+  /** 三态：`2` 可见 / `1` 已探索 / `0` 未探索。 */
+  stateAt(rowNo: number, colNo: number): BoardFogState
+  /** `stateAt === 2`：目标不在可见格内就不列进候选（后端 40972）。 */
+  isVisible(rowNo: number, colNo: number): boolean
+  /** `stateAt > 0`：未探索格不能走（后端 40973）。 */
+  isTraversable(rowNo: number, colNo: number): boolean
+}
+
 export function decodeVision(
   vision: BoardCanvasVision | null | undefined,
   rowCount: number,

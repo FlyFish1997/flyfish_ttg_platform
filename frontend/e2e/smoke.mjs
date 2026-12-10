@@ -27307,6 +27307,219 @@ await check(
   }
 )
 
+// =====================================================================================
+// 第 160 条（批次 163 / 契约 §153）：视野闸门的**桌面预过滤**
+//
+// 批次 162 只做了后端闸门，契约 §152.5 明写「前端未做预过滤」。本批补界面侧，本条钉三件事：
+//   ① `/board.actorVision` 有值且与 `vision` 分开（店主 vision 不可用、actorVision 可用）；
+//   ② 看不见的目标**不列进下拉**（不是点了才报错）；
+//   ③ 全雾格不给走（可达格不含未探索格），且点上去给的是「未探索」这句提示。
+//
+// 为什么必须真浏览器：②③ 是**界面行为**，接口断言看不到「下拉里有没有那一项」。
+// =====================================================================================
+await check('批次163：桌面预过滤——看不见的目标不进下拉 / 未探索格不给走 / 店主代打仍按行动者阵营取掩码（§153）', async () => {
+  await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' }).catch(() => undefined)
+  await ensureShopSession()
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: 'B163预过滤剧本_' + suffix,
+    chapterName: 'B163预过滤章节_' + suffix,
+    campaignName: 'B163预过滤战役_' + suffix,
+    mapName: 'B163预过滤地图_' + suffix,
+    rowCount: 9,
+    colCount: 9
+  })
+  must(!!fresh.campaignId && !!fresh.mapId, '本轮战役 / 9×9 图应已建好：' + JSON.stringify(fresh))
+
+  const maskCount = (rows) => {
+    let count = 0
+    for (const row of rows ?? []) {
+      for (const ch of String(row.mask ?? '')) if (ch === '1') count += 1
+    }
+    return count
+  }
+  const maskAt = (rows, rowNo, colNo) => {
+    const row = (rows ?? []).find((r) => Number(r.rowNo) === rowNo)
+    if (!row) return '0'
+    return String(row.mask ?? '')[colNo] ?? '0'
+  }
+
+  // ---------- ① 两个角色：行动者 (0,0)、远目标 (8,8) ----------
+  // 视野 5：行动者看得见 (0..5, 0..5)；(8,8) 距离 8，既不在视野也不在记忆里。
+  // 等级 10 + 敏捷 4 → 体力上限 = 10 × 2 + 4 = 24（够走一段，可达格断言才有意义）
+  const actorId = await b31CreateNpc('B163行动者_' + suffix, {
+    level: 10, strength: 2, constitution: 2, spirit: 2, agility: 4, charm: 2
+  })
+  // ⚠️ 顺序很重要：物品要在**拉进战役之前**发好。NPC 的物品在战役内读的是**镜像副本**
+  // （D161 / 契约 §130），拉卡之后再发的物品不进镜像，攻击面板会看到「没武器」。
+
+  const farId = await b31CreateNpc('B163远目标_' + suffix, {
+    strength: 2, constitution: 2, spirit: 2, agility: 1, charm: 2
+  })
+
+  // 近目标 (0,3)：在行动者视野内、也在攻击距离 8 内。有它攻击面板才可用，
+  // 这样断言的才是「下拉里**缺了**远处那个」，而不是「按钮压根不可用」。
+  const nearId = await b31CreateNpc('B163近目标_' + suffix, {
+    strength: 2, constitution: 2, spirit: 2, agility: 1, charm: 2
+  })
+
+  // 给行动者一把 attack_range = 8 的武器 + 一个背包（40013 要求先有包）并装上：
+  // 让「距离闸」放行，只剩视野闸说话。用店主自己的物品定义接口（批次 48 起写端点对 SHOP 开放）。
+  // 用店主自己的物品定义接口（批次 48 起写端点对 SHOP 开放）。
+  const weapon = await b31Ok(page, '/api/items', 'POST', {
+    itemName: 'B163远射武器_' + suffix,
+    itemType: 'WEAPON',
+    isCurrency: 0,
+    armorPart: null,
+    volume: 1,
+    capacity: null,
+    itemDesc: null,
+    effectDesc: null,
+    stackable: 0,
+    weaponDamage: 3,
+    attackRange: 8,
+    effects: []
+  }, '建远射武器')
+  // 契约 §26.2 / 后端 40013：非背包类物品必须先有背包才能散放，所以先给一个背包。
+  const backpack = await b31Ok(page, '/api/items', 'POST', {
+    itemName: 'B163背包_' + suffix,
+    itemType: 'BACKPACK',
+    isCurrency: 0,
+    armorPart: null,
+    volume: 1,
+    capacity: 20,
+    itemDesc: null,
+    effectDesc: null,
+    stackable: 0,
+    weaponDamage: 0,
+    attackRange: null,
+    effects: []
+  }, '建背包')
+  const givenBackpack = await b31Ok(page, `/api/characters/${actorId}/items`, 'POST',
+    { itemId: backpack.itemId, quantity: 1 }, '把背包发给行动者')
+  await b31Ok(page, `/api/characters/${actorId}/items/${givenBackpack.characterItemId}/equip`, 'POST',
+    { equipSlot: 'BACKPACK' }, '装备背包')
+  const givenWeapon = await b31Ok(page, `/api/characters/${actorId}/items`, 'POST',
+    { itemId: weapon.itemId, quantity: 1 }, '把武器发给行动者')
+  await b31Ok(page, `/api/characters/${actorId}/items/${givenWeapon.characterItemId}/equip`, 'POST',
+    { equipSlot: 'RIGHT_HAND' }, '装备远射武器')
+
+  // 装备齐了再拉卡进战役（顺序见上），落位：行动者 (0,0) / 近目标 (0,3) / 远目标 (8,8)
+  const actorCc = await b31PlaceCard(page, fresh.campaignId, actorId, 'B163 行动者')
+  await b31Ok(page, `/api/characters/${actorId}/position`, 'PUT',
+    { mapId: fresh.mapId, rowNo: 0, colNo: 0 }, '行动者放到 (0,0)')
+  const nearCc = await b31PlaceCard(page, fresh.campaignId, nearId, 'B163 近目标')
+  await b31Ok(page, `/api/characters/${nearId}/position`, 'PUT',
+    { mapId: fresh.mapId, rowNo: 0, colNo: 3 }, '近目标放到 (0,3)')
+  const farCc = await b31PlaceCard(page, fresh.campaignId, farId, 'B163 远目标')
+  // (8,8)：距行动者 8 格 —— **攻击距离够（武器 8）、视野不够（视野 5）**。
+  await b31Ok(page, `/api/characters/${farId}/position`, 'PUT',
+    { mapId: fresh.mapId, rowNo: 8, colNo: 8 }, '远目标放到 (8,8)')
+
+  // 「开始战役」是 ONGOING 的前置（PREPARING 会被 40902 拒），所以先开一场并开始。
+  const openedSession = await b31Ok(page, `/api/campaigns/${fresh.campaignId}/sessions`, 'POST',
+    { plannedStartAt: null, plannedEndAt: null }, '开一场')
+  await b31Ok(page, `/api/sessions/${openedSession.sessionId}/start`, 'POST', undefined, '开始这场')
+  // 结算行动顺序：敏捷 4 > 1 → 行动者（店家 NPC）是第一行动者
+  const initiative = await b31Ok(page, `/api/campaigns/${fresh.campaignId}/initiative`, 'POST', undefined, '结算行动顺序')
+  must(initiative.currentActorCampaignCharacterId === actorCc,
+    '结算后当前行动者应是敏捷更高的 B163 行动者：实际 ' + JSON.stringify(initiative.currentActorCampaignCharacterId))
+
+  // ---------- ② 店主视角：vision 不可用，actorVision 可用（这是本批最容易被偷懒写错的一条） ----------
+  const hostBoard = await b49Board(fresh.campaignId)
+  must(hostBoard.vision && hostBoard.vision.enabled === false,
+    '店主不画迷雾（批次 148 口径不变）：' + JSON.stringify(hostBoard.vision))
+  const actorVision = hostBoard.actorVision
+  must(!!actorVision, '/board 必须带 actorVision 块（批次 163 / 契约 §153）')
+  must(actorVision.enabled === true,
+    '店主代打要用行动者掩码，actorVision.enabled 必须为 true：' + JSON.stringify(actorVision))
+  must(actorVision.actorCampaignCharacterId === actorCc,
+    'actorVision 应归属于当前行动者：实际 ' + JSON.stringify(actorVision.actorCampaignCharacterId))
+  must(actorVision.faction === 'NPC', 'NPC 卡的阵营应为 NPC：实际 ' + JSON.stringify(actorVision.faction))
+  // 注意：`visibleRows` 是**整个阵营的并集**，不是行动者一个人的视野——
+  // 所以这里只断言「行动者所在区块可见」，不断言总格数（总格数随阵营其它观察者变化）。
+  must(maskCount(actorVision.visibleRows) >= 36,
+    '行动者视野 5 至少覆盖 6×6 = 36 格：实际 ' + maskCount(actorVision.visibleRows))
+  // (8,0)：距行动者 8 格、距远目标也是 8 格 —— 两个观察者都看不到，也没探索过。
+  // 不能拿 (8,8) 断言：那是**远目标自己站的格**，它也是观察者，并集掩码里必然有它。
+  must(maskAt(actorVision.exploredRows, 8, 0) === '0',
+    '(8,0) 两个观察者都看不到且从未探索，必须不在可走范围里（否则可达格会把全雾区画成绿色）')
+  must(maskAt(actorVision.visibleRows, 0, 5) === '1', '(0,5) 距离 5 应在视野内（正控）')
+  // **必须查 targets[] 而不是查掩码**：目标自己也是观察者，并集掩码里必然有它的格。
+  const targetVisible = (campaignCharacterId) => {
+    const hit = (actorVision.targets ?? []).find((t) => t.campaignCharacterId === campaignCharacterId)
+    return hit ? hit.visible === true : null
+  }
+  must(!!actorVision.targets, '/board.actorVision 必须带 targets[]（契约 §153.1）')
+  must(targetVisible(actorCc) === true, '行动者对自己恒可行（对自身恒合法）：' + JSON.stringify(actorVision.targets))
+  must(targetVisible(farCc) === false,
+    '8 格外的目标必须判为不可见（查 targets[]，不是查掩码）：' + JSON.stringify(actorVision.targets))
+
+  // ---------- ③ 界面上：**距离够但看不见**的目标不列进攻击下拉 ----------
+  // 行动者持 attack_range 7 的武器、目标在 6 格外：批次 162 之前它会被列出来（点了才报 40972），
+  // 现在必须**列不出来**。这是本批最核心的界面判据。
+  await page.goto(`${BASE}/campaigns/${fresh.campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  await page.locator('[data-testid="board-attack-button"]').click()
+  const attackTarget = page.locator('[data-testid="board-attack-target"]')
+  await attackTarget.waitFor({ state: 'visible', timeout: 15000 })
+  const attackOptions = await selectOptionTexts(page, attackTarget)
+  must(
+    attackOptions.some((t) => t.includes('B163近目标_' + suffix)),
+    '视野内的近目标必须在攻击下拉里（正控：证明下面那条不是「下拉永远是空的」）：实际 ' + JSON.stringify(attackOptions)
+  )
+  must(
+    !attackOptions.some((t) => t.includes('B163远目标_' + suffix)),
+    '看不见的远目标不得列进攻击下拉（后端会 40972，前端不该让人点了才知道）：实际 ' + JSON.stringify(attackOptions)
+  )
+
+  // ---------- ④ 界面上：全雾格不给走 ----------
+  await page.locator('[data-testid="board-move-button"]').click()
+  const reachableCount = Number(await page.locator('[data-testid="board-reachable-count"]').innerText())
+  must(Number.isFinite(reachableCount), '移动模式应显示可达格数量：实际 ' + reachableCount)
+  // 视野 5 的 6×6 区块去掉起点 = 35 格；再扣掉站在 (8,8) 的远目标（它不在可达范围内，无所谓）。
+  // 关键判据不是精确数字，而是「不含未探索格」：9×9 = 81 格，可达必然远小于 80。
+  // 可达格必须落在**可见 / 已探索**范围内（两人视野并集，所以上限取掩码计数而不是 36），
+  // 同时不能覆盖全图：9×9 = 81 格，若整片都绿就说明没在按视野过滤。
+  const visibleCount = maskCount(actorVision.visibleRows)
+  must(reachableCount > 0 && reachableCount <= visibleCount && reachableCount < 81,
+    `可达格只应覆盖可见范围（≤ ${visibleCount} 格），不得把全雾区画成绿色：实际 ${reachableCount}`)
+
+  // 点一个全雾格（8,0）：应看到「未探索」这句提示，而不是笼统的「没有可通行路径」
+  const canvasParams = await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="campaign-board-canvas"]')
+    if (!el) return null
+    return {
+      originX: Number(el.dataset.originX),
+      originY: Number(el.dataset.originY),
+      halfW: Number(el.dataset.halfW),
+      halfH: Number(el.dataset.halfH)
+    }
+  })
+  must(!!canvasParams && Number.isFinite(canvasParams.halfW), '2D 画布应公布等距投影参数（批次 49 起的只读标尺）')
+  const canvasBox = await page.locator('[data-testid="campaign-board-canvas"]').boundingBox()
+  must(!!canvasBox, '应能读到画布的位置与尺寸')
+  const cellCenter = (rowNo, colNo) => ({
+    x: canvasBox.x + canvasParams.originX + (colNo - rowNo) * canvasParams.halfW,
+    y: canvasBox.y + canvasParams.originY + (colNo + rowNo) * canvasParams.halfH
+  })
+  // (8,0)：距行动者 8 格，既不在视野也不在记忆里 → 全雾，必须给「未探索」提示
+  const unexplored = cellCenter(8, 0)
+  await page.mouse.click(unexplored.x, unexplored.y)
+  const toast = page.locator('.el-message')
+  await toast.first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => undefined)
+  const toastText = ((await toast.first().innerText().catch(() => '')) ?? '').trim()
+  must(
+    toastText.includes('未探索'),
+    '点全雾格应提示「不能走到未探索的区域」（批次 163 新增文案；不是笼统的「没有可通行路径」）：实际「' + toastText + '」'
+  )
+
+  await page.screenshot({ path: path.join(OUT, '160-b163-vision-prefilter.png') })
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, '视野预过滤链路不该有未捕获异常：' + errs.join(' | '))
+})
+
 await aiStub.close()
 
 await browser.close()

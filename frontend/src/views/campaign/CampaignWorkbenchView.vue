@@ -48,10 +48,12 @@ import type {
   BoardCanvasBuilding,
   BoardCanvasCell,
   BoardCanvasToken,
+  BoardCanvasActorVision,
   BoardCanvasVision,
   BoardContextTarget
 } from '../../components/campaign/boardTypes'
 import { cellKey, chebyshev, findPath, reachableCells } from './boardLogic'
+import { decodeActorVision, decodeTargetVisibility } from '../../components/campaign/visionFog'
 import type { PathStep } from './boardLogic'
 // 批次 76 / 契约 §2：「该格增减益」的效果摘要与类别中文复用增减益模块的同一份口径
 // （`effectTarget = ATTR` 显示属性名、否则显示目标名——各写一遍必然打脸）。
@@ -1254,6 +1256,32 @@ const canvasBuildings = computed<BoardCanvasBuilding[]>(() => board.value?.build
 const canvasVision = computed<BoardCanvasVision | null>(() => board.value?.vision ?? null)
 
 /**
+ * **行动者阵营视野**（批次 163 / 契约 §153）：桌面预过滤的**唯一**读点。
+ *
+ * 为什么不复用 `canvasVision`：那个是「看的人能看见什么」——主持人视角根本没有掩码
+ * （`enabled = false`，他不画迷雾），可他**代打 NPC** 时仍要过 §152 的闸门。
+ * `enabled = false`（无行动者 / 老后端）时两个 `is*` 恒返回 `true`，等于不预过滤。
+ */
+const actorVisionGrid = computed(() =>
+  decodeActorVision(
+    (board.value?.actorVision as unknown as BoardCanvasActorVision | undefined) ?? null,
+    rowCount.value,
+    colCount.value
+  )
+)
+
+/**
+ * **逐目标可见性**（批次 163 / 契约 §153.1）：判「能不能交互」只看它。
+ *
+ * 为什么不用 `actorVisionGrid.isVisible(row, col)`：**目标自己也是观察者**，
+ * 并集掩码里必然包含它的格——拿掩码判等于没判（批次 162 的后端闸门正是踩了这个坑）。
+ * 所以后端逐目标算好（已排除自己），前端只查表。
+ */
+const targetVisibility = computed(() =>
+  decodeTargetVisibility((board.value?.actorVision as unknown as BoardCanvasActorVision | undefined) ?? null)
+)
+
+/**
  * 主持区「视野共享」面板的行（批次 148 / 契约 §140.4；业务规则 §84 R2）：本战役的 NPC 与固定物建筑。
  * 玩家卡不出现在这里（服务端对玩家卡开共享回 `40000`）。
  */
@@ -1394,6 +1422,94 @@ const travelCells = computed<BoardCanvasCell[]>(() =>
  * 战斗内与战斗外都是**同一条位置行、同一列体力**（§54.7 没给战斗内体力另一套算法），
  * 所以两处共用一个输入——两套口径就是两个真源。
  */
+/**
+ * 移动时**硬性进不去**的格（批次 163 / 契约 §153 起把「未探索」也并进来）。
+ *
+ * 两类：
+ * 1. 别的角色站着（同格互斥 `40913`）；
+ * 2. **未探索格**（`40973`）——用户在 2026-12-10 追加确认「整条路径都要判」，
+ *    已探索但当前不可见的可以走。
+ *
+ * **建筑例外必须在这里复刻**：建筑内外互不可见（§84 R3），纯按视野判会让任何建筑都进不去。
+ * 后端口径（§152.2）：路径上先经过的**入口格**已知时，这栋楼的内部格视为已知。
+ * 前端可达集是「从起点一步之内的松弛」，所以这里用更保守的等价实现：
+ * **入口格可走，且入口所在那一栋的内部格整栋放行**——起点在楼内时也整栋放行。
+ * 宁可多高亮（后端会拒）也不要在界面上把合法的进门路抹掉（批次 162 冒烟就是栽在这）。
+ */
+const moveBlockedKeys = computed<Set<string>>(() => {
+  const blocked = new Set(occupiedKeys.value)
+  if (!actorVisionGrid.value.enabled) {
+    return blocked
+  }
+  for (let rowNo = 0; rowNo < rowCount.value; rowNo++) {
+    for (let colNo = 0; colNo < colCount.value; colNo++) {
+      if (!moveCellKnown(rowNo, colNo)) {
+        blocked.add(cellKey(rowNo, colNo))
+      }
+    }
+  }
+  return blocked
+})
+
+/**
+ * 这一格对**移动**算不算「已知」（可走）：当前阵营视野 / 探索记忆，**或**建筑例外放行。
+ *
+ * 可达格、寻路、以及「点了一格先给什么提示」三处共用它——三处各写一套必然出现
+ * 「可达格说能走、点了说没路」这种自相矛盾的界面。
+ */
+function moveCellKnown(rowNo: number, colNo: number): boolean {
+  if (actorVisionGrid.value.isTraversable(rowNo, colNo)) {
+    return true
+  }
+  return moveKnownBuildings.value.has(cellKey(rowNo, colNo))
+}
+
+/**
+ * 建筑例外放行的格（批次 163 / 契约 §153.3；与 §152.2 的例外同一条）。
+ *
+ * 建筑内外互不可见（§84 R3），纯按视野判会让**任何建筑都进不去**（批次 162 冒烟栽过）。
+ * 后端的例外按**路径顺序**判；前端可达集是松弛算法、没有「路径顺序」概念，所以用等价的保守口径：
+ * **已知入口所在的那一栋楼，内部格整栋放行**；行动者本身站在楼里时，那一栋也整栋放行。
+ */
+const moveKnownBuildings = computed<Set<string>>(() => {
+  const allowed = new Set<string>()
+  const buildingOf = new Map<string, { id: string; entrance: boolean }>()
+  for (const building of canvasBuildings.value) {
+    for (const cell of building.cells ?? []) {
+      buildingOf.set(cellKey(cell.rowNo, cell.colNo), {
+        id: building.mapBuildingId,
+        entrance: cell.isEntrance === 1
+      })
+    }
+  }
+  if (!actorVisionGrid.value.enabled || buildingOf.size === 0) {
+    return allowed
+  }
+  const known = new Set<string>()
+  for (const [key, info] of buildingOf) {
+    if (!info.entrance) {
+      continue
+    }
+    const parts = key.split(':')
+    if (actorVisionGrid.value.isTraversable(Number(parts[0]), Number(parts[1]))) {
+      known.add(info.id)
+    }
+  }
+  const actorPos = moverPosition.value
+  if (typeof actorPos.rowNo === 'number' && typeof actorPos.colNo === 'number') {
+    const here = buildingOf.get(cellKey(actorPos.rowNo, actorPos.colNo))
+    if (here) {
+      known.add(here.id)
+    }
+  }
+  for (const [key, info] of buildingOf) {
+    if (known.has(info.id)) {
+      allowed.add(key)
+    }
+  }
+  return allowed
+})
+
 const reachable = computed(() => {
   const empty = { keys: new Set<string>(), list: [] as Array<{ rowNo: number; colNo: number; cost: number }> }
   if (mode.value !== 'move') {
@@ -1414,7 +1530,9 @@ const reachable = computed(() => {
     startRow: pos.rowNo,
     startCol: pos.colNo,
     stamina,
-    blocked: occupiedKeys.value,
+    // 批次 163 / 契约 §153：未探索格也算「进不去」——它们会触发后端 40973，
+    // 所以并进同一个 blocked 集（可达格与「点了必然被拒」不再各说一套）。
+    blocked: moveBlockedKeys.value,
     // 批次 122：可达集也不能高亮「从入口以外进出建筑」的格
     buildings: canvasBuildings.value
   })
@@ -1540,8 +1658,16 @@ const actorBuildingZone = computed<{ mapBuildingId: string; entrance: boolean } 
  * - 建筑内：只允许本建筑的格子；
  * - 入口格：本建筑格 ∪ 切比雪夫 ≤ 1 且不属于任何完好建筑的格子（建筑外邻格）。
  */
+/**
+ * 能否与某个对象交互（距离之外的**非距离**规则合集，批次 149 / 163）。
+ *
+ * @param rowNo / colNo              目标所在格（`null` = 目标没有位置行）
+ * @param targetMapId                目标当前地图
+ * @param targetCampaignCharacterId  目标的战役角色行 id（判视野时要排除它自己）
+ */
 function interactionAllowed(rowNo: number | null, colNo: number | null,
-                            targetMapId?: string | null): boolean {
+                            targetMapId?: string | null,
+                            targetCampaignCharacterId?: string | null): boolean {
   // 规则 3（2026-11-28）：行动者 / 目标**当前所在地图**不是桌面这张图 → 不可交互
   //（切到别的图只能查看；后端同样回 40949）。
   const actorChar = panelActor.value
@@ -1558,6 +1684,12 @@ function interactionAllowed(rowNo: number | null, colNo: number | null,
   // 目标没有位置行 → 判不了不判（与后端同口径；跨图由后端按「别的图有 ON_MAP」判定）。
   if (rowNo === null || colNo === null) {
     return true
+  }
+  // **视野闸门的桌面预过滤**（批次 163 / 契约 §153；用户 2026-12-10 口径）：
+  // 看不见的对象不列进候选。后端仍会 40972 —— 这里只是不把注定被拒的目标摆出来。
+  // 目标 = 行动者自己恒放行（后端同样跳过，「对自身使用 / 施放恒合法」）。
+  if (!targetVisibility.value.isTargetVisible(targetCampaignCharacterId)) {
+    return false
   }
   const zone = actorBuildingZone.value
   const target = buildingAt(rowNo, colNo)
@@ -1879,7 +2011,7 @@ const itemTargetCandidates = computed<TargetCandidate[]>(() => {
   // `?? 1` 只在 null / undefined 生效：定义读不到才按「空 = 1」，0 必须原样进过滤
   const range = itemUseRange.value ?? 1
   return targetPool.value.filter(
-    (char) => withinRange(char, range) && interactionAllowed(char.rowNo, char.colNo, char.mapId)
+    (char) => withinRange(char, range) && interactionAllowed(char.rowNo, char.colNo, char.mapId, char.campaignCharacterId)
   )
 })
 
@@ -1891,7 +2023,7 @@ const skillTargetCandidates = computed<TargetCandidate[]>(() => {
   // 同上：`?? 1` 只在 null / undefined 生效，0 原样进过滤
   const range = skillUseRange.value ?? 1
   return targetPool.value.filter(
-    (char) => withinRange(char, range) && interactionAllowed(char.rowNo, char.colNo, char.mapId)
+    (char) => withinRange(char, range) && interactionAllowed(char.rowNo, char.colNo, char.mapId, char.campaignCharacterId)
   )
 })
 
@@ -1909,7 +2041,7 @@ const sayTargetCandidates = computed<TargetCandidate[]>(() => {
       // （D162，契约 §132）：固定物建筑不可被对话 —— 后端 40967，前端不列进候选。
       char.characterKind !== 'FIXED_BUILDING' &&
       withinRange(char, 1) &&
-      interactionAllowed(char.rowNo, char.colNo, char.mapId)
+      interactionAllowed(char.rowNo, char.colNo, char.mapId, char.campaignCharacterId)
   )
 })
 
@@ -1938,7 +2070,7 @@ const attackTargetCandidates = computed<TargetCandidate[]>(() => {
     (char) =>
       char.campaignCharacterId !== selfId &&
       withinRange(char, range) &&
-      interactionAllowed(char.rowNo, char.colNo, char.mapId)
+      interactionAllowed(char.rowNo, char.colNo, char.mapId, char.campaignCharacterId)
   )
 })
 
@@ -3313,6 +3445,13 @@ function prepareMove(rowNo: number, colNo: number): void {
     ElMessage.info(`行动者已经站在 (${rowNo}, ${colNo}) 这一格`)
     return
   }
+  // （批次 163 / 契约 §153）**全雾格**先单独说清楚：后端会回 40973，
+  // 文案必须与「没有可通行路径 / 被角色挡住」分开，否则用户不知道该先开视野。
+  if (actorVisionGrid.value.enabled && !moveCellKnown(rowNo, colNo)) {
+    pendingMove.value = null
+    ElMessage.warning(`不能走到未探索的区域：(${rowNo}, ${colNo}) 还没见过，先让视野覆盖那里。`)
+    return
+  }
   const stamina = actorStamina.value
   if (stamina === null) {
     ElMessage.warning('读不到剩余体力，无法预览移动路径；点「刷新」后重试。')
@@ -3330,7 +3469,8 @@ function prepareMove(rowNo: number, colNo: number): void {
     startCol: pos.colNo,
     targetRow: rowNo,
     targetCol: colNo,
-    blocked: occupiedKeys.value,
+    // 批次 163 / 契约 §153：未探索格也进 blocked（后端 40973），与可达格同一个入参
+    blocked: moveBlockedKeys.value,
     // 批次 122：路径必须从出入口进出建筑（与后端 40909 / 40910 / 40911 同口径）
     buildings: canvasBuildings.value
   })

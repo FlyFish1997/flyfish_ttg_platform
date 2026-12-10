@@ -249,7 +249,9 @@ public class CampaignBoardService {
                 mapSource,
                 // （D167 / 契约 §140.3）视野块：玩家给掩码表，主持人 enabled = false
                 // （批次 161 / 契约 §151）主持人可开「雾预览」，按玩家口径算一遍给自己看
-                visionOf(campaign, viewerId, map, cells, fogPreview));
+                visionOf(campaign, viewerId, map, cells, fogPreview),
+                // （批次 163 / 契约 §153）行动者阵营视野：桌面预过滤的读点（与观看者无关）
+                actorVisionOf(campaign.campaignId(), map, currentActorCampaignCharacterId));
     }
 
     /**
@@ -272,6 +274,30 @@ public class CampaignBoardService {
                 result.exploredRows().stream()
                         .map(row -> new CampaignBoardDtos.VisionRowView(row.rowNo(), row.mask())).toList(),
                 result.sharedCampaignCharacterIds(), result.fogPreview());
+    }
+
+    /**
+     * （批次 163 / 契约 §153）行动者阵营视野：判定全部委托 {@code VisionService#actorBoardVision}。
+     *
+     * <p>为什么不复用上面的 {@code vision} 块：那块是「看的人能看见什么」，店家视角直接
+     * {@code enabled = false}（不画迷雾）——但店家**代打**时仍要按被操作角色的阵营判。
+     * 两块各算各的，判定规则仍是同一份（{@code VisionService#visibleCells}）。
+     */
+    private CampaignBoardDtos.ActorVisionView actorVisionOf(String campaignId, MapRef map,
+                                                          String actorCampaignCharacterId) {
+        com.flyfish.prd.campaign.VisionService.ActorVisionResult result = visionService.actorBoardVision(
+                campaignId, map == null ? null : map.mapId(),
+                map == null ? null : map.rowCount(), map == null ? null : map.colCount(),
+                actorCampaignCharacterId);
+        return new CampaignBoardDtos.ActorVisionView(result.actorCampaignCharacterId(), result.enabled(),
+                result.faction(), result.visionRange(),
+                result.visibleRows().stream()
+                        .map(row -> new CampaignBoardDtos.VisionRowView(row.rowNo(), row.mask())).toList(),
+                result.exploredRows().stream()
+                        .map(row -> new CampaignBoardDtos.VisionRowView(row.rowNo(), row.mask())).toList(),
+                result.targets().stream()
+                        .map(target -> new CampaignBoardDtos.TargetVisibilityView(
+                                target.campaignCharacterId(), target.visible())).toList());
     }
 
     // ---------- 权限 ----------

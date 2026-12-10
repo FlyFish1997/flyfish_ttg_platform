@@ -122,3 +122,26 @@ export interface BoardCanvasVision {
    */
   fogPreview?: boolean
 }
+
+/**
+ * `/board.actorVision`：**行动者阵营视野**（批次 163 / 契约 §153）。
+ *
+ * 与 {@link BoardCanvasVision} 分开两块：那个是「看的人能看见什么」（画迷雾），
+ * 这个是「动的这个角色能感知什么」（桌面预过滤）。`enabled = false` = 没有掩码 → 不预过滤。
+ */
+export interface BoardCanvasActorVision {
+  actorCampaignCharacterId: string | null
+  enabled: boolean
+  faction: string | null
+  visionRange: number
+  visibleRows: BoardCanvasVisionRow[]
+  exploredRows: BoardCanvasVisionRow[]
+  /** 逐目标可见性（已排除目标自己）；前端只认它判「能不能交互」。 */
+  targets: BoardCanvasTargetVisibility[]
+}
+
+/** `/board.actorVision.targets[]` 的一项。 */
+export interface BoardCanvasTargetVisibility {
+  campaignCharacterId: string
+  visible: boolean
+}
