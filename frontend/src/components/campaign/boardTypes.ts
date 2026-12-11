@@ -145,3 +145,18 @@ export interface BoardCanvasTargetVisibility {
   campaignCharacterId: string
   visible: boolean
 }
+
+/**
+ * 「点位选择器」的**预览角色**（批次 164 / 用户 2026-12-11 第 1 条）。
+ *
+ * 用户原话：「新角色落位时，点击具体位置，应将角色立绘显示在具体位置上，便于店家观察。」
+ * 所以选择器要知道**现在选中的是谁**，才能在点中的那一格上画出它的立绘。
+ *
+ * 为什么是 `Pick<BoardCanvasToken, …>` 而不是新造一型：预览要画的东西**就是棋子本身**
+ * （立绘 + 名字 + 类别底色），多造一型只会逼两个渲染器各写一份投影。
+ * 调用方直接把 `/board.characters[]` 的一项传进来即可（结构上满足）。
+ */
+export type BoardCanvasPreviewCharacter = Pick<
+  BoardCanvasToken,
+  'campaignCharacterId' | 'characterName' | 'characterKind' | 'portraitUrl'
+>

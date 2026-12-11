@@ -27520,6 +27520,271 @@ await check('批次163：桌面预过滤——看不见的目标不进下拉 / �
   must(errs.length === 0, '视野预过滤链路不该有未捕获异常：' + errs.join(' | '))
 })
 
+// =====================================================================================
+// 批次 164（用户 2026-12-11 两条口径）：**新角色落位时，点中的格上要画出该角色的立绘**，
+// 并且**换要落位的角色时清掉上一个所选位置**。
+//
+// 用户原话：「新角色落位时，点击具体位置，应将角色立绘显示在具体位置上，便于店家观察。
+//           切换要落位的角色时，应清除之前的所选。」
+//
+// 这条判据同时钉三件事（只验界面，不改口径）：
+//   ① 打开弹窗、还没点格 → 选择器已知道「要落位的是谁」（`data-preview-character-id` 非空），
+//      但**没有**预览格（`data-preview-cell` 为空）；
+//   ② 在战役桌面上点一格 → 预览格 = 点中的那一格、画布棋子数 +1（= 立绘真的画上去了，
+//      不是只在页脚写一行字）、3D 下 `data-portrait-count` > 0（贴图平面真的建了）；
+//   ③ 换成**另一个**还没落位的角色 → 预览格清空、棋子数回到原值、「确认落位」重新禁用；
+//      再点一格 → 预览跟着换成新角色（`data-preview-character-id` = 新卡）。
+// 最后真的提交一次，证明这条链路没被预览逻辑弄坏（落位成功、弹窗关闭、接口真值到位）。
+// =====================================================================================
+
+/** 读点位选择器画布的只读几何标尺（3D 给格心投影，2D 给等距投影参数）。 */
+async function b164PickerGeom(picker) {
+  const canvas = picker.locator('canvas').first()
+  await canvas.waitFor({ state: 'visible', timeout: 25000 })
+  // 画布重建走 requestAnimationFrame，接口返回 ≠ 标尺已公布：等条件成立，不固定 sleep。
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid="board-place-picker"] canvas')
+      if (!el) {
+        return false
+      }
+      if ((el.getAttribute('data-cell-centers') ?? '') !== '') {
+        return true
+      }
+      return Number(el.dataset.halfW) > 0 && Number(el.dataset.halfH) > 0
+    },
+    undefined,
+    { timeout: 25000 }
+  )
+  return canvas.evaluate((el) => {
+    const raw = (el.getAttribute('data-cell-centers') ?? '').trim()
+    return {
+      centers: raw === '' ? [] : raw.split(',').filter((v) => v !== '').map(Number),
+      rowCount: Number(el.getAttribute('data-row-count')),
+      colCount: Number(el.getAttribute('data-col-count')),
+      originX: Number(el.dataset.originX),
+      originY: Number(el.dataset.originY),
+      halfW: Number(el.dataset.halfW),
+      halfH: Number(el.dataset.halfH)
+    }
+  })
+}
+
+/** 在点位选择器上**用真实鼠标事件**点某一格（3D 走投影标尺；2D 走等距公式）。 */
+async function b164ClickPickerCell(picker, rowNo, colNo) {
+  const geom = await b164PickerGeom(picker)
+  must(
+    rowNo >= 0 && rowNo < geom.rowCount && colNo >= 0 && colNo < geom.colCount,
+    `要点的格 (${rowNo}, ${colNo}) 超出一张 ${geom.rowCount}×${geom.colCount} 的图`
+  )
+  const box = await picker.locator('canvas').first().boundingBox()
+  must(!!box, '点位选择器的画布应能读到位置与尺寸')
+  let x
+  let y
+  if (geom.centers.length >= geom.rowCount * geom.colCount * 2) {
+    const i = (rowNo * geom.colCount + colNo) * 2
+    x = box.x + geom.centers[i]
+    y = box.y + geom.centers[i + 1]
+  } else {
+    x = box.x + geom.originX + (colNo - rowNo) * geom.halfW
+    y = box.y + geom.originY + (colNo + rowNo) * geom.halfH + geom.halfH
+  }
+  await page.mouse.click(x, y)
+}
+
+/**
+ * 点选择器上的某一格，**并等到预览真的落在那一格**（最多重试 3 次）。
+ *
+ * 为什么不能点一次就断言：`el-dialog` 打开有一段过渡动画，而画布是 three 的 canvas
+ * ——第一次量到的 `boundingBox` 可能还是动画中间的位置，真实鼠标事件就会落在邻格甚至格缝里。
+ * 所以「重新量一次几何再点」是判据的一部分（重试仍失败就是真缺陷，`must` 会红）。
+ */
+async function b164ClickPickerCellUntilPreview(picker, rowNo, colNo) {
+  const want = `${rowNo},${colNo}`
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await b164ClickPickerCell(picker, rowNo, colNo)
+    try {
+      await page.waitForFunction(
+        (w) => {
+          const el = document.querySelector('[data-testid="board-place-picker"]')
+          return el !== null && (el.getAttribute('data-preview-cell') ?? '') === w
+        },
+        want,
+        { timeout: 4000 }
+      )
+      return
+    } catch {
+      // 弹窗过渡还没结束 → 再量一次几何重点（不是放宽判据）
+    }
+  }
+  const last = await b164PickerState(picker)
+  must(
+    last.previewCell === want,
+    `点 (${rowNo}, ${colNo}) 后预览格应落在这一格（重试 3 次仍未到）：实际「${last.previewCell}」`
+  )
+}
+
+/** 读选择器公布的预览状态（`data-preview-character-id` / `data-preview-cell` / 棋子数）。 */
+async function b164PickerState(picker) {
+  return picker.evaluate((el) => ({
+    previewId: el.getAttribute('data-preview-character-id') ?? '',
+    previewCell: el.getAttribute('data-preview-cell') ?? '',
+    tokenCount: Number(el.getAttribute('data-canvas-token-count') ?? '-1')
+  }))
+}
+
+await check(
+  '批次164：新角色落位——点中的格上画出该角色立绘；换角色清掉上一个选择',
+  async () => {
+    // 先落到同源页面再读 localStorage：E2E_ONLY 单跑时页面还停在 about:blank，
+    // 在那里读 localStorage 会抛 SecurityError（不是被测口径的问题）。
+    await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
+    await ensureShopSession()
+    const before = pageErrors.length
+    const suffix = Date.now().toString().slice(-6)
+    const rowCount = 3
+    const colCount = 4
+
+    // ---------- ① 自包含夹具：3×4 图 + 战役 + 两个「还没落位」的 NPC ----------
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: `B164预览剧本_${suffix}`,
+      chapterName: `B164预览章节_${suffix}`,
+      campaignName: `B164预览战役_${suffix}`,
+      mapName: `B164预览地图_${suffix}`,
+      rowCount,
+      colCount
+    })
+    must(!!fresh.campaignId && !!fresh.mapId, `批次164 的战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+    const campaignId = fresh.campaignId
+    const attrs = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+    const nameA = `B164预览A_${suffix}`
+    const nameB = `B164预览B_${suffix}`
+    const ccA = await b31PlaceCard(page, campaignId, await b31CreateNpc(nameA, attrs), nameA)
+    const ccB = await b31PlaceCard(page, campaignId, await b31CreateNpc(nameB, attrs), nameB)
+
+    // 夹具自检：两张卡此刻都还没有地图位置（= 「新角色落位」的候选，图上本来没有它们）
+    const boardBefore = await b64Board(campaignId)
+    for (const cc of [ccA, ccB]) {
+      const row = (boardBefore.characters ?? []).find((c) => c.campaignCharacterId === cc)
+      must(!!row && row.mapId === null, `夹具应造出「还没落位」的卡 ${cc}：实际 ${JSON.stringify(row)}`)
+    }
+
+    // ---------- ② 打开战役桌面 → 主持区「新角色落位」 ----------
+    await b65OpenBoardAtChapter(campaignId, 1)
+    await page.locator('[data-testid="board-place-character"]').click()
+    const dialog = page.locator('[data-testid="board-place-dialog"]')
+    await dialog.waitFor({ state: 'visible', timeout: 20000 })
+    const picker = dialog.locator('[data-testid="board-place-picker"]')
+    await picker.waitFor({ state: 'visible', timeout: 20000 })
+
+    // ---------- ③ 还没点格：知道是谁，但不得有预览格 ----------
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="board-place-picker"]')
+        return el !== null && (el.getAttribute('data-preview-character-id') ?? '') !== ''
+      },
+      undefined,
+      { timeout: 25000 }
+    )
+    const initial = await b164PickerState(picker)
+    must(
+      initial.previewId === ccA || initial.previewId === ccB,
+      `预览角色应是下拉里选中的那张卡（${ccA} / ${ccB}）：实际「${initial.previewId}」`
+    )
+    must(
+      initial.previewCell === '',
+      `还没点格时不得有预览格：实际「${initial.previewCell}」`
+    )
+    const baseTokens = initial.tokenCount
+    must(baseTokens === 0, `新战役图上本来没有棋子（两张卡都没落位）：实际棋子数 ${baseTokens}`)
+
+    // ---------- ④ 点一格 → 立绘出现在这一格 ----------
+    await b164ClickPickerCellUntilPreview(picker, 1, 2)
+    const afterPick = await b164PickerState(picker)
+    must(
+      afterPick.previewCell === '1,2',
+      `点 (1, 2) 后预览格应落在这一格：实际「${afterPick.previewCell}」`
+    )
+    must(
+      afterPick.tokenCount === baseTokens + 1,
+      `点格后画布棋子数应 +1（立绘真的画上去了，不是只写一行字）：${baseTokens} → ${afterPick.tokenCount}`
+    )
+    // 证据截图：弹窗里点中的格上**看得到立绘**（这条判据的核心，留一张图给人工复核）
+    await page.screenshot({ path: path.join(OUT, '164-b164-preview-in-dialog.png') })
+
+    // 3D 下再要一条「贴图平面真的建了」的证据（2D 回退没有这个标尺，跳过）
+    const canvas3dInPicker = picker.locator('[data-testid="campaign-board-3d"]')
+    if ((await canvas3dInPicker.count()) > 0) {
+      await page.waitForFunction(
+        () => {
+          const el = document.querySelector(
+            '[data-testid="board-place-picker"] [data-testid="campaign-board-3d"]'
+          )
+          return el !== null && Number(el.getAttribute('data-portrait-count') ?? '0') > 0
+        },
+        undefined,
+        { timeout: 20000 }
+      )
+      const portraitCount = Number(
+        (await canvas3dInPicker.getAttribute('data-portrait-count')) ?? 0
+      )
+      must(portraitCount > 0, `3D 选择器应为预览棋子建出立绘平面：实际 ${portraitCount}`)
+    }
+
+    // ---------- ⑤ 换成另一个角色 → 上一个选择必须清掉 ----------
+    const otherName = initial.previewId === ccA ? nameB : nameA
+    const otherCc = initial.previewId === ccA ? ccB : ccA
+    await pickSelectByText(page, dialog.locator('[data-testid="board-place-target"]'), otherName)
+    await page.waitForFunction(
+      (want) => {
+        const el = document.querySelector('[data-testid="board-place-picker"]')
+        return el !== null && (el.getAttribute('data-preview-character-id') ?? '') === want
+      },
+      otherCc,
+      { timeout: 15000 }
+    )
+    const afterSwitch = await b164PickerState(picker)
+    must(
+      afterSwitch.previewCell === '',
+      `换角色后上一个所选位置必须清掉（用户 2026-12-11 第 2 条）：实际还留着「${afterSwitch.previewCell}」`
+    )
+    must(
+      afterSwitch.tokenCount === baseTokens,
+      `换角色后预览棋子必须一起消失：实际棋子数 ${afterSwitch.tokenCount}（应为 ${baseTokens}）`
+    )
+    must(
+      await page.locator('[data-testid="board-place-submit"]').isDisabled(),
+      '换角色后「确认落位」必须重新禁用（没有位置就不能提交）'
+    )
+
+    // ---------- ⑥ 再点一格 → 预览跟着换成新角色 ----------
+    await b164ClickPickerCellUntilPreview(picker, 2, 1)
+    const afterSecondPick = await b164PickerState(picker)
+    must(
+      afterSecondPick.previewId === otherCc,
+      `预览角色应跟着下拉换成新卡 ${otherCc}：实际「${afterSecondPick.previewId}」`
+    )
+    must(
+      afterSecondPick.previewCell === '2,1',
+      `新角色点 (2, 1) 后预览格应是 (2, 1)：实际「${afterSecondPick.previewCell}」`
+    )
+
+    // ---------- ⑦ 真提交一次：预览逻辑不得弄坏落位链路 ----------
+    await page.locator('[data-testid="board-place-submit"]').click()
+    await dialog.waitFor({ state: 'hidden', timeout: 20000 })
+    const boardAfter = await b64Board(campaignId)
+    const placed = (boardAfter.characters ?? []).find((c) => c.campaignCharacterId === otherCc)
+    must(
+      !!placed && placed.rowNo === 2 && placed.colNo === 1,
+      `提交后该卡应落在 (2, 1)：实际 ${JSON.stringify(placed)}`
+    )
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '新角色落位的立绘预览链路不该有未捕获异常：' + errs.join(' | '))
+    await page.screenshot({ path: path.join(OUT, '164-b164-place-preview.png') })
+  }
+)
+
 await aiStub.close()
 
 await browser.close()

@@ -557,6 +557,38 @@ function onPlacePick(payload: { chapterNo: number; rowNo: number; colNo: number 
   placePick.value = payload.rowNo < 0 ? null : payload
 }
 
+/**
+ * 「新角色落位」里**要落位的那张卡**（批次 164 / 用户 2026-12-11 第 1 条）。
+ *
+ * 用途只有一个：把它交给点位选择器，在**点中的格上画出立绘**，让店家落位前先看一眼。
+ * 取的是 `/board.characters[]` 里的一行——它带 `portraitUrl`（契约 §5 的生效立绘，
+ * 永不为 null），所以预览画的就是这个角色在桌面上的真实样子。
+ *
+ * 找不到（下拉被清空 / 该卡刚被别人放上地图）→ `null`，选择器就不画预览。
+ */
+const placePreviewCharacter = computed<CampaignBoardCharacterView | null>(() => {
+  const id = placeTargetId.value
+  if (!id) {
+    return null
+  }
+  return characters.value.find((char) => char.campaignCharacterId === id) ?? null
+})
+
+/**
+ * 换要落位的角色 → **清掉上一个所选位置**（批次 164 / 用户 2026-12-11 第 2 条）。
+ *
+ * 用户原话：「切换要落位的角色时，应清除之前的所选。」
+ *
+ * 为什么父层也要清：`placePick` 是**页面状态**（「确认落位」按钮的可用条件就是它），
+ * 而选择器的 `picked` 是**组件内部状态**。只清一边会出现两种假象：
+ * 只清组件 → 按钮仍可点、提交时用的是上一张卡选的那一格；只清页面 → 图上还亮着绿格。
+ * 两边各清自己那份，才是同一条口径的完整实现。
+ */
+function onPlaceTargetChange(): void {
+  placePick.value = null
+  placeError.value = ''
+}
+
 /** 要换章的角色 = **当前行动者**（批次 113 起不再回落：没有当前行动者就不能换章）。 */
 const transferActor = computed<CampaignBoardCharacterView | null>(() => panelActor.value)
 
@@ -6027,6 +6059,7 @@ const dialogueEmptyText = computed(() => {
             class="place-target-select"
             placeholder="选择要落位的角色"
             data-testid="board-place-target"
+            @change="onPlaceTargetChange"
           >
             <el-option
               v-for="char in positionlessCharacters"
@@ -6044,6 +6077,7 @@ const dialogueEmptyText = computed(() => {
         :campaign-id="campaignId"
         :chapters="boardChapters"
         :initial-chapter-no="boardChapterNo"
+        :preview-character="placePreviewCharacter"
         data-testid="board-place-picker"
         @pick="onPlacePick"
       />
