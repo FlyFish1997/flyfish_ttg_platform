@@ -198,6 +198,15 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', syncNarrow)
 })
 
+/**
+ * 全屏桌面（用户 2026-12-12 第 1 条）：「战术桌面」类页面要求**全屏展示**，
+ * 所以路由可以标 `meta.fullScreen`；命中时本布局隐藏左侧菜单与顶部身份栏，
+ * 由页面自己画「收起桌面」按钮退回列表页（不改路由守卫、不改权限口径）。
+ *
+ * 为什么做成布局级开关而不是「页面自己 position: fixed 盖住」：
+ * 盖住的做法会让底下的菜单仍然占位、滚动条打架，且浏览器前进 / 后退时状态不一致。
+ */
+const fullScreen = computed(() => route.meta.fullScreen === true)
 const layoutDirection = computed<'horizontal' | 'vertical'>(() => (narrow.value ? 'vertical' : 'horizontal'))
 const asideWidth = computed(() => (narrow.value ? '100%' : '216px'))
 const menuMode = computed<'horizontal' | 'vertical'>(() => (narrow.value ? 'horizontal' : 'vertical'))
@@ -250,8 +259,10 @@ function goMyAuthorizations(): void {
 </script>
 
 <template>
-  <el-container class="layout" :direction="layoutDirection">
-    <el-aside :width="asideWidth" class="aside">
+  <el-container class="layout" :direction="layoutDirection" :class="{ 'is-fullscreen': fullScreen }">
+    <!-- 全屏桌面（用户 2026-12-12 第 1 条）：命中 route.meta.fullScreen 时整块侧栏不渲染，
+         页面自己画「收起桌面」按钮离开。用 v-if 而不是 CSS 隐藏：隐藏后侧栏仍占位，画布算出来的可用高度会偏小。 -->
+    <el-aside v-if="!fullScreen" :width="asideWidth" class="aside">
       <div class="brand">flyfish_prd</div>
       <!-- `data-testid` 给端到端脚本用：`el-sub-menu` 会再渲染出嵌套的 `.el-menu--inline`，
            冒烟里 `page.locator('.el-menu')` 会命中 6 个元素（strict mode 报错），根菜单必须有稳定选择器。 -->
@@ -298,7 +309,7 @@ function goMyAuthorizations(): void {
       看起来像是跑到了左下角。外层容器才需要按窄屏切 horizontal/vertical。
     -->
     <el-container direction="vertical">
-      <el-header class="header">
+      <el-header v-if="!fullScreen" class="header">
         <span class="who">
           <span class="name" data-testid="header-nickname">{{ displayName }}</span>
           <!-- 枚举中文一律走字典（约定 6）；USER_TYPE = PLAYER 玩家 / SHOP 店家 / ADMIN 管理员 -->
@@ -401,5 +412,9 @@ function goMyAuthorizations(): void {
 }
 .main {
   min-width: 0;
+}
+/* 全屏桌面：内容区留白收紧，画面尽量铺满（页面内部自己再排版）。 */
+.layout.is-fullscreen .main {
+  padding: 8px 10px;
 }
 </style>

@@ -73,7 +73,20 @@ const errorText = ref('')
 const chapterError = ref('')
 const attendanceError = ref('')
 
-const activeTab = ref('members')
+/**
+ * 当前页签。
+ *
+ * `?tab=sessions` 可以直接落到「场次」区——战役桌面上的「开始战役」在筹备中时，
+ * 原因提示会带一条直达这里的链接（用户 2026-12-12：读完原因要能一步走到下一步），
+ * 少点一次「管理 → 场次」两跳。认不出的 tab 值一律退回「成员」（不放行任意字符串）。
+ */
+const TAB_VALUES = ['members', 'sessions', 'attendance'] as const
+type TabValue = (typeof TAB_VALUES)[number]
+function initialTab(): TabValue {
+  const raw = String(route.query.tab ?? '')
+  return (TAB_VALUES as readonly string[]).includes(raw) ? (raw as TabValue) : 'members'
+}
+const activeTab = ref<TabValue>(initialTab())
 
 const editVisible = ref(false)
 const editForm = reactive<{

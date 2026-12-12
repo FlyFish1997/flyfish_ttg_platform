@@ -159,6 +159,11 @@ function openManage(row: CampaignView): void {
   void router.push(`/campaigns/${row.campaignId}/manage`)
 }
 
+/** 用户 2026-12-12 第 7 条：新版桌面与老版桌面各自独立入口、并列展示；新版不覆盖老版。 */
+function openDesktopV2(row: CampaignView): void {
+  void router.push(`/campaigns/${row.campaignId}/desktop`)
+}
+
 async function load(): Promise<void> {
   loading.value = true
   errorText.value = ''
@@ -333,6 +338,8 @@ onMounted(() => {
         <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+            <!-- 用户 2026-12-12 第 7 条：新版桌面与老版桌面各自独立入口、并列展示；新版不覆盖老版。 -->
+            <el-button link type="primary" data-testid="campaign-desktop-v2-button" @click="openDesktopV2(row)">新版桌面</el-button>
             <el-button link type="primary" data-testid="campaign-manage-button" @click="openManage(row)">管理</el-button>
           </template>
         </el-table-column>

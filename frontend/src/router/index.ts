@@ -14,6 +14,11 @@ declare module 'vue-router' {
      * 没有自己的仓库（他们看玩家的仓库走管理员 / 战役成员页的弹窗）。玩家敲 URL 才该进。
      */
     playerOnly?: boolean
+    /**
+     * 全屏桌面（用户 2026-12-12 第 1 条）：命中时 `AppLayout` 不渲染左侧菜单与顶部身份栏，
+     * 由页面自己画「收起桌面」按钮离开。只影响布局外观，不参与任何权限判定。
+     */
+    fullScreen?: boolean
   }
 }
 
@@ -189,6 +194,18 @@ const routes: RouteRecordRaw[] = [
         props: true,
         meta: { shopOnly: true }
       },
+      /**
+       * **新版战役桌面**（用户 2026-12-12）：与老桌面 `campaigns/:campaignId` **并列**存在，
+       * 各自独立入口（老版入口一个都没删）。用户口径第 7 条：新版不覆盖老版，
+       * 待用户对比满意后再考虑下线老版。
+       */
+      {
+        path: 'campaigns/:campaignId/desktop',
+        name: 'campaign-board-v2',
+        component: () => import('../views/campaign/CampaignWorkbenchView.vue'),
+        props: true,
+        meta: { shopOnly: true, fullScreen: true }
+      },
       {
         path: 'campaigns/:campaignId/manage',
         name: 'campaign-manage',
@@ -263,6 +280,17 @@ const routes: RouteRecordRaw[] = [
         name: 'my-campaign-board',
         component: () => import('../views/campaign/CampaignWorkbenchView.vue'),
         props: true
+      },
+      /**
+       * **玩家侧新版战役桌面**（用户 2026-12-12 第 7 条）：与 `my-campaigns/:campaignId` 并列。
+       * 静态段 `my-campaigns/history` 已排在前面，不会被参数段吞掉。
+       */
+      {
+        path: 'my-campaigns/:campaignId/desktop',
+        name: 'my-campaign-board-v2',
+        component: () => import('../views/campaign/CampaignWorkbenchView.vue'),
+        props: true,
+        meta: { fullScreen: true }
       },
       // 我的仓库（契约 §31.8）：玩家仓库存放「店家 / 管理员发放」的物品，
       // 玩家把物品「取出到卡」。**每玩家一个仓库**，店家 / 管理员没有，所以 `playerOnly`。

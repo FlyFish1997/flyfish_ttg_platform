@@ -27785,6 +27785,257 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 165（契约 §155 / 业务规则 §94）：新版战役桌面与老版**并存**。
+// 用户 2026-12-12 七条口径：全屏 + 收起桌面 / 底部总面板 / 顶部行动顺序 / 主持人浮板 / 两张日志框 /
+// 两版各自独立入口。本条只验**界面与交互存在**，不改任何数据（不做动作、不提交）。
+// =====================================================================================
+await check(
+  '批次165：新版战役桌面（全屏/顶部条/底部总面板/主持人浮板/两张日志框）与老版并存互不覆盖',
+  async () => {
+    // 先落到应用内页面再恢复会话：ensureShopSession 要读 localStorage，
+    // 上一条判据可能把页面留在 about:blank（那种文档读 localStorage 会 SecurityError）。
+    await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
+    await ensureShopSession()
+    const before = pageErrors.length
+    const campaignId = await b64AcceptanceCampaignId()
+
+    // ---------- ① 老版仍完整：侧栏 + 主持区 + 行动记录右列 + 角色状态表 ----------
+    await b65OpenBoardAtChapter(campaignId, b85ProgressChapterNo(await b64Board(campaignId)))
+    must(
+      await page.locator('[data-testid="app-menu"]').isVisible(),
+      '老版桌面必须仍有左侧菜单（新版才全屏；用户第 7 条：新版不得覆盖老版）'
+    )
+    must(
+      (await page.locator('[data-testid="board-host-card"]').count()) === 1,
+      '老版桌面必须仍有主持区卡片'
+    )
+    must(
+      (await page.locator('[data-testid="board-action-log-card"]').count()) === 1,
+      '老版桌面必须仍有行动记录卡片（右列）'
+    )
+    must(
+      (await page.locator('[data-testid="board-roster-table"]').count()) === 1,
+      '老版桌面必须仍有角色状态表'
+    )
+
+    // ---------- ② 新版：全屏（无侧栏）+ 顶部条 + 虚框「收起桌面」 ----------
+    await page.goto(`${BASE}/campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    await page.waitForTimeout(2000)
+    must(
+      (await page.locator('[data-testid="app-menu"]').count()) === 0,
+      '新版桌面必须全屏：左侧菜单不得渲染（用户第 1 条）'
+    )
+    must(
+      (await page.locator('[data-testid="v2-top-bar"]').count()) === 1,
+      '新版桌面必须有顶部条（战役名 + 行动顺序 + 章节 / 刷新 + 收起桌面）'
+    )
+    must(
+      (await page.locator('[data-testid="v2-top-bar"] [data-testid="board-turn-roster"]').count()) === 1,
+      '行动顺序必须在新版顶部条里（用户第 3 条）'
+    )
+    must(
+      (await page.locator('[data-testid="v2-chapter-select"]').count()) === 1,
+      '「章节」必须紧跟行动顺序之后（用户第 4 条）'
+    )
+    const exitButton = page.locator('[data-testid="v2-exit-desktop"]')
+    must((await exitButton.count()) === 1, '右上角必须有「收起桌面」按钮（用户第 1 条）')
+    const exitBorder = await exitButton.evaluate((el) => getComputedStyle(el).borderStyle)
+    must(exitBorder === 'dashed', `「收起桌面」必须是虚框按钮：实际 border-style = ${exitBorder}`)
+
+    // ---------- ③ 底部总面板：图标页签 5 个 + 点页签展开正文 ----------
+    must(
+      (await page.locator('[data-testid="v2-action-dock"]').count()) === 1,
+      '桌面最下方必须有总面板页签栏（用户第 2 条）'
+    )
+    const dockTabs = ['action', 'bag', 'state', 'equip', 'abilities']
+    for (const key of dockTabs) {
+      must(
+        (await page.locator(`[data-testid="v2-dock-tab-${key}"]`).count()) === 1,
+        `总面板必须有 ${key} 页签`
+      )
+      const hasIcon = await page
+        .locator(`[data-testid="v2-dock-tab-${key}"] svg`)
+        .count()
+      must(hasIcon >= 1, `页签 ${key} 必须带图标（用户第 2 条「加上图标」）`)
+    }
+    // 图 9.PNG 口径：底部是**一条**功能条，正文**浮在桌面正面**（不是条里向下撑开）
+    must(
+      (await page.locator('[data-testid="v2-dock-body"]').isVisible()) === false,
+      '总面板默认收起：浮窗正文不该一开始就渲染（否则五个面板会各自发请求）'
+    )
+    await page.locator('[data-testid="v2-dock-tab-state"]').click()
+    await page.locator('.v2-dock-body.is-floating').waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await page.locator('[data-testid="v2-dock-float-head"]').count()) === 1,
+      '点功能后必须在桌面正面浮出悬浮面板（图 9.PNG 口径）'
+    )
+    await page
+      .locator('[data-testid="board-panel-tabs"]')
+      .waitFor({ state: 'visible', timeout: 15000 })
+    const activeTabText = (
+      (await page.locator('[data-testid="board-panel-tabs"] .el-tabs__item.is-active').first().innerText()) ?? ''
+    ).trim()
+    must(
+      activeTabText.includes('状态'),
+      `点「状态」页签后正文应切到状态页：实际「${activeTabText}」`
+    )
+    // 关掉浮窗再做后面的断言：浮窗遮罩会拦住日志框的点击（它本来就该拦点击）
+    await page.locator('[data-testid="v2-dock-float-close"]').click()
+    await page.locator('.v2-dock-body.is-floating').waitFor({ state: 'hidden', timeout: 15000 })
+    // 角色状态表**不进**总面板（用户第 2 条括号里的「不含」）
+    must(
+      (await page.locator('[data-testid="v2-action-dock"] [data-testid="board-roster-table"]').count()) === 0,
+      '角色状态列表不该被塞进底部总面板（用户第 2 条明确「不含」）'
+    )
+    must(
+      (await page.locator('[data-testid="v2-roster-box"]').count()) === 1,
+      '角色状态应另有入口：右侧一列里的可折叠短框（用户第 2 条把它排除在总面板之外）'
+    )
+
+    // ---------- ④ 右侧两张并列短框：各自开合 ----------
+    must(
+      (await page.locator('[data-testid="v2-log-dock"]').count()) === 1,
+      '桌面右侧必须有行动记录 / 对话记录两张并列短框（用户第 6 条）'
+    )
+    const dialogueBody = page.locator('[data-testid="v2-log-body-dialogue"]')
+    must(
+      (await dialogueBody.count()) === 0,
+      '两张短框默认收起：对话记录正文不该一开始就渲染'
+    )
+    await page.locator('[data-testid="v2-log-toggle-dialogue"]').click()
+    await dialogueBody.waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="v2-log-toggle-dialogue"]').click()
+    await dialogueBody.waitFor({ state: 'hidden', timeout: 15000 })
+    must(
+      (await page.locator('[data-testid="v2-log-body-action"]').count()) === 0,
+      '点对话框不受影响：行动记录仍保持收起（两张框各自独立开合）'
+    )
+
+    // ---------- ⑤ 主持人浮板：只对店家可见，拖得动、收得起 ----------
+    // 可验证边界：面板**只收**用户在 6.PNG 上圈住的功能（增减益 / 新角色落位 / 换章落位 / 开始战役 /
+    // 放置固定物建筑 + 视野共享插槽）；「管理（成员 / 场次）」「战役角色卡」**不在**面板里——
+    // 它们没有被圈住，且是跳页导航，留在顶部条。
+    const hostPanel = page.locator('[data-testid="v2-host-panel"]')
+    // 用户 2026-12-12 第三次口径：主持人面板**默认收起**，收起时就地留一颗挂钮。
+    must(
+      (await hostPanel.count()) === 0,
+      '主持人面板必须默认收起（用户 2026-12-12：主持人面板默认收起）'
+    )
+    const restoreBtn = page.locator('[data-testid="v2-host-restore"]')
+    must(await restoreBtn.isVisible(), '默认收起时必须留恢复挂钮，否则点不出面板')
+    await restoreBtn.click()
+    await hostPanel.waitFor({ state: 'visible', timeout: 15000 })
+    for (const key of ['buff', 'place', 'transfer', 'start', 'fixed-place']) {
+      must(
+        (await page.locator(`[data-testid="v2-host-action-${key}"]`).count()) === 1,
+        `主持人面板必须含 ${key}（6.PNG 圈住的功能）`
+      )
+    }
+    must(
+      (await page.locator('[data-testid="v2-host-panel"] [data-testid="v2-enter-campaign-manage"]').count()) === 0,
+      '「管理（成员 / 场次）」不该进主持人面板（6.PNG 未圈住；它是跳页导航）'
+    )
+    must(
+      (await page.locator('[data-testid="v2-host-panel"] [data-testid="v2-enter-campaign-characters"]').count()) === 0,
+      '「战役角色卡」不该进主持人面板（6.PNG 未圈住；它是跳页导航）'
+    )
+    must(
+      (await page.locator('[data-testid="v2-top-bar"] [data-testid="v2-enter-campaign-manage"]').count()) === 1,
+      '「管理（成员 / 场次）」必须留在顶部条'
+    )
+    must(
+      (await page.locator('[data-testid="v2-top-bar"] [data-testid="v2-enter-campaign-characters"]').count()) === 1,
+      '「战役角色卡」必须留在顶部条'
+    )
+
+    // 功能对齐（用户第 7 条：新版不得覆盖老版功能；6.PNG 的圈只表示「这块要做」，不是完整清单）：
+    // 用户 2026-12-12：禁用原因不能只说「不能」，必须给一条能走的下一步（门禁类原因）。
+    const startHint = page.locator('[data-testid="v2-host-hint-start"]')
+    if (await startHint.count()) {
+      const hintText = ((await startHint.innerText()) ?? '').trim()
+      must(/进行中/.test(hintText), `「开始战役」的禁用原因应说明为什么：实际「${hintText}」`)
+      must(
+        (await page.locator('[data-testid="v2-host-hint-link-start"]').count()) === 1,
+        '「开始战役」被禁用时必须给一条可点的下一步链接（用户 2026-12-12：不能只说「不能」）'
+      )
+    }
+
+    // 老版主持区的「放置固定物建筑」进入模式后有卡池下拉 / 空态 / 成功提示三件，新版必须一起带着。
+    await page.locator('[data-testid="v2-host-action-fixed-place"]').click()
+    await page
+      .locator('[data-testid="v2-host-fixed-place"]')
+      .waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      (await page.locator('[data-testid="v2-fixed-place-select"]').count()) === 1,
+      '放置固定物建筑进入模式后必须有卡池下拉（与老版 board-fixed-place-select 对齐）'
+    )
+    await page.locator('[data-testid="v2-host-action-fixed-place"]').click()
+    await page
+      .locator('[data-testid="v2-host-fixed-place"]')
+      .waitFor({ state: 'hidden', timeout: 15000 })
+
+    // 老版行动记录的四件套（回合 / 关键词 / 查询 / 重置）与对话弹窗入口，在新版也必须在。
+    await page.locator('[data-testid="v2-log-toggle-action"]').click()
+    await page.locator('[data-testid="v2-log-body-action"]').waitFor({ state: 'visible', timeout: 15000 })
+    for (const tid of ['v2-action-round-filter', 'v2-action-keyword', 'v2-action-query', 'v2-action-reset']) {
+      must((await page.locator(`[data-testid="${tid}"]`).count()) === 1, `新版行动记录必须含 ${tid}（与老版对齐）`)
+    }
+    await page.locator('[data-testid="v2-log-toggle-dialogue"]').click()
+    await page.locator('[data-testid="v2-log-body-dialogue"]').waitFor({ state: 'visible', timeout: 15000 })
+    for (const tid of ['v2-dialogue-round-filter', 'v2-dialogue-role-filter', 'v2-dialogue-keyword', 'v2-dialogue-query', 'v2-dialogue-open']) {
+      must((await page.locator(`[data-testid="${tid}"]`).count()) === 1, `新版对话记录必须含 ${tid}（与老版对齐）`)
+    }
+    const dragHandle = page.locator('[data-testid="v2-host-drag"]')
+    const beforeBox = await hostPanel.boundingBox()
+    const handleBox = await dragHandle.boundingBox()
+    must(!!beforeBox && !!handleBox, '主持人面板与拖拽把手必须可见')
+    if (beforeBox && handleBox) {
+      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(handleBox.x + 220, handleBox.y + 140, { steps: 10 })
+      await page.mouse.up()
+      await page.waitForTimeout(400)
+      const afterBox = await hostPanel.boundingBox()
+      // 位移量按**指针抓取点**算：抓的是把手中心（x ≈ 117），鼠标只移到 233，
+      // 所以面板 x 只会增加约 116px。门限写成 100 而不是 220，否则判据会因为
+      // 「拖动方向对、但抓取点在面板中间」而假红（实测踩到过）。
+      must(
+        !!afterBox && Math.round(afterBox.x) > Math.round(beforeBox.x) + 100,
+        '主持人面板必须能拖动（用户第 5 条「悬浮可拖动」）：' +
+          `before=${JSON.stringify(beforeBox)} handle=${JSON.stringify(handleBox)} after=${JSON.stringify(afterBox)}`
+      )
+    }
+    const draggedBox = await hostPanel.boundingBox()
+    await page.locator('[data-testid="v2-host-close"]').click()
+    await hostPanel.waitFor({ state: 'hidden', timeout: 15000 })
+    const restoreLooksVisible = await page.locator('[data-testid="v2-host-restore"]').isVisible()
+    must(restoreLooksVisible, '主持人面板收起后必须留恢复入口（否则再也点不出来）')
+    // 用户 2026-12-12 第三次口径：收起后的挂钮**停在拖到的位置**，不许跳回默认点。
+    const restoreBox = await page.locator('[data-testid="v2-host-restore"]').boundingBox()
+    must(
+      !!restoreBox && !!draggedBox && Math.abs(Math.round(restoreBox.x) - Math.round(draggedBox.x)) <= 8,
+      '挂钮必须停在面板被拖到的位置（用户 2026-12-12）：' +
+        `dragged=${JSON.stringify(draggedBox)} restore=${JSON.stringify(restoreBox)}`
+    )
+    await page.locator('[data-testid="v2-host-restore"]').click()
+    await hostPanel.waitFor({ state: 'visible', timeout: 15000 })
+
+    // ---------- ⑥ 收起桌面 → 回到战役列表页 ----------
+    await page.locator('[data-testid="v2-exit-desktop"]').click()
+    await page.waitForTimeout(1500)
+    must(
+      page.url().endsWith('/campaigns'),
+      `「收起桌面」必须回到战役列表页：实际 ${page.url()}`
+    )
+
+    const errs = pageErrors.slice(before)
+    must(errs.length === 0, '新版桌面这条链路不该有未捕获异常：' + errs.join(' | '))
+    await page.screenshot({ path: path.join(OUT, '165-b165-desktop-v2.png') })
+  }
+)
+
 await aiStub.close()
 
 await browser.close()
