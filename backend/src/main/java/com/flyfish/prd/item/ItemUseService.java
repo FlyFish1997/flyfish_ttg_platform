@@ -546,9 +546,9 @@ public class ItemUseService {
         jdbc.update("update public.t_campaign_character set combat_status = ?, updated_at = ?"
                         + " where character_id = ? and combat_status = ?"
                         + " and campaign_id in (select campaign_id from public.t_campaign"
-                        + "   where status in (?, ?))",
+                        + "   where status in (?, ?, ?))",
                 CombatStatuses.FIGHTABLE, now, characterId, CombatStatuses.UNFIGHTABLE,
-                CampaignStatuses.OPEN.get(0), CampaignStatuses.OPEN.get(1));
+                CampaignStatuses.OPEN.get(0), CampaignStatuses.OPEN.get(1), CampaignStatuses.OPEN.get(2));
     }
 
     /** §39.4 第 6 条（战斗外）：`ITEM_USE` / `target_type = CHARACTER`，detail 字段顺序固定。 */

@@ -1148,6 +1148,10 @@ export const campaignApi = {
 
   finish: (campaignId: string) => http.post<CampaignView>(`/api/campaigns/${campaignId}/finish`),
   cancel: (campaignId: string) => http.post<CampaignView>(`/api/campaigns/${campaignId}/cancel`),
+  /** 暂停战役（进行中 → 暂停中）：暂停后所有角色都不能再行动（用户 2026-12-13）。 */
+  pause: (campaignId: string) => http.post<CampaignView>(`/api/campaigns/${campaignId}/pause`),
+  /** 恢复战役（暂停中 → 进行中）：恢复后角色可以继续行动。 */
+  resume: (campaignId: string) => http.post<CampaignView>(`/api/campaigns/${campaignId}/resume`),
 
   /**
    * **战役层行动**（契约 **§57.4**）：`POST /api/campaigns/{campaignId}/actions`。

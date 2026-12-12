@@ -307,9 +307,10 @@ class SchemaInitTest {
                 "select item_label from public.t_dict_item where dict_type = 'SHELF_SCENARIO_STATUS' order by sort_no",
                 String.class)).containsExactly("上架", "下架");
 
+        // （用户 2026-12-13）：加「暂停中」（PAUSED，paused 状态），排在「进行中」之后。
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'CAMPAIGN_STATUS' order by sort_no",
-                String.class)).containsExactly("筹备中", "进行中", "已完结", "已取消");
+                String.class)).containsExactly("筹备中", "进行中", "暂停中", "已完结", "已取消");
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'CAMPAIGN_MEMBER_STATUS' order by sort_no",
@@ -643,7 +644,8 @@ class SchemaInitTest {
     //          → 222 + 2 = 224（类型数 71 → 72，与本批 dictTypes.generated.ts 的 72 个类型一致）。
     // （D167 / 批次 148，契约 §140.4）：OPERATION_ACTION 追加 CHAR_VISION_SHARE 1 个码值 → 224 + 1 = 225。
     // （D168 / 批次 151）：删 4 个战斗字典类型 15 个码值 + OPERATION_ACTION 的 BATTLE_EXP_GRANT 1 个码值 → 225 - 16 = 209。
-    assertThat(n).isEqualTo(209);
+    // （D182 / 批次 166，用户 2026-12-13）：CAMPAIGN_STATUS 追加 PAUSED（暂停中）1 个码值 → 209 + 1 = 210。
+    assertThat(n).isEqualTo(210);
     }
 
     /**
@@ -917,7 +919,7 @@ class SchemaInitTest {
                 "战役名",
                 "所属店家（存用户表的 user_id，该用户 user_type = SHOP）",
                 "使用的剧本（存剧本的 scenario_id）",
-                "状态：筹备中 / 进行中 / 已完结 / 已取消（取字典 CAMPAIGN_STATUS）",
+                "状态：筹备中 / 进行中 / 暂停中 / 已完结 / 已取消（取字典 CAMPAIGN_STATUS）",
                 "开团日期",
                 "结团日期（未结团留空）",
                 "计划人数上限",

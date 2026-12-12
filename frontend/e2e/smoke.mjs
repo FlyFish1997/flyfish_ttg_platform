@@ -28036,6 +28036,102 @@ await check(
   }
 )
 
+// =====================================================================================
+// 批次 166（契约 §156 / 业务规则 §95）：暂停 / 恢复战役。
+// 用户 2026-12-13 原话：「店家可以暂停/恢复战役，暂停后所有角色均不可再行动，恢复后可再行动。」
+// 本条验：管理页按钮可点 → 状态变暂停中 → 桌面出现暂停横幅 + 动作按钮不可点 → 恢复后回到进行中。
+// 动作被后端 40902 拦住由 CampaignPauseFlowTest 保证（真浏览器只验界面与状态回读）。
+// ⚠️ 用验收战役（ONGOING），**必须在 finally 里恢复**，否则后面的判断会看到暂停态而级联红。
+// =====================================================================================
+await check('批次166：暂停 / 恢复战役（暂停后所有角色不可行动、恢复后可继续）', async () => {
+  await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const campaignId = await b64AcceptanceCampaignId()
+  const api = async (method, path) =>
+    page.evaluate(
+      async ([m, p]) => {
+        const resp = await fetch(p, {
+          method: m,
+          headers: { Authorization: 'Bearer ' + localStorage.getItem('flyfish.token') }
+        })
+        return { status: resp.status, body: await resp.json() }
+      },
+      [method, path]
+    )
+
+  const toggle = () => page.locator('[data-testid="campaign-pause-toggle"]')
+  const statusText = async () =>
+    (await page.evaluate(async (id) => {
+      const resp = await fetch(`/api/campaigns/${id}`, {
+        headers: { Authorization: 'Bearer ' + localStorage.getItem('flyfish.token') }
+      })
+      const body = await resp.json()
+      return body?.data?.status ?? ''
+    }, campaignId))
+
+  try {
+    // 前置：确保是进行中（上一次失败可能把它留在暂停中）
+    if ((await statusText()) === 'PAUSED') {
+      await api('POST', `/api/campaigns/${campaignId}/resume`)
+    }
+
+    await page.goto(`${BASE}/campaigns/${campaignId}/manage`, { waitUntil: 'domcontentloaded' })
+    await toggle().waitFor({ state: 'visible', timeout: 20000 })
+    must(
+      ((await toggle().innerText()) ?? '').includes('暂停战役'),
+      '进行中的战役，管理页按钮必须显示「暂停战役」'
+    )
+
+    // ---- 暂停 ----
+    await toggle().click()
+    await page.waitForFunction(
+      (id) => {
+        const el = document.querySelector('[data-testid="campaign-pause-toggle"]')
+        return !!(el && el.textContent && el.textContent.includes('恢复战役'))
+      },
+      campaignId,
+      { timeout: 15000 }
+    )
+    must((await statusText()) === 'PAUSED', '点「暂停战役」后战役状态必须变成 PAUSED')
+
+    // 桌面：横幅出现 + 六类动作按钮不可点
+    await page.goto(`${BASE}/campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ timeout: 25000 })
+    await page.locator('[data-testid="board-paused-banner"]').waitFor({ state: 'visible', timeout: 20000 })
+    must(
+      await page.locator('[data-testid="board-say-button"]').isDisabled(),
+      '暂停后「对话」按钮必须不可点（所有角色都不能再行动）'
+    )
+    must(
+      await page.locator('[data-testid="board-move-button"]').isDisabled(),
+      '暂停后「移动」按钮必须不可点（所有角色都不能再行动）'
+    )
+
+    // ---- 恢复 ----
+    await page.goto(`${BASE}/campaigns/${campaignId}/manage`, { waitUntil: 'domcontentloaded' })
+    await toggle().waitFor({ state: 'visible', timeout: 20000 })
+    must(
+      ((await toggle().innerText()) ?? '').includes('恢复战役'),
+      '暂停中的战役，管理页按钮必须显示「恢复战役」'
+    )
+    await toggle().click()
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="campaign-pause-toggle"]')
+        return !!(el && el.textContent && el.textContent.includes('暂停战役'))
+      },
+      null,
+      { timeout: 15000 }
+    )
+    must((await statusText()) === 'ONGOING', '点「恢复战役」后战役状态必须回到 ONGOING')
+  } finally {
+    // 无论如何都把它恢复成进行中：后面的判据依赖这场战役是进行中。
+    if ((await statusText()) === 'PAUSED') {
+      await api('POST', `/api/campaigns/${campaignId}/resume`)
+    }
+  }
+})
+
 await aiStub.close()
 
 await browser.close()

@@ -144,6 +144,16 @@ const finished = computed(() => {
 })
 const readonly = computed(() => route.query.readonly === '1' || finished.value)
 
+/**
+ * 战役是不是**暂停中**（用户 2026-12-13）。
+ *
+ * 暂停与进行中互斥：顶部按钮据此显示「暂停战役」或「恢复战役」。
+ * 只有进行中能暂停、只有暂停中能恢复——按钮在其它状态下不渲染或禁用，
+ * 后端也有同一判据（40902），前端只是不让用户点了才报错。
+ */
+const paused = computed(() => campaign.value?.status === 'PAUSED')
+const canPause = computed(() => campaign.value?.status === 'ONGOING')
+
 const attendanceOptions = computed(() => dict.items('ATTENDANCE_STATUS'))
 
 /** 出勤行：后端已按「本战役在团成员」列好（没记的人 status = null），前端不再自己拼。 */
@@ -896,6 +906,32 @@ function doFinishCampaign(): void {
   )
 }
 
+/**
+ * 暂停 / 恢复战役（用户 2026-12-13）：暂停后所有角色都不能再行动，恢复后可以继续。
+ *
+ * 为什么不做二次确认：暂停可随时恢复，不产生不可逆后果（与结束 / 取消不同）。
+ * 那两条要确认是因为「结束」写结团日期、「取消」之后本战役不能再使用。
+ */
+async function doTogglePause(): Promise<void> {
+  const c = campaign.value
+  if (!c) {
+    return
+  }
+  // 先记下「点之前」的状态：赋值之后 paused 已经是**新**状态，用它判定会把提示说反。
+  const wasPaused = paused.value
+  acting.value = true
+  try {
+    campaign.value = wasPaused
+      ? await campaignApi.resume(campaignId.value)
+      : await campaignApi.pause(campaignId.value)
+    ElMessage.success(wasPaused ? '战役已恢复：角色可以继续行动' : '战役已暂停：所有角色都不能再行动')
+  } catch (e) {
+    ElMessage.error(errText(e))
+  } finally {
+    acting.value = false
+  }
+}
+
 function doCancelCampaign(): void {
   const c = campaign.value
   if (!c) {
@@ -1080,6 +1116,19 @@ watch(
               推进章节
             </el-button>
             <el-button :disabled="readonly" @click="openEdit">编辑信息</el-button>
+            <!--
+              暂停 / 恢复（用户 2026-12-13）：一个按钮两种状态。
+              暂停后所有角色都不能再行动；恢复后可继续。
+            -->
+            <el-button
+              v-if="!readonly && (canPause || paused)"
+              :type="paused ? 'success' : 'primary'"
+              :loading="acting"
+              data-testid="campaign-pause-toggle"
+              @click="doTogglePause"
+            >
+              {{ paused ? '恢复战役' : '暂停战役' }}
+            </el-button>
             <el-button v-if="!readonly" type="warning" :loading="acting" @click="doFinishCampaign">
               结束战役
             </el-button>

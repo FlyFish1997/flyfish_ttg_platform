@@ -184,4 +184,25 @@ public class CampaignController {
     public ApiResponse<CampaignDtos.CampaignView> cancel(@PathVariable String campaignId) {
         return ApiResponse.ok(campaignService.cancel(campaignId, CurrentUser.id()));
     }
+
+    /**
+     * 暂停战役（用户 2026-12-13）：进行中 → 暂停中；暂停后所有角色都不能再行动，
+     * 恢复（下面的 resume）后才可继续。
+     *
+     * 为什么是「同地址两个动作」而不是一个带参端点：暂停 / 恢复是两条独立的状态迁移，
+     * 各自的前置状态不同（只能暂停进行中、只能恢复暂停中），做成两个端点后
+     * 前端按钮与后端判据一一对应，不存在「传错参数把恢复当暂停」的余地。
+     */
+    @PostMapping("/{campaignId}/pause")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignDtos.CampaignView> pause(@PathVariable String campaignId) {
+        return ApiResponse.ok(campaignService.pause(campaignId, CurrentUser.id()));
+    }
+
+    /** 恢复战役（暂停中 → 进行中）：恢复后角色可以继续行动。 */
+    @PostMapping("/{campaignId}/resume")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignDtos.CampaignView> resume(@PathVariable String campaignId) {
+        return ApiResponse.ok(campaignService.resume(campaignId, CurrentUser.id()));
+    }
 }

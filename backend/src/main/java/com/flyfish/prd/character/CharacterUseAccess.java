@@ -259,9 +259,9 @@ public class CharacterUseAccess {
         Integer count = jdbc.queryForObject(
                 "select count(*) from public.t_campaign_character cc"
                         + " join public.t_campaign c on c.campaign_id = cc.campaign_id"
-                        + " where cc.character_id = ? and c.shop_id = ? and c.status in (?, ?)",
+                        + " where cc.character_id = ? and c.shop_id = ? and c.status in (?, ?, ?)",
                 Integer.class, characterId, shopId,
-                CampaignStatuses.OPEN.get(0), CampaignStatuses.OPEN.get(1));
+                CampaignStatuses.OPEN.get(0), CampaignStatuses.OPEN.get(1), CampaignStatuses.OPEN.get(2));
         return count != null && count > 0;
     }
 

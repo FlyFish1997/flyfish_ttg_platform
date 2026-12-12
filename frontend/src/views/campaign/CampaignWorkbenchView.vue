@@ -326,6 +326,19 @@ const actorStamina = ref<number | null>(null)
 const actorMaxStamina = ref<number | null>(null)
 const staminaNote = ref('')
 
+// ---------- 暂停 / 恢复战役（用户 2026-12-13）----------
+/**
+ * 战役是不是**暂停中**。
+ *
+ * 暂停中 = 所有角色都不能再行动（后端动作链路按 ONGOING 拦，回 40902）。
+ * 前端只用它决定：面板顶部提示语、动作按钮是否可点、主持人面板显示「暂停 / 恢复」。
+ */
+const paused = computed(() => board.value?.status === 'PAUSED')
+/** 只有进行中的战役能暂停（与后端 40902 同一判据）。 */
+const canPause = computed(() => board.value?.status === 'ONGOING')
+/** 暂停 / 恢复请求进行中（防连点）。 */
+const pauseActing = ref(false)
+
 // ---------- 行动面板 ----------
 
 const mode = ref<PanelMode>('none')
@@ -1074,6 +1087,11 @@ const panelActorPosition = computed<{ rowNo: number | null; colNo: number | null
  * `board.battle` 的状态，也不再有「这场战斗已结束只能查看」这类按战斗分支的提示。
  */
 const panelBlockedReason = computed(() => {
+  // 用户 2026-12-13：暂停中优先说「为什么不能行动」——它盖过「轮到谁」这类解释，
+  // 否则暂停时会看到「还没轮到你」，与实际原因（战役被暂停）不符。
+  if (paused.value) {
+    return '战役已暂停：所有角色都不能再行动。恢复后继续（店家在「暂停战役 / 恢复战役」里操作）。'
+  }
   const actor = panelActor.value
   if (!actor) {
     const anyTurnOrder = characters.value.some((c) => c.turnOrder !== null && c.turnOrder !== undefined)
@@ -1167,6 +1185,11 @@ const canOperatePanelActor = computed(
  * 契约 §1.2）。
  */
 const actorOperable = computed(() => {
+  // 用户 2026-12-13：暂停中优先——所有角色都不能行动（后端动作链路回 40902）。
+  // 放在鬼魂判定之前：暂停是全局的，比「这个角色是不是鬼魂」更外层。
+  if (paused.value) {
+    return false
+  }
   // 契约 §75.4 第 2 条：鬼魂态优先——面板行动者生命值 ≤ 0 时**只可结束回合**，
   // 移动 / 使用物品 / 使用技能 / 攻击 / 对话五个入口一律不可用（后端同样回 409 / 40916）。
   // 2026-12-05：不再按有无战斗分支，统一按战役层行动者判。
@@ -4881,6 +4904,14 @@ const v2HostItems = computed(() => {
           : undefined
     },
     {
+      key: 'pause',
+      // 用户 2026-12-13：暂停 / 恢复是同一个条目的两态（与实体状态机一一对应）。
+      label: paused.value ? '恢复战役' : '暂停战役',
+      type: paused.value ? 'success' : 'warning',
+      disabled: !paused.value && !canPause.value,
+      hint: !paused.value && !canPause.value ? '只有进行中的战役能暂停' : undefined
+    },
+    {
       key: 'fixed-place',
       label: fixedPlaceMode.value ? '退出放置固定物建筑' : '放置固定物建筑',
       type: fixedPlaceMode.value ? 'warning' : 'default'
@@ -4929,6 +4960,38 @@ function onV2HostAction(key: string): void {
   }
   if (key === 'fixed-place') {
     toggleFixedPlaceMode()
+    return
+  }
+  if (key === 'pause') {
+    void toggleCampaignPause()
+  }
+}
+
+/**
+ * 暂停 / 恢复战役（用户 2026-12-13）：暂停后所有角色都不能再行动，恢复后可以继续。
+ *
+ * 为什么不做二次确认：暂停可随时恢复、不产生不可逆后果（结束 / 取消才要确认）。
+ * 真值从服务端回来（`loadBoard` 重拉 `/board`），前端不自己改 `board.status`——
+ * 否则一次失败后界面会与后端不一致，玩家看到「已恢复」却动不了。
+ */
+async function toggleCampaignPause(): Promise<void> {
+  if (pauseActing.value) {
+    return
+  }
+  pauseActing.value = true
+  try {
+    if (paused.value) {
+      await campaignApi.resume(campaignId.value)
+      ElMessage.success('战役已恢复：角色可以继续行动')
+    } else {
+      await campaignApi.pause(campaignId.value)
+      ElMessage.success('战役已暂停：所有角色都不能再行动')
+    }
+    await loadBoard()
+  } catch (e) {
+    ElMessage.error(errText(e))
+  } finally {
+    pauseActing.value = false
   }
 }
 
@@ -5041,6 +5104,19 @@ function exitV2Desktop(): void {
       >战役角色卡</el-button>
     </div>
 
+    <!--
+      暂停中横幅（用户 2026-12-13）：所有角色都不能再行动，店家可随时恢复。
+      两版都显示，放在页面级位置（不在某一版的顶部卡里），否则玩家/店家两套布局要各写一份。
+    -->
+    <el-alert
+      v-if="board && paused"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="alert"
+      data-testid="board-paused-banner"
+      title="战役已暂停：所有角色都不能再行动。店家恢复战役后可以继续。"
+    />
     <!--
       新版：老版顶部卡里那两条常驻告警（读盘失败 / 「我的卡」提示）不能丢——
       全屏桌面把老版顶栏藏起来了，所以同样的两条在这里重挂，testid 加 v2- 前缀区分。

@@ -1162,7 +1162,7 @@ export interface AttendanceSummary {
   leave: number
 }
 
-/** 字典 `CAMPAIGN_STATUS`：PREPARING 筹备中 / ONGOING 进行中 / COMPLETED 已完结 / CANCELLED 已取消。 */
+/** 字典 `CAMPAIGN_STATUS`：PREPARING 筹备中 / ONGOING 进行中 / PAUSED 暂停中 / COMPLETED 已完结 / CANCELLED 已取消。 */
 export interface CampaignView {
   campaignId: string
   campaignName: string

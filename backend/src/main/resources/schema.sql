@@ -1353,7 +1353,7 @@ comment on column public.t_campaign.campaign_id is '战役ID';
 comment on column public.t_campaign.campaign_name is '战役名';
 comment on column public.t_campaign.shop_id is '所属店家（存用户表的 user_id，该用户 user_type = SHOP）';
 comment on column public.t_campaign.scenario_id is '使用的剧本（存剧本的 scenario_id）';
-comment on column public.t_campaign.status is '状态：筹备中 / 进行中 / 已完结 / 已取消（取字典 CAMPAIGN_STATUS）';
+comment on column public.t_campaign.status is '状态：筹备中 / 进行中 / 暂停中 / 已完结 / 已取消（取字典 CAMPAIGN_STATUS）';
 comment on column public.t_campaign.start_date is '开团日期';
 comment on column public.t_campaign.end_date is '结团日期（未结团留空）';
 comment on column public.t_campaign.player_limit is '计划人数上限';
@@ -3276,12 +3276,17 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_S
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_CAMPAIGN_STATUS_COMPLETED', 'CAMPAIGN_STATUS', 'COMPLETED', '已完结', null, 3, 1, '#909399', null, current_timestamp, current_timestamp
+select 'SEED_CAMPAIGN_STATUS_PAUSED', 'CAMPAIGN_STATUS', 'PAUSED', '暂停中', null, 3, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_STATUS' and item_code = 'PAUSED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_CAMPAIGN_STATUS_COMPLETED', 'CAMPAIGN_STATUS', 'COMPLETED', '已完结', null, 4, 1, '#909399', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_STATUS' and item_code = 'COMPLETED');
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
-select 'SEED_CAMPAIGN_STATUS_CANCELLED', 'CAMPAIGN_STATUS', 'CANCELLED', '已取消', null, 4, 1, '#F56C6C', null, current_timestamp, current_timestamp
+select 'SEED_CAMPAIGN_STATUS_CANCELLED', 'CAMPAIGN_STATUS', 'CANCELLED', '已取消', null, 5, 1, '#F56C6C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_STATUS' and item_code = 'CANCELLED');
 
 insert into public.t_dict_item

@@ -425,6 +425,51 @@ public class CampaignService {
         return transitToTerminal(campaignId, shopId, CampaignStatuses.CANCELLED);
     }
 
+    /**
+     * 暂停战役（用户 2026-12-13）：进行中 → 暂停中。
+     *
+     * 暂停后**所有角色都不能再行动**——闸门在动作链路里按 ONGOING 判（见 CampaignStatuses#canAct），
+     * 不是一个独立开关；这样「暂停」只有一份真源，不会出现「状态暂停了但某个动作忘了拦」。
+     *
+     * 判定顺序与结束 / 取消同一套：归属（40411）→ 待审窗口（40942）→ 状态（40902）。
+     * 只允许从 ONGOING 暂停：筹备中的战役本来就不能行动，暂停它没有语义；
+     * 终态不可暂停（isTerminal 已在下面拦住）。
+     */
+    @Transactional
+    public CampaignDtos.CampaignView pause(String campaignId, String shopId) {
+        return transitPaused(campaignId, shopId, true);
+    }
+
+    /** 恢复战役：暂停中 → 进行中。恢复后角色可以继续行动。 */
+    @Transactional
+    public CampaignDtos.CampaignView resume(String campaignId, String shopId) {
+        return transitPaused(campaignId, shopId, false);
+    }
+
+    private CampaignDtos.CampaignView transitPaused(String campaignId, String shopId, boolean pause) {
+        CampaignEntity campaign = requireOwned(campaignId, shopId);
+        // 契约 §47.2 第 1、2 条：待审窗口内任何会改变战役状态的写请求一律 40942。
+        // 顺序同 transitToTerminal：归属（40411）→ 闸门（40942）→ 业务状态（40902）。
+        aiPendingGuard.requireClear(campaignId);
+        String current = campaign.getStatus();
+        if (CampaignStatuses.isTerminal(current)) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已经是 " + current + "，不能再" + (pause ? "暂停" : "恢复"));
+        }
+        String target = pause ? CampaignStatuses.PAUSED : CampaignStatuses.ONGOING;
+        if (pause && !CampaignStatuses.ONGOING.equals(current)) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "只有进行中的战役能暂停，当前是 " + current);
+        }
+        if (!pause && !CampaignStatuses.PAUSED.equals(current)) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "只有暂停中的战役能恢复，当前是 " + current);
+        }
+        campaign.setStatus(target);
+        campaign.setUpdatedAt(LocalDateTime.now());
+        return toViews(List.of(campaign)).get(0);
+    }
+
     private CampaignDtos.CampaignView transitToTerminal(String campaignId, String shopId, String target) {
         CampaignEntity campaign = requireOwned(campaignId, shopId);
         // （契约 §47.2 第 1、2 条）：待审窗口内任何会改变战役状态的写请求一律 40942。

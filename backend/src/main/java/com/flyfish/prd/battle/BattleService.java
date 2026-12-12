@@ -1369,6 +1369,16 @@ public class BattleService {
             String ignorePendingDecisionId) {
         CampaignRef campaign = requireCampaign(campaignId);                     // 40411
         requireCampaignReadable(campaign, viewerId);                            // 40302 / 40411
+        // ---- 暂停闸门（用户 2026-12-13）：暂停中一律不许行动 ----
+        // 这是「暂停后所有角色都不能再行动」的唯一闸门：七个动作（含「结束回合」）都走这里，
+        // 所以不会有漏网的动作；AI 托管发起的动作也走这条通道，因此同样被拦住。
+        // 判在动作派发之前、待审窗口之后，与其它战役写端点同一顺序（归属 → 闸门 → 业务校验）。
+        // ⚠️ 刻意不写成「必须 ONGOING」：那会改掉业务规则 §18.1 #4「先手未结算时谁都能动」，
+        // 筹备中的战役因此不再能动作（实测打红 12 条既有用例，且不属于本批口径）。
+        if (CampaignStatuses.blocksActions(campaign.status())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已暂停，所有角色都不能再行动；请店家先恢复战役");
+        }
         String actionType = request.actionType() == null ? "" : request.actionType().trim();
         if (!BattleActionTypes.ALL.contains(actionType)) {
             throw new BizException(ErrorCode.PARAM_INVALID,
