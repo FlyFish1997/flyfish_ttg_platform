@@ -151,8 +151,10 @@ const campaignId = computed(() => String(route.params.campaignId ?? ''))
 /**
  * 玩家模式判定：**按路由名**，不按「当前账号是不是玩家」——
  * 店家也可能从「我的战役」进（§14.6 裁定：玩家侧页面登录即可进），那时仍该是玩家模式。
+ * 批次 D181：玩家**新版**桌面路由 `my-campaign-board-v2` 也必须判为玩家模式，
+ * 否则 shopMode 误真 → 玩家看到店家主持区、且 isV2Desktop 误假（新版布局整个不渲染）。
  */
-const isPlayerMode = computed(() => route.name === 'my-campaign-board')
+const isPlayerMode = computed(() => route.name === 'my-campaign-board' || route.name === 'my-campaign-board-v2')
 const myUserId = computed(() => auth.state.user?.userId ?? '')
 const shopMode = computed(() => !isPlayerMode.value)
 

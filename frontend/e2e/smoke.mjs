@@ -28037,6 +28037,88 @@ await check(
 )
 
 // =====================================================================================
+// 批次 D181（契约 §157 / 业务规则 §96）：玩家新版战役桌面与店家**同一套布局**。
+// 用户 2026-12-13 原话：「玩家的新版战役桌面和店家的不一样，应该用统一样式，以店家现行的为准。」
+// 根因：isPlayerMode 只认 my-campaign-board，不认 my-campaign-board-v2 → 玩家新版被判成店家模式，
+// shopMode 误真、isV2Desktop 误假 → 整个 v2 布局不渲染，反而渲染出店家主持区与跳页按钮。
+// 本条用独立玩家 context 验：v2 结构齐全（与店家同款）+ 权限差异保留（无主持面板 / 跳页按钮 / 查看角色下拉）。
+// =====================================================================================
+await check(
+  'D181：玩家新版战役桌面与店家同款（顶部条 / 底部总面板 / 右侧三短框），且无主持人动作',
+  async () => {
+    // campaignId 从店家 context 取（b64AcceptanceCampaignId 绑全局 page），玩家只负责打开桌面。
+    await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
+    await ensureShopSession()
+    const campaignId = await b64AcceptanceCampaignId()
+
+    const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const playerPage = await playerContext.newPage()
+    const playerErrors = []
+    playerPage.on('pageerror', (e) => playerErrors.push(e.message))
+    try {
+      await playerPage.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+      const inputs = playerPage.locator('input')
+      await inputs.nth(0).fill(PLAYER_USER)
+      await inputs.nth(1).fill(PLAYER_USER_PASSWORD)
+      await playerPage.getByRole('button', { name: '登录' }).click()
+      await playerPage.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 20000 })
+      await playerPage.waitForSelector('.el-menu', { timeout: 20000 })
+
+      await playerPage.goto(`${BASE}/my-campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
+      await playerPage.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+      await playerPage.waitForTimeout(1500)
+
+      // ① 与店家同款的 v2 结构（逐项存在，缺一项即为样式未统一）
+      for (const tid of [
+        'v2-title-line', 'v2-top-bar', 'v2-map-cell', 'v2-chapter-select', 'v2-board-refresh',
+        'v2-exit-desktop', 'v2-action-dock', 'v2-dock-strip-meta', 'v2-dock-toolbar',
+        'v2-log-dock', 'v2-log-box-action', 'v2-log-box-dialogue', 'v2-roster-box',
+      ]) {
+        must(
+          (await playerPage.locator(`[data-testid="${tid}"]`).count()) === 1,
+          `玩家新版桌面必须含 ${tid}（以店家现行为准统一布局）`
+        )
+      }
+      const dockTabs = ['action', 'bag', 'state', 'equip', 'abilities']
+      for (const key of dockTabs) {
+        must(
+          (await playerPage.locator(`[data-testid="v2-dock-tab-${key}"]`).count()) === 1,
+          `玩家新版桌面必须有 ${key} 页签（与店家同款五个）`
+        )
+      }
+      // 全屏：左侧菜单不得渲染（新版共同样式）
+      must(
+        (await playerPage.locator('[data-testid="app-menu"]').count()) === 0,
+        '玩家新版桌面必须全屏：左侧菜单不得渲染（与店家一致）'
+      )
+      // 「收起桌面」仍是虚框按钮，且回到玩家战役列表
+      const exitButton = playerPage.locator('[data-testid="v2-exit-desktop"]')
+      const exitBorder = await exitButton.evaluate((el) => getComputedStyle(el).borderStyle)
+      must(exitBorder === 'dashed', `玩家「收起桌面」必须是虚框：实际 border-style = ${exitBorder}`)
+
+      // ② 权限差异保留：玩家不得有主持人面板 / 店家跳页按钮 / 查看角色下拉
+      must(
+        (await playerPage.locator('[data-testid="v2-host-panel"]').count()) === 0,
+        '玩家新版桌面不得渲染主持人面板（权限口径不因统一样式而放宽）'
+      )
+      must(
+        (await playerPage.locator('[data-testid="v2-host-restore"]').count()) === 0,
+        '玩家新版桌面不得有主持人面板恢复挂钮'
+      )
+      for (const tid of ['v2-enter-campaign-manage', 'v2-enter-campaign-characters', 'v2-panel-role-picker']) {
+        must(
+          (await playerPage.locator(`[data-testid="${tid}"]`).count()) === 0,
+          `玩家新版桌面不得有 ${tid}（店家专属跳页 / 查看角色下拉）`
+        )
+      }
+      await playerPage.screenshot({ path: path.join(OUT, 'd181-player-desktop-v2.png') })
+      must(playerErrors.length === 0, '玩家新版桌面不该有未捕获异常：' + playerErrors.join(' | '))
+    } finally {
+      await playerContext.close()
+    }
+  }
+)
+// =====================================================================================
 // 批次 166（契约 §156 / 业务规则 §95）：暂停 / 恢复战役。
 // 用户 2026-12-13 原话：「店家可以暂停/恢复战役，暂停后所有角色均不可再行动，恢复后可再行动。」
 // 本条验：管理页按钮可点 → 状态变暂停中 → 桌面出现暂停横幅 + 动作按钮不可点 → 恢复后回到进行中。
