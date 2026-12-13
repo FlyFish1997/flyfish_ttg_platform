@@ -147,11 +147,19 @@ public final class MapDtos {
      * `rowNo` / `colNo` 理论上不会为空（ON_MAP 行必带坐标），声明成包装类型是照抄
      * 既有 View 的风格——真遇到脏数据由前端按「画不了就跳过」兜底。
      */
+    /**
+     * 图上角色标记。
+     *
+     * <p>`portraitUrl`（批次 172）：地图编辑页也用**立绘**画角色，与战役桌面视觉一致。
+     * 取值口径与战役桌面同一份判定（{@code CharacterPortraits} 三态 + 默认图兜底），
+     * 但地图编辑期没有「战役生效值」，按**角色卡自身**生命值 / 上限判状态。
+     */
     public record MapCharacterView(
             String characterId,
             String characterName,
             Integer rowNo,
             Integer colNo,
-            String status) {
+            String status,
+            String portraitUrl) {
     }
 }

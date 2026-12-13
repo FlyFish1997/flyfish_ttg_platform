@@ -72,7 +72,7 @@ interface PlaceShape {
   cells: Array<{ rowNo: number; colNo: number }>
 }
 
-type Tool = 'brush' | 'erase' | 'rect' | 'place' | 'npc' | 'select'
+type Tool = 'brush' | 'erase' | 'rect' | 'place' | 'npc' | 'npcRemove' | 'select'
 
 interface CellValues {
   cellType: string
@@ -161,6 +161,8 @@ const emit = defineEmits<{
   (e: 'restoreAll', mapBuildingId: string): void
   /** （批次 74 / D94）「放 NPC」工具下点了一格：父层调位置端点完成放置 / 移动。 */
   (e: 'npcCell', payload: { rowNo: number; colNo: number }): void
+  /** 批次 172：「撤下 NPC」工具点到一个角色身上 → 父层调离场端点（带二次确认）。 */
+  (e: 'npcRemove', payload: { characterId: string }): void
 }>()
 
 // ---------- 状态（与 2D 版逐项对应） ----------
@@ -582,19 +584,41 @@ const zoomPercent = computed<number>({
   }
 })
 
-/** 「适配视图」：回到初始 45° 俯视 + 适配整张图的缩放。 */
+/** 「适配视图」：回到初始 45° 俯视 + 适配整张图的缩放（批次 172 起同时把平移中心归零）。 */
 function resetView(): void {
   zoom.value = 1
   yaw.value = Math.PI / 4
   pitch.value = Math.PI / 4
+  focusX = 0
+  focusZ = 0
   fitCamera()
 }
+
+/**
+ * 批次 172：**按住空格 + 左键拖动 = 平移视角**（用户拍板），中键拖动同样平移。
+ *
+ * 为什么不用左键直接平移：左键已被绘画工具占用（笔刷 / 擦除 / 矩形 / 放建筑 / 放 NPC），
+ * 改成平移会牺牲「按住左键连续涂」。空格是画图软件的通用修饰键，不占工具位。
+ *
+ * 这两个标志必须是 `ref`：上面 `canvasCursor` 要跟着它变（grab / grabbing），
+ * 普通 `let` 不会触发重算。
+ */
+const spaceDown = ref(false)
+/** 当前是否正在平移（只影响光标与事件分支）。 */
+const panningPointer = ref(false)
 
 const canvasCursor = computed(() => {
   if (rotating.value) {
     return 'grabbing'
   }
-  if (tool.value === 'select' || tool.value === 'npc') {
+  // 批次 172：按住空格 = 平移态，光标改成抓手，让人一眼看出「现在拖是移视角，不是画画」。
+  if (panningPointer.value) {
+    return 'grabbing'
+  }
+  if (spaceDown.value) {
+    return 'grab'
+  }
+  if (tool.value === 'select' || tool.value === 'npc' || tool.value === 'npcRemove') {
     return 'pointer'
   }
   const paintTool = tool.value === 'brush' || tool.value === 'erase' || tool.value === 'rect'
@@ -923,6 +947,17 @@ let entranceMat: import('three').MeshBasicMaterial | null = null
 let npcGroundMat: import('three').MeshBasicMaterial | null = null
 let npcTowerMat: ThreeLambert | null = null
 let projectionPoint: import('three').Vector3 | null = null
+
+/**
+ * 批次 172：NPC 立绘贴图缓存（URL → Texture，跨场景重建复用；卸载时统一释放）。
+ *
+ * 与战役桌面同思路：`TextureLoader` 异步载入 `portraitUrl`，失败 / 空 URL 一律静默降级，
+ * 保留原来的「菱形 + 立柱」标记作为兜底——立绘只是把它盖住，不是替换掉命中/提示能力。
+ */
+const npcPortraitTextures = new Map<string, ThreeTexture>()
+const npcPortraitPending = new Set<string>()
+/** 立绘代：卸载时 +1，在途回调回来发现代数对不上就丢弃。 */
+let npcPortraitEpoch = 0
 
 /** 格类型贴图缓存（跨场景重建复用；卸载时统一释放）。 */
 const cellTextures = new Map<string, ThreeTexture>()
@@ -1606,13 +1641,23 @@ function rebuildEntrances(): void {
   entranceGroup.add(mesh)
 }
 
-/** 图上角色标记 ◆：贴地菱形 + 小立柱（只读展示；名字在悬停浮层里）。 */
+/**
+ * 图上角色：**立绘**（批次 172，与战役桌面视觉一致）+ 贴地菱形兜底。
+ *
+ * 三条口径：
+ * 1. **立绘优先**：有 `portraitUrl` 就贴一张面向相机的 Sprite；贴图未到 / 失败静默降级成
+ *    原来的「菱形 + 立柱」标记（不闪、不空白）。命中与「放 / 撤下 NPC」都不依赖立绘。
+ * 2. **建筑格上抬**：角色与一栋生效落位（INTACT / DESTROYED）同格时，整组抬到建筑顶面，
+ *    与战役桌面「棋子站在建筑上」同一观感——否则立绘会被建筑体块埋掉。
+ * 3. 名字仍走悬停浮层（画布不常驻文字，避免 4 万格时糊成一片）。
+ */
 function rebuildNpcs(): void {
   const T = THREE
   if (!T || !npcGroup || !planeUnitGeo || !npcTowerGeo || !npcGroundMat || !npcTowerMat) {
     return
   }
   clearPlainGroup(npcGroup)
+  let portraitCount = 0
   for (const mark of characterMarks.value) {
     const rowNo = mark.rowNo
     const colNo = mark.colNo
@@ -1622,8 +1667,17 @@ function rebuildNpcs(): void {
     if (rowNo < 0 || colNo < 0 || rowNo >= rows.value || colNo >= cols.value) {
       continue
     }
+    // 建筑格上抬：取该格所在生效落位的高度（与 rebuildBuildings 同一份常量）
+    const occupied = placementCells.value.get(rowNo + ':' + colNo)
+    const lift =
+      occupied && (occupied.status === 'INTACT' || occupied.status === 'DESTROYED')
+        ? occupied.status === 'DESTROYED'
+          ? BUILDING_HEIGHT_DESTROYED
+          : BUILDING_HEIGHT_INTACT
+        : 0
+
     const group = new T.Group()
-    group.position.set(worldX(colNo), PICK_PLANE_Y, worldZ(rowNo))
+    group.position.set(worldX(colNo), PICK_PLANE_Y + lift, worldZ(rowNo))
     const diamond = new T.Mesh(planeUnitGeo, npcGroundMat)
     diamond.rotation.x = -Math.PI / 2
     diamond.scale.set(0.5, 0.5, 1)
@@ -1633,8 +1687,59 @@ function rebuildNpcs(): void {
     tower.position.y = 0.22
     tower.rotation.y = Math.PI / 4
     group.add(tower)
+    // 立绘：有 URL 且贴图已缓存时才挂（未到货的由回调触发一次重建）
+    const url = (mark as { portraitUrl?: string | null }).portraitUrl
+    if (url) {
+      const texture = npcPortraitTextures.get(url)
+      if (texture) {
+        const sprite = new T.Sprite(
+          new T.SpriteMaterial({ map: texture, transparent: true, depthWrite: false })
+        )
+        sprite.scale.set(NPC_PORTRAIT_SIZE, NPC_PORTRAIT_SIZE * NPC_PORTRAIT_ASPECT, 1)
+        sprite.position.y = NPC_PORTRAIT_SIZE * NPC_PORTRAIT_ASPECT * 0.5
+        group.add(sprite)
+        portraitCount += 1
+      } else {
+        requestNpcPortrait(T, url)
+      }
+    }
     npcGroup.add(group)
   }
+  if (npcPortraitCount.value !== portraitCount) {
+    npcPortraitCount.value = portraitCount
+  }
+}
+
+/** 立绘在场景里的宽度（世界单位；1 格 = 1 单位，留一点余量避免压到邻格）。 */
+const NPC_PORTRAIT_SIZE = 0.82
+/** 立绘宽高比：角色立绘是竖构图，高度按宽度乘这个系数。 */
+const NPC_PORTRAIT_ASPECT = 1.6
+
+/** 请求一张 NPC 立绘贴图（同一 URL 只发一次；到货后触发一次 NPC 层重建）。 */
+function requestNpcPortrait(T: ThreeModule, url: string): void {
+  if (npcPortraitPending.has(url)) {
+    return
+  }
+  npcPortraitPending.add(url)
+  const epoch = npcPortraitEpoch
+  const loader = new T.TextureLoader()
+  loader.load(
+    url,
+    (texture: ThreeTexture) => {
+      npcPortraitPending.delete(url)
+      if (epoch !== npcPortraitEpoch) {
+        return
+      }
+      npcPortraitTextures.set(url, texture)
+      rebuildNpcs()
+      needsRender = true
+    },
+    undefined,
+    () => {
+      // 静默降级：保持「菱形 + 立柱」，不提示、不重试
+      npcPortraitPending.delete(url)
+    }
+  )
 }
 
 /** 待保存改动：红框（与「已保存」一眼区分），只画 diff 里的格子。 */
@@ -1808,6 +1913,10 @@ function rebuildAll3d(): void {
 // ---------- 相机 / 渲染循环 ----------
 
 /** 相机对准整张图（按图大小算距离；旋转 / 缩放都只是改这个距离与角度）。 */
+/** 批次 172：视角中心（空格 / 中键拖拽平移改这两个值；与战役桌面同一口径）。 */
+let focusX = 0
+let focusZ = 0
+
 function fitCamera(): void {
   const cam = camera
   if (!cam) {
@@ -1816,11 +1925,16 @@ function fitCamera(): void {
   const span = Math.max(cols.value, rows.value, 1)
   const distance = (span * 1.35) / zoom.value
   cam.position.set(
-    distance * Math.cos(pitch.value) * Math.sin(yaw.value),
+    focusX + distance * Math.cos(pitch.value) * Math.sin(yaw.value),
     distance * Math.sin(pitch.value),
-    distance * Math.cos(pitch.value) * Math.cos(yaw.value)
+    focusZ + distance * Math.cos(pitch.value) * Math.cos(yaw.value)
   )
-  cam.lookAt(0, 0, 0)
+  cam.lookAt(focusX, 0, focusZ)
+  // 批次 172 标尺：模板不追踪模块级 let，这里显式写进 ref
+  const focusText = Math.round(focusX * 1000) / 1000 + ',' + Math.round(focusZ * 1000) / 1000
+  if (cameraFocusText.value !== focusText) {
+    cameraFocusText.value = focusText
+  }
   centersDirty = true
   needsRender = true
 }
@@ -1945,6 +2059,51 @@ let rotatingPointer = false
 let lastPointerX = 0
 let lastPointerY = 0
 
+// 平移标志在 `canvasCursor` 之前声明（computed 要读它）。
+
+function onKeyDown(event: KeyboardEvent): void {
+  if (event.code === 'Space' || event.key === ' ') {
+    spaceDown.value = true
+    // 焦点不在输入框里时，空格会**滚动页面**（浏览器默认行为）：
+    // 一旦页面滚动，「按住空格再拖」拖到的就不是原来的位置了（实测会把画布拖出视口）。
+    // 所以只在非输入态拦掉滚动；输入框里打字仍要能出空格。
+    if (!isTextEntry(event.target)) {
+      event.preventDefault()
+    }
+  }
+}
+
+/**
+ * 焦点是否在可输入元素里（输入框 / 文本域 / 内容可编辑）。
+ * 空格在这类元素里是**字符**，不是快捷键，必须放行。
+ */
+function isTextEntry(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) {
+    return false
+  }
+  const tag = el.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true
+}
+
+function onKeyUp(event: KeyboardEvent): void {
+  if (event.code === 'Space' || event.key === ' ') {
+    spaceDown.value = false
+  }
+}
+
+/** 平移一格屏幕像素对应的世界位移（随缩放同步，拖动手感一致）。 */
+function panBy(dx: number, dy: number): void {
+  const span = Math.max(cols.value, rows.value, 1)
+  const rect = canvasRef.value?.getBoundingClientRect()
+  const width = Math.max(1, rect?.width ?? 800)
+  const rate = span / width / zoom.value
+  focusX -= dx * rate * Math.cos(yaw.value)
+  focusZ += dx * rate * Math.sin(yaw.value)
+  focusZ -= dy * rate * Math.sin(pitch.value)
+  fitCamera()
+}
+
 /** 事件坐标 → 格子：射线打「拾取平面」，命中点反算行列（3D 没有线性格心公式）。 */
 function cellFromEvent(event: PointerEvent): { row: number; col: number } | null {
   const canvas = canvasRef.value
@@ -1998,8 +2157,22 @@ function onPointerDown(event: PointerEvent): void {
   if (!canvas) {
     return
   }
-  // 右键 / 中键：拖拽旋转相机（顺带把浏览器右键菜单 / 中键滚动挡掉）
-  if (event.button === 2 || event.button === 1) {
+  // 暂停：中键拖动 = 平移（批次 172）；右键 = 旋转
+  if (event.button === 1) {
+    event.preventDefault()
+    panningPointer.value = true
+    rotating.value = true
+    lastPointerX = event.clientX
+    lastPointerY = event.clientY
+    try {
+      canvas.setPointerCapture(event.pointerId)
+    } catch {
+      // 某些浏览器 / 测试环境不支持指针捕获：不影响后续事件
+    }
+    return
+  }
+  // 右键：拖拽旋转相机（顺带把浏览器右键菜单挡掉）
+  if (event.button === 2) {
     event.preventDefault()
     rotatingPointer = true
     rotating.value = true
@@ -2008,7 +2181,20 @@ function onPointerDown(event: PointerEvent): void {
     try {
       canvas.setPointerCapture(event.pointerId)
     } catch {
-      // 某些浏览器 / 测试环境不支持指针捕获：不影响后续事件
+      // 同上
+    }
+    return
+  }
+  // 空格 + 左键：平移视角（不进入任何绘画工具分支）
+  if (event.button === 0 && spaceDown.value) {
+    event.preventDefault()
+    panningPointer.value = true
+    lastPointerX = event.clientX
+    lastPointerY = event.clientY
+    try {
+      canvas.setPointerCapture(event.pointerId)
+    } catch {
+      // 同上
     }
     return
   }
@@ -2034,6 +2220,21 @@ function onPointerDown(event: PointerEvent): void {
   // 所以这里**不受占用格分支影响**：点到建筑格 / 建筑内也照常回传。
   if (tool.value === 'npc') {
     emit('npcCell', { rowNo: pos.row, colNo: pos.col })
+    return
+  }
+
+  // 批次 172「撤下 NPC」：点到那一格上的角色 → 回传它的 characterId，由父层弹二次确认并调离场端点。
+  // 点空格给出提示（不静默失败）；判定（谁在图上）仍以后端为准。
+  if (tool.value === 'npcRemove') {
+    const target = characterMarks.value.find(
+      (m) => m.rowNo === pos.row && m.colNo === pos.col
+    )
+    if (target) {
+      emit('npcRemove', { characterId: target.characterId })
+    } else {
+      localHint.value = '这一格没有已放置的 NPC。要用「撤下 NPC」请点在角色立绘所在的格子上。'
+      needsRender = true
+    }
     return
   }
 
@@ -2072,6 +2273,14 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
+  if (panningPointer.value) {
+    const dx = event.clientX - lastPointerX
+    const dy = event.clientY - lastPointerY
+    lastPointerX = event.clientX
+    lastPointerY = event.clientY
+    panBy(dx, dy)
+    return
+  }
   if (rotatingPointer) {
     const dx = event.clientX - lastPointerX
     const dy = event.clientY - lastPointerY
@@ -2174,6 +2383,11 @@ function finishDrag(): void {
 function onWindowPointerUp(): void {
   if (dragging.value) {
     finishDrag()
+  }
+  if (panningPointer.value) {
+    panningPointer.value = false
+    rotating.value = false
+    needsRender = true
   }
   if (rotatingPointer) {
     rotatingPointer = false
@@ -2355,12 +2569,17 @@ onMounted(() => {
   // 格类型图片（与字典同一个「进页面拉一次」的时机；失败静默降级为字典色）
   void cellImages.load()
   window.addEventListener('pointerup', onWindowPointerUp)
+  // 批次 172：空格 = 平移修饰键（只标状态，不拦默认行为）
+  window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('keyup', onKeyUp)
   observeViewport(viewportRef.value)
   void init()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('pointerup', onWindowPointerUp)
+  window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('keyup', onKeyUp)
   teardown()
 })
 
@@ -2492,6 +2711,16 @@ const hoverCellText = computed(() => {
   return h ? h.row + ',' + h.col : ''
 })
 
+/**
+ * 批次 172：相机标尺（只读，供真浏览器判据读）。
+ *
+ * `focus` 必须用响应式来源：`focusX/focusZ` 是模块级 let，模板不会追踪它们，
+ * 所以这里把「最近一次 fitCamera 时的中心」记进一个 ref。
+ */
+const cameraFocusText = ref('0,0')
+/** 已经画出立绘的 NPC 数量（立绘贴图到货后才计入；供判据区分「有立绘」与「只有兜底标记」）。 */
+const npcPortraitCount = ref(0)
+
 /** 图例右侧的格数文案（与 2D 版文案一致）。 */
 const gridSizeText = computed(() =>
   hasGrid.value ? cols.value + ' × ' + rows.value + ' = ' + cols.value * rows.value + ' 格' : '0 格'
@@ -2515,6 +2744,8 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
         <el-radio-button value="rect">矩形填充</el-radio-button>
         <el-radio-button value="place">摆放建筑</el-radio-button>
         <el-radio-button value="npc">放 NPC</el-radio-button>
+        <!-- 批次 172：在画布上直接把已放置的 NPC 撤下（点角色即可，父层弹二次确认） -->
+        <el-radio-button value="npcRemove" data-testid="editor-tool-npc-remove">撤下 NPC</el-radio-button>
         <el-radio-button value="select">选择</el-radio-button>
       </el-radio-group>
 
@@ -2612,6 +2843,9 @@ defineExpose({ clearPending, setTool, select: selectPlacement, paintCell })
             :data-cell-centers="cellCentersText"
             :data-entrance-cells="entranceCellCount"
             :data-building-cells="buildingCellCount"
+            :data-zoom="zoom"
+            :data-focus="cameraFocusText"
+            :data-npc-portrait-count="npcPortraitCount"
             :style="{ cursor: canvasCursor }"
             @pointerdown="onPointerDown"
             @pointermove="onPointerMove"

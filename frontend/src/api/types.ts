@@ -1990,6 +1990,8 @@ export interface MapCharacterView {
   rowNo: number | null
   colNo: number | null
   status: string
+  /** 批次 172：地图编辑页用立绘画角色（与战役桌面视觉一致）；服务端已按三态 + 默认图兜底。 */
+  portraitUrl?: string | null
 }
 
 /** 站位面板里的地图元信息（只要画布需要的四项 + 类型）。 */

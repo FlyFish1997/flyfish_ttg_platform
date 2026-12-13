@@ -1034,6 +1034,10 @@ class MapFlowTest extends AbstractApiTest {
         assertThat(rowA.get("colNo")).isEqualTo(0);
         assertThat(rowA.get("status")).isEqualTo("ON_MAP");
         assertThat(rowA.get("characterName")).asString().contains("标记A");
+        // （批次 172）立绘：地图编辑页用立绘画角色（与战役桌面视觉一致）。
+        // 未上传自定义立绘时服务端按默认图兜底，所以这里断言「非空且是图片地址」。
+        assertThat(rowA.get("portraitUrl")).asString().isNotBlank();
+        assertThat(rowA.get("portraitUrl")).asString().contains(".png");
 
         // A 离场 → 只剩 B
         assertThat(post("/api/characters/" + npcA + "/position/leave?mapId=" + mapId, null, token)

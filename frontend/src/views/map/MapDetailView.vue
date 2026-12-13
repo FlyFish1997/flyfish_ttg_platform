@@ -703,6 +703,35 @@ async function leaveNpc(): Promise<void> {
   }
 }
 
+/**
+ * 批次 172：画布「撤下 NPC」工具点到一个角色 → 直接离场（与下拉里「离场」按钮同一条端点）。
+ *
+ * 为什么复用 `positionApi.leave`：撤下 = 位置行置 OFF_MAP，判定与「站位」面板只有后端一份实现，
+ * 这里只提供更短的入口（不用先在下拉里找角色）。
+ */
+async function onCanvasNpcRemove(payload: { characterId: string }): Promise<void> {
+  const label = npcById.value.get(payload.characterId)?.characterName ?? payload.characterId
+  try {
+    await ElMessageBox.confirm(
+      `确定把「${label}」从这张地图撤下吗？撤下后状态变为「已离场」，历史行保留；再次放位可以重新站上去。`,
+      '撤下 NPC',
+      { type: 'warning', confirmButtonText: '确认撤下', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  acting.value = true
+  try {
+    await positionApi.leave(payload.characterId, props.mapId)
+    ElMessage.success(`${label} 已撤下（OFF_MAP）`)
+    await loadMapCharacters()
+  } catch (e) {
+    ElMessage.error(e instanceof ApiError ? `${e.message}（错误码 ${e.code}）` : '撤下失败，请稍后再试')
+  } finally {
+    acting.value = false
+  }
+}
+
 // ---------- 摆放建筑 ----------
 
 const placeForm = reactive<{ buildingId: string; originRow: number | undefined; originCol: number | undefined }>({
@@ -1430,6 +1459,7 @@ onMounted(() => {
           @restore-all="onCanvasRestoreAll"
           @select="onSelectPlacement"
           @npc-cell="onCanvasNpcCell"
+          @npc-remove="onCanvasNpcRemove"
         />
         <MapCanvasEditor
           v-else

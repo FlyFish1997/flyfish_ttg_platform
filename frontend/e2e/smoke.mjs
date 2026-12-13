@@ -4757,6 +4757,107 @@ await check(
 //   ⑤ 直接 `POST /api/characters/{id}/items` → **40000**（§31.5：玩家卡物品只能从仓库取出）；
 //   ⑥ 界面：`/my-warehouse` 显示容量 / 已占 / 明细；玩家卡面板**有**「从仓库取出」、**没有**「加物品」。
 //
+// =====================================================================================
+// 批次 172（用户 2026-12-14 四条）：地图编辑器的样式与战役桌面一致。
+//   ① 按住空格 + 左键拖动 = 平移视角（左键不按空格仍是绘画工具）；
+//   ② 重置视角按钮（适配视图）把拖过的视角与平移中心归位；
+//   ③ NPC 用**立绘**画（不再是圆柱小塔），与战役桌面视觉一致；
+//   ④ 画布上「撤下 NPC」工具（点角色即离场，带二次确认）。
+// =====================================================================================
+await check('批次172：地图编辑 3D——空格+左键平移、重置视角归位、NPC 立绘、撤下 NPC 工具', async () => {
+  await page.goto(String(BASE) + '/campaigns', { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const campaigns = await apiProbe(page, '/api/campaigns/mine', 'GET')
+  const acc = (campaigns.body?.data ?? []).find((c) => c.campaignName === '验收·三章战役')
+  must(!!acc, '批次172：演示库应自带「验收·三章战役」')
+  const board = await apiProbe(page, '/api/campaigns/' + acc.campaignId + '/board', 'GET')
+  const mapId = board.body?.data?.mapId
+  must(!!mapId, '批次172：验收战役应有地图')
+
+  await page.goto(String(BASE) + '/maps/' + mapId, { waitUntil: 'domcontentloaded' })
+  const canvas = page.locator('[data-testid="map-editor-canvas"]')
+  await canvas.waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="map-editor-canvas"]')?.getAttribute('data-three-ready') === '1',
+    null,
+    { timeout: 25000 }
+  )
+  await page.waitForTimeout(800)
+
+  const readView = async () => ({
+    zoom: Number(await canvas.getAttribute('data-zoom')),
+    focus: (await canvas.getAttribute('data-focus')) ?? '',
+    portraits: Number((await canvas.getAttribute('data-npc-portrait-count')) ?? '0')
+  })
+
+  // ---------- ③ NPC 立绘 ----------
+  const chars = await apiProbe(page, '/api/maps/' + mapId + '/characters', 'GET')
+  const onMap = (chars.body?.data ?? []).filter((c) => c.rowNo !== null && c.colNo !== null)
+  must(onMap.length > 0, '批次172：该图应有已放置的 NPC（演示数据）')
+  must(
+    onMap.every((c) => typeof c.portraitUrl === 'string' && c.portraitUrl.length > 0),
+    '批次172：/api/maps/{id}/characters 应给每个角色 portraitUrl（立绘）'
+  )
+  const stat0 = await readView()
+  must(
+    stat0.portraits >= Math.min(onMap.length, 3),
+    '批次172：NPC 应以立绘画出（期望 ≥ ' + Math.min(onMap.length, 3) + '），实际 ' + stat0.portraits
+  )
+
+  // ---------- ④ 撤下 NPC 工具 ----------
+  must(
+    (await page.locator('[data-testid="editor-tool-npc-remove"]').count()) === 1,
+    '批次172：工具栏必须有「撤下 NPC」'
+  )
+
+  // ---------- ① 空格 + 左键拖动 = 平移 ----------
+  // 画布在页面上靠下，先滚进视口：否则鼠标点的坐标落在视口外，pointerdown 不会到画布上
+  // （实测命中率随视口高度变化，是本判据先前红条的真因）。
+  await canvas.scrollIntoViewIfNeeded()
+  await page.waitForTimeout(200)
+  const box = await canvas.boundingBox()
+  must(!!box, '批次172：3D 画布必须有尺寸')
+  const vp = page.viewportSize() ?? { width: 0, height: 0 }
+  console.log('      [第172条] canvas box=' + JSON.stringify(box) + ' viewport=' + JSON.stringify(vp))
+  // 画布高 620，页面顶部还有卡片，整个画布**底半部在视口外**；
+  // 取「中心 x + 可见部分中部 y」这个点，才是鼠标真正能命中的地方。
+  const cx0 = box.x + box.width / 2
+  const visTop = Math.max(box.y, 0)
+  const visBottom = Math.min(box.y + box.height, vp.height)
+  must(
+    visBottom - visTop >= 80,
+    '批次172：画布可见部分太窄（鼠标没法拖动），visTop=' + visTop + ' visBottom=' + visBottom
+  )
+  const cy0 = Math.round((visTop + visBottom) / 2)
+  await page.mouse.move(cx0, cy0)
+  await page.keyboard.down('Space')
+  await page.waitForTimeout(100)
+  await page.mouse.down()
+  await page.mouse.move(cx0 + 150, Math.min(cy0 + 60, visBottom - 10), { steps: 10 })
+  await page.mouse.up()
+  await page.keyboard.up('Space')
+  await page.waitForTimeout(400)
+  const afterPan = await readView()
+  must(
+    afterPan.focus !== '0,0' && afterPan.focus !== stat0.focus,
+    '批次172：空格+左键拖动必须平移视角（data-focus 应改变），before=' + stat0.focus + ' after=' + afterPan.focus
+  )
+  must(
+    Math.abs(afterPan.zoom - stat0.zoom) < 0.001,
+    '批次172：平移不应改变缩放，before=' + stat0.zoom + ' after=' + afterPan.zoom
+  )
+
+  // ---------- ② 适配视图把平移中心归零 ----------
+  await page.getByRole('button', { name: '适配视图' }).click()
+  await page.waitForTimeout(400)
+  const afterReset = await readView()
+  must(
+    afterReset.focus === '0,0' && Math.abs(afterReset.zoom - 1) < 0.001,
+    '批次172：适配视图必须把视角归位（focus=0,0 / zoom=1），实际 ' + JSON.stringify(afterReset)
+  )
+  await page.screenshot({ path: path.join(OUT, '172-map-editor-3d.png') })
+})
+
 // 用新注册的玩家（不是 demo_player）：容量初始值与「仓库为空」才可判定；重复运行不吃历史数据。
 // =====================================================================================
 await check(

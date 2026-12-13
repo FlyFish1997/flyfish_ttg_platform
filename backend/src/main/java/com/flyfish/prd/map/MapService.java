@@ -633,9 +633,24 @@ public class MapService {
             if (character == null) {
                 continue;
             }
+            // （批次 172）立绘：与战役桌面同一份三态判定（CharacterPortraits），
+            // 但地图编辑期没有「战役生效值」，按**角色卡自身**生命值 / 上限判状态。
+            com.flyfish.prd.character.CharacterPortraits.State portraitState =
+                    com.flyfish.prd.character.CharacterPortraits.stateOf(
+                            character.getHealthPoint(), character.getMaxHealthPoint());
+            // 种族名不在这里查（MapService 不依赖种族仓储）：`resolve` 在 NORMAL 且无自定义立绘时，
+            // 传 null 会退回 `DefaultAssets.defaultPortraitUrl()` 的通用默认图，不会报错；
+            // 自定义立绘与残血 / 死亡默认图都不受种族名影响。
+            String portraitUrl = com.flyfish.prd.character.CharacterPortraits.resolve(
+                    portraitState,
+                    character.getPortraitUrl(),
+                    character.getPortraitLowUrl(),
+                    character.getPortraitDeadUrl(),
+                    null,
+                    character.getGender());
             views.add(new MapDtos.MapCharacterView(
                     character.getCharacterId(), character.getCharacterName(),
-                    row.getRowNo(), row.getColNo(), row.getStatus()));
+                    row.getRowNo(), row.getColNo(), row.getStatus(), portraitUrl));
         }
         return views;
     }
