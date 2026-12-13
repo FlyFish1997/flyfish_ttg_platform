@@ -1210,6 +1210,10 @@ function rebuildScene(): void {
     tokenMeshes.set(token.campaignCharacterId, group)
   }
 
+  // 批次 171：新 Sprite 默认 visible = true，必须在重建后**立刻**按常驻集合收敛一次。
+  // 否则会呈现「选中角色后所有名字都显示，直到鼠标移入才纠正」的错误状态。
+  applyLabelHover(null)
+  applyLabelHover(null)
   fitCamera()
   needsRender = true
 }
@@ -1473,9 +1477,12 @@ let focusZ = 0
 /**
  * 批次 170：重置视角的**过渡动画**（用户要求「不要一下子回归，要有过渡过程」）。
  *
- * 起点在调用时快照，终点是初始视角；用 easeOutCubic 在 420ms 内插值。
+ * 起点在调用时快照，终点是初始视角；用 easeOutCubic 在 `viewResetDurationMs()` 内插值。
  * 每帧写回 zoom / yaw / pitch / focus，再 fitCamera() —— 复用现有按需渲染，
  * 动画期间每帧都会把 needsRender 置真，因此不需要额外的动画循环。
+ *
+ * **速率口径**（用户 2026-12-13）：`VIEW_RESET_RATE = 1` 是基准时长 420ms；
+ * 速率越大越**快**。当前取 `0.8`（即比基准慢 25%，时长 525ms）。
  */
 interface ViewTween {
   fromZoom: number
@@ -1487,6 +1494,17 @@ interface ViewTween {
   durationMs: number
 }
 let viewTween: ViewTween | null = null
+
+/** 速率 1 对应的基准时长（毫秒）。 */
+const VIEW_RESET_BASE_MS = 420
+/** 过渡速率（1 = 基准；0.8 = 慢 25%）。用户口径：以此为标准后续可继续调。 */
+const VIEW_RESET_RATE = 0.8
+
+/** 速率换算成时长：速率越大越短；异常值退回基准。 */
+function viewResetDurationMs(): number {
+  const rate = VIEW_RESET_RATE > 0 ? VIEW_RESET_RATE : 1
+  return Math.round(VIEW_RESET_BASE_MS / rate)
+}
 
 /** easeOutCubic：起步快、收尾缓，视觉上「稳稳停住」。 */
 function easeOutCubic(t: number): number {
@@ -1502,7 +1520,7 @@ function startViewReset(): void {
     fromFocusX: focusX,
     fromFocusZ: focusZ,
     startMs: performance.now(),
-    durationMs: 420
+    durationMs: viewResetDurationMs()
   }
   needsRender = true
 }
@@ -1801,6 +1819,17 @@ function applyLabelHover(hoveredId: string | null): void {
     group.userData.labelHoverFactor = factor
     changed = true
   }
+  // 同步只读标尺：可见名字数量（供冒烟断言「选中后只显示 1~2 个名字」）
+  let visibleTotal = 0
+  for (const [, group] of tokenMeshes) {
+    const label = group.userData.labelSprite as import('three').Sprite | undefined
+    if (label && label.visible) {
+      visibleTotal += 1
+    }
+  }
+  if (visibleLabelCount.value !== visibleTotal) {
+    visibleLabelCount.value = visibleTotal
+  }
   if (changed) {
     needsRender = true
   }
@@ -1955,6 +1984,15 @@ const animating = ref(false)
  * 模板不会因为它更新而重渲染（`rebuildScene` 里改完这里才刷得到）。
  */
 const portraitPlaneCount = ref(0)
+
+/**
+ * 当前**可见**的名字 Sprite 数量（模板上的 `data-visible-label-count`，给冒烟一条可判读据）。
+ *
+ * 为什么需要它：名字是否显示是 three 场景内的 Sprite 属性，DOM 上无从观察；
+ * 而「选中一个角色后只应显示 选中者 + 当前行动者」是明确口径，
+ * 数量是最直接、最不受鼠标状态影响的判据（不需要先把鼠标移进去才能纠正）。
+ */
+const visibleLabelCount = ref(0)
 
 /**
  * 播一段移动动画：棋子沿路径**逐格**移动（每格 `MOVE_MS_PER_CELL` ms），返回 Promise 在动画结束时兑现。
@@ -2231,6 +2269,7 @@ defineExpose({
       :data-path-count="path.length"
       :data-animating="animating ? '1' : '0'"
       :data-portrait-count="portraitPlaneCount"
+      :data-visible-label-count="visibleLabelCount"
       :data-entrance-count="entranceCount"
       :data-cell-centers="cellCenters.join(',')"
       :data-speech-bubble-lines="speechBubbleLineCount"

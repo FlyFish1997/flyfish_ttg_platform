@@ -28126,6 +28126,68 @@ await check(
       )
     }
 
+    // 批次 171 第 2 条：桌面名字默认**不得全部显示**——只显示「当前行动者 + 顺序选中者」。
+    // 原缺陷：nameVisibleIds 变化触发 rebuildScene，新 Sprite 默认 visible=true，
+    // 于是选中角色后所有名字都亮起，直到鼠标移入画布才被 applyLabelHover 纠正。
+    // 这里在鼠标**移出画布**的状态下读标尺：若重建后未收敛，可见数会等于棋子总数。
+    // 用「B163预过滤战役」来验：它是本脚本前面判据建的、ONGOING 且图上有 3 个棋子，
+    // 而验收战役的三个角色都没有本章位置（rowNo = null），无法提供区分度。
+    const b171Campaigns = await apiProbe(page, '/api/campaigns/mine', 'GET')
+    const b171Target = (b171Campaigns.body?.data ?? []).find((c) =>
+      String(c.campaignName ?? '').startsWith('B163预过滤战役_')
+    )
+    must(!!b171Target, '批次171：应有本轮前面判据建的「B163预过滤战役」可用')
+    await page.goto(BASE + '/campaigns/' + b171Target.campaignId + '/desktop', { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    await page.waitForTimeout(2000)
+
+    const canvas3dForName = page.locator('[data-testid="campaign-board-3d"]')
+    if ((await canvas3dForName.count()) === 1) {
+      const readLabels = async () => ({
+        visible: Number(await canvas3dForName.getAttribute('data-visible-label-count')),
+        total: Number(await canvas3dForName.getAttribute('data-token-count')),
+      })
+      await page.mouse.move(5, 5)
+      await page.waitForTimeout(300)
+      const idle = await readLabels()
+      if (idle.total === 0) {
+        // 仍然没有棋子 = 这条判据在本轮环境里没有区分度。**显式标注未验证**，不当作通过。
+        console.log(
+          '  （未验证）批次171 名字可见性：本轮该图棋子数为 0，无法区分「全部显示」与「收敛显示」'
+        )
+      } else {
+        must(
+          idle.visible <= 2,
+          '批次171：桌面默认只应显示「当前行动者 + 顺序选中者」的名字（最多 2 个），' +
+            '不得全部显示；实际可见 ' + idle.visible + ' / 共 ' + idle.total + ' 个棋子'
+        )
+        if (idle.total > 2) {
+          must(
+            idle.visible < idle.total,
+            '批次171：场上 ' + idle.total + ' 个棋子时不得全部显示名字；实际可见 ' + idle.visible
+          )
+        }
+      }
+      // 触发一次重建（刷新按钮会重拉 /board 并重建场景），重建后仍必须收敛到 ≤ 2
+      await page.locator('[data-testid="v2-board-refresh"]').click()
+      await page.waitForTimeout(1500)
+      await page.mouse.move(5, 5)
+      await page.waitForTimeout(400)
+      const afterRebuild = await readLabels()
+      must(
+        afterRebuild.visible <= 2,
+        '批次171：重建场景后名字可见性必须立刻收敛，不得等鼠标移入才纠正；' +
+          '实际重建后可见 ' + afterRebuild.visible + ' / 共 ' + afterRebuild.total + ' 个棋子'
+      )
+      if (afterRebuild.total > 2) {
+        must(
+          afterRebuild.visible < afterRebuild.total,
+          '批次171：重建后仍不得全部显示名字；实际可见 ' + afterRebuild.visible +
+            ' / 共 ' + afterRebuild.total + ' 个棋子'
+        )
+      }
+    }
+
     // 批次 170 第 2 条：右侧三张短框必须整体落在行动顺序条**下方**，不得压住它
     const logArea = page.locator('[data-testid="v2-log-area"]')
     const turnStrip = page.locator('[data-testid="v2-top-bar"] [data-testid="board-turn-roster"]')
