@@ -382,6 +382,19 @@ const v2DockTab = ref<'action' | 'bag' | 'state' | 'equip' | 'abilities'>('actio
  * 地图保持满屏，操作内容也不丢。
  */
 const v2DockFloatVisible = ref(false)
+/** 批次 168 第 7 条：二级面板可拖动，坐标与主持人面板同口径（父组件持有、视口坐标）。 */
+const v2DockFloatX = ref(0)
+const v2DockFloatY = ref(0)
+/** 批次 168 第 3 条：行动顺序里选中的角色；桌面名字常驻条件之一。 */
+const v2SelectedCharacterId = ref<string | null>(null)
+/** 桌面名字常驻集合：当前行动者 + 顺序里选中的角色；其余默认隐藏，悬浮时才显示。 */
+const v2NameVisibleIds = computed(() => {
+  const ids = new Set<string>()
+  const cur = board.value?.currentActorCampaignCharacterId
+  if (cur) ids.add(cur)
+  if (v2SelectedCharacterId.value) ids.add(v2SelectedCharacterId.value)
+  return Array.from(ids)
+})
 /** 悬浮面板的标题（= 当前功能名），用于浮层头部与无障碍标签。 */
 const v2DockFloatTitle = computed(() => ({
   action: '行动',
@@ -3996,6 +4009,12 @@ function openTurnRosterContextMenu(payload: {
  */
 const focusedCharacterId = ref<string | null>(null)
 
+/** 批次 168 第 3 条：顺序里选中一个角色 → 名字常驻显示（切换后前一个隐藏），并沿用原聚焦逻辑。 */
+function onV2TurnSelect(campaignCharacterId: string): void {
+  v2SelectedCharacterId.value = campaignCharacterId
+  void focusTurnRosterCharacter(campaignCharacterId)
+}
+
 async function focusTurnRosterCharacter(campaignCharacterId: string): Promise<void> {
   const char = characters.value.find((row) => row.campaignCharacterId === campaignCharacterId)
   if (!char) {
@@ -4933,7 +4952,59 @@ function onV2DockTab(next: 'action' | 'bag' | 'state' | 'equip' | 'abilities'): 
   v2DockTab.value = next
   panelTab.value = next
   // 用户第 2 条（图 9.PNG 口径）：点具体功能 → **在桌面正面浮出悬浮面板**显示它的可操作内容。
+  // 必须先显示再量尺寸：hidden 元素 offsetWidth 为 0，用兜底值会算到视口外（实测踩到过）
   v2DockFloatVisible.value = true
+  void nextTick(() => {
+    const box = document.querySelector('.v2-dock-body') as HTMLElement | null
+    const w = box?.offsetWidth ?? Math.min(880, window.innerWidth * 0.92)
+    const h = box?.offsetHeight ?? window.innerHeight * 0.74
+    v2DockFloatX.value = Math.max(0, Math.round((window.innerWidth - w) / 2))
+    v2DockFloatY.value = Math.max(0, Math.round((window.innerHeight - h) / 2))
+  })
+}
+
+/** 批次 168 第 7 条：二级面板拖拽（只有头部是把手，坐标夹在视口内）。 */
+let v2DockDragging = false
+let v2DockDragOriginX = 0
+let v2DockDragOriginY = 0
+let v2DockDragPointerX = 0
+let v2DockDragPointerY = 0
+let v2DockDragWidth = 0
+let v2DockDragHeight = 0
+
+function onV2DockDragStart(event: PointerEvent): void {
+  const target = event.target as HTMLElement | null
+  if (target && target.closest('[data-testid="v2-dock-float-close"]')) return
+  if (event.button !== 0) return
+  event.preventDefault()
+  v2DockDragging = true
+  v2DockDragOriginX = v2DockFloatX.value
+  v2DockDragOriginY = v2DockFloatY.value
+  v2DockDragPointerX = event.clientX
+  v2DockDragPointerY = event.clientY
+  const box = (event.currentTarget as HTMLElement)?.closest('.v2-dock-body') as HTMLElement | null
+  v2DockDragWidth = box?.offsetWidth ?? 0
+  v2DockDragHeight = (box?.querySelector('.v2-dock-float-head') as HTMLElement | null)?.offsetHeight ?? 0
+  window.addEventListener('pointermove', onV2DockDragMove)
+  window.addEventListener('pointerup', onV2DockDragEnd)
+  window.addEventListener('pointercancel', onV2DockDragEnd)
+}
+
+function onV2DockDragMove(event: PointerEvent): void {
+  if (!v2DockDragging) return
+  event.preventDefault()
+  const maxX = Math.max(0, window.innerWidth - v2DockDragWidth)
+  const maxY = Math.max(0, window.innerHeight - v2DockDragHeight)
+  v2DockFloatX.value = Math.min(Math.max(v2DockDragOriginX + event.clientX - v2DockDragPointerX, 0), maxX)
+  v2DockFloatY.value = Math.min(Math.max(v2DockDragOriginY + event.clientY - v2DockDragPointerY, 0), maxY)
+}
+
+function onV2DockDragEnd(): void {
+  if (!v2DockDragging) return
+  v2DockDragging = false
+  window.removeEventListener('pointermove', onV2DockDragMove)
+  window.removeEventListener('pointerup', onV2DockDragEnd)
+  window.removeEventListener('pointercancel', onV2DockDragEnd)
 }
 
 /** 主持人面板里点了哪一项（真正调端点的地方仍在本页，组件只抛 key）。 */
@@ -5033,7 +5104,26 @@ function exitV2Desktop(): void {
       <span class="v2-title" data-testid="v2-campaign-name">{{ board.campaignName }}</span>
       <el-tag :type="campaignStatusTag" size="small" data-testid="v2-campaign-status">{{ campaignStatusLabel || board.status }}</el-tag>
       <el-text v-if="board.progressChapterName" size="small" type="info" data-testid="v2-progress-chapter">进度章节：{{ board.progressChapterName }}</el-text>
+      <el-text v-if="hasMap" size="small" type="info" class="v2-map-size" data-testid="v2-map-size">{{ rowCount }} × {{ colCount }}</el-text>
       <span class="v2-title-spacer" />
+      <div v-if="boardChapters.length > 0" class="chapter-picker v2-chapter-picker">
+        <el-select
+          v-model="chapterSelection"
+          class="chapter-select"
+          placeholder="选择章节"
+          data-testid="v2-chapter-select"
+          @change="onChapterChange"
+        >
+          <el-option :key="AUTO_CHAPTER" label="跟随行动者" :value="AUTO_CHAPTER" />
+          <el-option
+            v-for="ch in boardChapters"
+            :key="ch.chapterNo"
+            :label="chapterOptionLabel(ch)"
+            :value="ch.chapterNo"
+          />
+        </el-select>
+      </div>
+      <el-button :loading="loading" data-testid="v2-board-refresh" @click="loadBoard">刷新</el-button>
       <el-button class="v2-exit-button" plain data-testid="v2-exit-desktop" @click="exitV2Desktop">收起桌面</el-button>
     </div>
     <div v-if="isV2Desktop && board" class="v2-top-bar" data-testid="v2-top-bar">
@@ -5042,16 +5132,6 @@ function exitV2Desktop(): void {
         这些信息在老版是画布卡片的头部，新版上移到顶部条，所以下面画布卡片的头部在 v2
         **不再渲染**（否则同一份信息出现两遍）；`data-chapter-no` 仍留在画布卡片上给冒烟读。
       -->
-      <div class="v2-map-cell" data-testid="v2-map-cell">
-        <span class="v2-map-label">地图</span>
-        <span class="v2-map-body">
-          <span class="v2-map-name" data-testid="v2-map-name">{{ board.mapName ?? '（本作战役还没有地图）' }}</span>
-          <span class="v2-map-meta" data-testid="v2-map-meta">
-            {{ dict.label('MAP_TYPE', board.mapType) || board.mapType || '' }}
-            <template v-if="hasMap">· {{ rowCount }} × {{ colCount }} · 图上 {{ charactersOnMap.length }} / 共 {{ characters.length }}</template>
-          </span>
-        </span>
-      </div>
       <!--
         战役名 / 状态 / 进度章：图 9 顶部只有「地图 / 行动者顺序条」，这一组属于**页面身份**，
         不进单行条（进去会把地图格和顺序条挤成两行）。放在条上方的标题行里。
@@ -5063,47 +5143,13 @@ function exitV2Desktop(): void {
         :current-id="board.currentActorCampaignCharacterId ?? null"
         :empty-text="turnStripHint"
         @context-menu="openTurnRosterContextMenu"
-        @open-detail="focusTurnRosterCharacter"
+        @open-detail="onV2TurnSelect"
       >
         <template #trailing>
           <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" data-testid="v2-my-turn">轮到你了，请行动</el-tag>
-          <!-- 图 9 的「章节」紧跟在顺序条后，标签本身不许断行（断行会把整条顶高一行） -->
-          <div v-if="boardChapters.length > 0" class="chapter-picker v2-chapter-picker">
-            <el-text size="small" type="info" class="v2-nowrap">章节</el-text>
-            <el-select
-              v-model="chapterSelection"
-              class="chapter-select"
-              placeholder="选择章节"
-              data-testid="v2-chapter-select"
-              @change="onChapterChange"
-            >
-              <el-option :key="AUTO_CHAPTER" label="跟随行动者" :value="AUTO_CHAPTER" />
-              <el-option
-                v-for="ch in boardChapters"
-                :key="ch.chapterNo"
-                :label="chapterOptionLabel(ch)"
-                :value="ch.chapterNo"
-              />
-            </el-select>
-          </div>
-          <el-button :loading="loading" data-testid="v2-board-refresh" @click="loadBoard">刷新</el-button>
           <el-text v-if="mapSourceLabel" size="small" type="info" data-testid="v2-map-source">{{ mapSourceLabel }}</el-text>
         </template>
       </CampaignTurnOrderStrip>
-      <!--
-        「管理（成员 / 场次）」「战役角色卡」是**跳到别的页**的导航项，不在 6.PNG 的圈定范围内，
-        所以留在顶部条（与「章节 / 刷新」同一排），不进主持人面板。
-      -->
-      <el-button
-        v-if="shopMode"
-        data-testid="v2-enter-campaign-manage"
-        @click="router.push(`/campaigns/${campaignId}/manage`)"
-      >管理（成员 / 场次）</el-button>
-      <el-button
-        v-if="shopMode"
-        data-testid="v2-enter-campaign-characters"
-        @click="router.push(`/campaigns/${campaignId}/characters`)"
-      >战役角色卡</el-button>
     </div>
 
     <!--
@@ -5485,6 +5531,7 @@ function exitV2Desktop(): void {
           :reachable-label="boardReachableLabel"
           :path="pathCells"
           :target-character-ids="boardTargetCharacterIds"
+          :name-visible-ids="v2NameVisibleIds"
           :vision="canvasVision"
           :busy="acting"
           @cell-click="onBoardCellClick"
@@ -5505,6 +5552,7 @@ function exitV2Desktop(): void {
           :reachable-label="boardReachableLabel"
           :path="pathCells"
           :target-character-ids="boardTargetCharacterIds"
+          :name-visible-ids="v2NameVisibleIds"
           :vision="canvasVision"
           :busy="acting"
           @cell-click="onBoardCellClick"
@@ -5731,6 +5779,24 @@ function exitV2Desktop(): void {
             <span class="stamina-chip-max" data-testid="v2-dock-stamina-max">{{ staminaDisplay.max === null ? '—' : staminaDisplay.max }}</span>
           </span>
           <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" data-testid="v2-dock-my-turn">轮到你了</el-tag>
+          <div v-if="!isPlayerMode && characters.length > 0" class="role-picker" data-testid="v2-panel-role-picker">
+            <span class="role-picker-label">查看角色</span>
+            <el-select
+              v-model="viewRoleSelection"
+              size="small"
+              class="role-picker-select"
+              placeholder="选择本战役角色（在用）"
+              data-testid="v2-panel-role-select"
+              @change="onViewRolePicked"
+            >
+              <el-option
+                v-for="row in characters"
+                :key="row.campaignCharacterId"
+                :label="row.characterName ?? row.characterId"
+                :value="row.campaignCharacterId"
+              />
+            </el-select>
+          </div>
         </div>
         <CampaignActionDock
           v-if="isV2Desktop"
@@ -5739,8 +5805,20 @@ function exitV2Desktop(): void {
           @update:tab="onV2DockTab"
         />
         <div v-if="isV2Desktop && v2DockFloatVisible" class="v2-dock-backdrop" data-testid="v2-dock-backdrop" @click.self="v2DockFloatVisible = false" />
-        <div class="v2-dock-body" :class="{ 'is-floating': isV2Desktop && v2DockFloatVisible }" :hidden="isV2Desktop && !v2DockFloatVisible" data-testid="v2-dock-body">
-        <div v-if="isV2Desktop" class="v2-dock-float-head" data-testid="v2-dock-float-head">
+        <div
+          class="v2-dock-body"
+          :class="{ 'is-floating': isV2Desktop && v2DockFloatVisible }"
+          :style="isV2Desktop && v2DockFloatVisible ? { left: v2DockFloatX + 'px', top: v2DockFloatY + 'px' } : undefined"
+          :hidden="isV2Desktop && !v2DockFloatVisible"
+          data-testid="v2-dock-body"
+        >
+        <div
+          v-if="isV2Desktop"
+          class="v2-dock-float-head"
+          data-testid="v2-dock-float-head"
+          @pointerdown="onV2DockDragStart"
+        >
+          <span class="v2-dock-float-grip" data-testid="v2-dock-drag" aria-hidden="true">⠿</span>
           <span class="v2-dock-float-title">{{ v2DockFloatTitle }}</span>
           <el-button link type="primary" data-testid="v2-dock-float-close" @click="v2DockFloatVisible = false">关闭</el-button>
         </div>
@@ -5783,30 +5861,12 @@ function exitV2Desktop(): void {
           data-testid="v2-panel-explore-hint"
         />
         <!--
-          新版桌面工具栏行：老版把「标题 / 查看角色 / 体力」放在卡片头，新版头部只留体力，
-          这里补齐「查看角色」与「轮到你了」——店家切换查看角色的口径与老版逐字一致。
+          新版桌面工具栏行：标题 /「轮到你了」。
+          批次 168 第 6 条：「查看角色」下拉已移到上方体力行（v2-dock-strip-meta），与体力芯片并列。
         -->
         <div v-if="isV2Desktop" class="v2-dock-toolbar" data-testid="v2-dock-toolbar">
           <span class="v2-dock-title" data-testid="v2-panel-title">{{ panelTitleText }}</span>
           <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" data-testid="v2-panel-my-turn">轮到你了</el-tag>
-          <div v-if="!isPlayerMode && characters.length > 0" class="role-picker" data-testid="v2-panel-role-picker">
-            <span class="role-picker-label">查看角色</span>
-            <el-select
-              v-model="viewRoleSelection"
-              size="small"
-              class="role-picker-select"
-              placeholder="选择本战役角色（在用）"
-              data-testid="v2-panel-role-select"
-              @change="onViewRolePicked"
-            >
-              <el-option
-                v-for="row in characters"
-                :key="row.campaignCharacterId"
-                :label="row.characterName ?? row.characterId"
-                :value="row.campaignCharacterId"
-              />
-            </el-select>
-          </div>
         </div>
         <!--
           批次 51（§56.3）：下方四页签——行动 / 背包 / 状态 / 装备。
@@ -7541,6 +7601,10 @@ function exitV2Desktop(): void {
 .v2-title-spacer {
   flex: 1 1 auto;
 }
+/* 批次 168 第 2 条：地图尺寸紧跟战役身份 */
+.v2-map-size {
+  white-space: nowrap;
+}
 
 /*
  * 顶部条（图 9.PNG）：左边「地图」格、右边「行动者顺序条」+ 章节 / 刷新 / 管理 / 战役角色卡。
@@ -7781,10 +7845,11 @@ function exitV2Desktop(): void {
 }
 .v2-dock-body.is-floating {
   position: fixed;
-  z-index: 22;
+  /* 批次 168：浮窗需盖住右侧日志短框（z-index 23）与恢复挂钮（25） */
+  z-index: 26;
+  /* 批次 168 第 7 条：left/top 由组件按需注入（父组件持有的拖拽坐标），不再居中写死 */
   left: 50%;
   top: 50%;
-  transform: translate(-50%, -50%);
   width: min(880px, 92vw);
   max-height: 74vh;
   overflow: auto;
@@ -7802,6 +7867,17 @@ function exitV2Desktop(): void {
   padding-bottom: 8px;
   margin-bottom: 8px;
   border-bottom: 1px solid var(--el-border-color-lighter);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.v2-dock-float-head:active {
+  cursor: grabbing;
+}
+.v2-dock-float-grip {
+  font-size: 16px;
+  color: var(--el-text-color-secondary);
+  padding: 0 4px;
 }
 .v2-dock-float-title {
   font-weight: 600;

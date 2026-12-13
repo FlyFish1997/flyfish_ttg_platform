@@ -27941,13 +27941,14 @@ await check(
       (await page.locator('[data-testid="v2-host-panel"] [data-testid="v2-enter-campaign-characters"]').count()) === 0,
       '「战役角色卡」不该进主持人面板（6.PNG 未圈住；它是跳页导航）'
     )
+    // 批次 168 第 5 条：跳页导航按钮从新版桌面删除（老版仍有完整入口，§155 第 7 条不变）
     must(
-      (await page.locator('[data-testid="v2-top-bar"] [data-testid="v2-enter-campaign-manage"]').count()) === 1,
-      '「管理（成员 / 场次）」必须留在顶部条'
+      (await page.locator('[data-testid="v2-enter-campaign-manage"]').count()) === 0,
+      '批次 168：「管理（成员 / 场次）」按钮已从新版桌面删除'
     )
     must(
-      (await page.locator('[data-testid="v2-top-bar"] [data-testid="v2-enter-campaign-characters"]').count()) === 1,
-      '「战役角色卡」必须留在顶部条'
+      (await page.locator('[data-testid="v2-enter-campaign-characters"]').count()) === 0,
+      '批次 168：「战役角色卡」按钮已从新版桌面删除'
     )
 
     // 功能对齐（用户第 7 条：新版不得覆盖老版功能；6.PNG 的圈只表示「这块要做」，不是完整清单）：
@@ -28022,6 +28023,64 @@ await check(
     await page.locator('[data-testid="v2-host-restore"]').click()
     await hostPanel.waitFor({ state: 'visible', timeout: 15000 })
 
+
+    // ---------- ⑦ 批次 168 七条反馈 ----------
+    // 1) 章节 / 刷新在「收起桌面」左边的同一标题行；2) 地图尺寸在标题行；5) 店家跳页按钮已删
+    const titleBox = await page.locator('[data-testid="v2-title-line"]').boundingBox()
+    const chapterBox = await page.locator('[data-testid="v2-chapter-select"]').boundingBox()
+    const refreshBox = await page.locator('[data-testid="v2-board-refresh"]').boundingBox()
+    const exitBox = await page.locator('[data-testid="v2-exit-desktop"]').boundingBox()
+    const sizeBox = await page.locator('[data-testid="v2-map-size"]').boundingBox()
+    must(
+      !!titleBox && !!chapterBox && !!refreshBox && !!exitBox && !!sizeBox &&
+      chapterBox.y < titleBox.y + titleBox.height &&
+      refreshBox.y < titleBox.y + titleBox.height &&
+      exitBox.y < titleBox.y + titleBox.height &&
+      sizeBox.y < titleBox.y + titleBox.height,
+      '批次168 第1/2条：章节/刷新/收起桌面/地图尺寸必须在同一标题行'
+    )
+    must(
+      chapterBox.x < exitBox.x && refreshBox.x < exitBox.x && refreshBox.x > chapterBox.x,
+      '批次168 第1条：顺序必须是 章节 → 刷新 → 收起桌面'
+    )
+    must(
+      (await page.locator('[data-testid="v2-map-cell"]').count()) === 0,
+      '批次168 第2条：顶部地图格必须已删除'
+    )
+    must(
+      (await page.locator('[data-testid="v2-enter-campaign-manage"]').count()) === 0 &&
+      (await page.locator('[data-testid="v2-enter-campaign-characters"]').count()) === 0,
+      '批次168 第5条：店家跳页按钮必须已从新版桌面删除'
+    )
+    // 6) 查看角色下拉在体力芯片同一行
+    const pickBox = await page.locator('[data-testid="v2-panel-role-picker"]').boundingBox()
+    const staminaBox = await page.locator('[data-testid="v2-dock-stamina-chip"]').boundingBox()
+    must(
+      !!pickBox && !!staminaBox && Math.abs(pickBox.y - staminaBox.y) < 24,
+      '批次168 第6条：查看角色下拉必须与体力芯片同一行'
+    )
+    // 7) 二级面板可拖动：点状态页签 → 拖头部 → 面板位置改变
+    await page.locator('[data-testid="v2-dock-tab-state"]').click()
+    await page.locator('.v2-dock-body.is-floating').waitFor({ state: 'visible', timeout: 15000 })
+    const floatBody = page.locator('[data-testid="v2-dock-body"]')
+    const beforeFloat = await floatBody.boundingBox()
+    const dockDragHandle = page.locator('[data-testid="v2-dock-drag"]')
+    const dragBox = await dockDragHandle.boundingBox()
+    must(!!beforeFloat && !!dragBox, '批次168 第7条：二级面板与拖拽把手必须可见')
+    if (beforeFloat && dragBox) {
+      await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + dragBox.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(dragBox.x + dragBox.width / 2 + 120, dragBox.y + dragBox.height / 2 + 80, { steps: 8 })
+      await page.mouse.up()
+      await page.waitForTimeout(300)
+      const afterFloat = await floatBody.boundingBox()
+      must(
+        !!afterFloat && Math.round(afterFloat.x) > Math.round(beforeFloat.x) + 60,
+        '批次168 第7条：二级面板必须能拖动：' + JSON.stringify({ beforeFloat, afterFloat })
+      )
+    }
+    await page.locator('[data-testid="v2-dock-float-close"]').click()
+    await page.locator('.v2-dock-body.is-floating').waitFor({ state: 'hidden', timeout: 15000 })
     // ---------- ⑥ 收起桌面 → 回到战役列表页 ----------
     await page.locator('[data-testid="v2-exit-desktop"]').click()
     await page.waitForTimeout(1500)
@@ -28070,7 +28129,7 @@ await check(
 
       // ① 与店家同款的 v2 结构（逐项存在，缺一项即为样式未统一）
       for (const tid of [
-        'v2-title-line', 'v2-top-bar', 'v2-map-cell', 'v2-chapter-select', 'v2-board-refresh',
+        'v2-title-line', 'v2-top-bar', 'v2-map-size', 'v2-chapter-select', 'v2-board-refresh',
         'v2-exit-desktop', 'v2-action-dock', 'v2-dock-strip-meta', 'v2-dock-toolbar',
         'v2-log-dock', 'v2-log-box-action', 'v2-log-box-dialogue', 'v2-roster-box',
       ]) {

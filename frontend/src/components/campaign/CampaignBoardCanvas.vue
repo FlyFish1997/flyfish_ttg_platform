@@ -84,6 +84,8 @@ const props = withDefaults(
     path?: PathStep[]
     /** 需要高亮的**目标角色**（选物品 / 技能 / 对话目标时传邻格角色）。 */
     targetCharacterIds?: string[]
+    /** 批次 168 第 3 条：名字常驻显示的角色集合；其余角色默认不画名字。 */
+    nameVisibleIds?: string[]
     /** 请求进行中：暂时禁点（防连点重复发行动）。 */
     busy?: boolean
     /**
@@ -107,6 +109,7 @@ const props = withDefaults(
     reachableLabel: '可达格',
     path: () => [],
     targetCharacterIds: () => [],
+    nameVisibleIds: () => [],
     busy: false,
     chapterNo: null,
     vision: null
@@ -1160,6 +1163,8 @@ function drawToken(
   const hw = halfW.value
   const hh = halfH.value
   const radius = Math.max(4, Math.round(hw * 0.5))
+  // 批次 168 第 3 条：名字只给常驻集合（当前行动者 / 顺序选中）画；其余棋子默认不显示名字
+  const showName = props.nameVisibleIds.includes(token.campaignCharacterId)
   const baseY = cy - Math.round(hh * 0.2)
   const tokenY = baseY - radius * 0.9
 
@@ -1204,8 +1209,8 @@ function drawToken(
   ctx.lineWidth = Math.max(1, Math.round(radius / 5))
   ctx.stroke()
 
-  // 名字：halfW 太小就不画（4 万格的小图标下名字只会糊成一片）
-  if (halfW.value >= 8) {
+  // 名字：halfW 太小就不画（4 万格的小图标下名字只会糊成一片）；批次 168 第 3 条：仅常驻集合显示
+  if (showName && halfW.value >= 8) {
     const name = token.characterName ?? token.characterId
     const fontSize = Math.max(9, Math.min(13, Math.round(hw * 1.05)))
     ctx.font = `${token.isCurrent ? '600 ' : ''}${fontSize}px sans-serif`
@@ -1601,6 +1606,7 @@ watch(
 )
 watch([rows, cols], () => scheduleDraw())
 watch(zoom, () => scheduleDraw())
+watch(() => props.nameVisibleIds, () => scheduleDraw(), { deep: true })
 watch(
   () => dict.state.loaded,
   () => scheduleDraw()

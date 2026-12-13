@@ -126,6 +126,8 @@ const props = withDefaults(
     path?: PathStep[]
     /** 需要高亮的目标角色（选物品 / 技能 / 对话目标时传邻格角色）。 */
     targetCharacterIds?: string[]
+    /** 批次 168 第 3 条：名字常驻显示的角色集合；其余默认隐藏，悬浮时才显示。 */
+    nameVisibleIds?: string[]
     /** 请求进行中：暂时禁点（防连点重复发行动）。 */
     busy?: boolean
     /**
@@ -149,6 +151,7 @@ const props = withDefaults(
     reachableLabel: '可达格',
     path: () => [],
     targetCharacterIds: () => [],
+    nameVisibleIds: () => [],
     busy: false,
     chapterNo: null,
     vision: null
@@ -1463,14 +1466,18 @@ function buildSpeechBubbleSprite(
 }
 
 /** 相机对准整张图（按图大小算距离）。 */
+/** 批次 168 第 4 条：视角中心（左键拖曳平移改这两个值；放大后不会锁死在图中心）。 */
+let focusX = 0
+let focusZ = 0
+
 function fitCamera(): void {
   if (!camera) {
     return
   }
   const span = Math.max(worldWidth.value, worldDepth.value)
   const distance = span * 1.35 * (1 / zoom.value)
-  const cx = 0
-  const cz = 0
+  const cx = focusX
+  const cz = focusZ
   camera.position.set(
     cx + distance * Math.cos(pitch.value) * Math.sin(yaw.value),
     distance * Math.sin(pitch.value),
@@ -1598,16 +1605,18 @@ function resize(): void {
 // ---------- 交互 ----------
 
 let dragging = false
+let dragMode: 'pan' | 'rotate' = 'pan'
 let dragMoved = false
 let lastX = 0
 let lastY = 0
 
 function onPointerDown(event: PointerEvent): void {
-  // 只处理左键：右键走 contextmenu（「查看详情」），否则右键抬手会被当成一次点击
-  if (event.button !== 0) {
+  // 批次 168 第 4 条：左键 = 拖曳平移视角；右键 = 旋转视角（右键松开不触发“查看详情”）
+  if (event.button !== 0 && event.button !== 2) {
     return
   }
   dragging = true
+  dragMode = event.button === 2 ? 'rotate' : 'pan'
   dragMoved = false
   lastX = event.clientX
   lastY = event.clientY
@@ -1626,8 +1635,17 @@ function onPointerMove(event: PointerEvent): void {
   }
   lastX = event.clientX
   lastY = event.clientY
-  yaw.value -= dx * 0.01
-  pitch.value = Math.min(Math.PI / 2.2, Math.max(0.18, pitch.value + dy * 0.008))
+  if (dragMode === 'pan') {
+    // 屏幕像素 → 世界坐标：随缩放放大时每像素移动量变小，保证拖曳手感一致
+    const span = Math.max(worldWidth.value, worldDepth.value)
+    const rate = span / Math.max(1, canvasRef.value?.clientWidth ?? 800) / zoom.value
+    focusX -= dx * rate * Math.cos(yaw.value)
+    focusZ += dx * rate * Math.sin(yaw.value)
+    focusZ -= dy * rate * Math.sin(pitch.value)
+  } else {
+    yaw.value -= dx * 0.01
+    pitch.value = Math.min(Math.PI / 2.2, Math.max(0.18, pitch.value + dy * 0.008))
+  }
   fitCamera()
 }
 
@@ -1695,6 +1713,7 @@ function updateTokenHover(event: PointerEvent): void {
  */
 function applyLabelHover(hoveredId: string | null): void {
   let changed = false
+  const always = new Set(props.nameVisibleIds)
   for (const [id, group] of tokenMeshes) {
     const label = group.userData.labelSprite as import('three').Sprite | undefined
     if (!label) {
@@ -1704,6 +1723,13 @@ function applyLabelHover(hoveredId: string | null): void {
     const baseY = group.userData.labelBaseScaleY
     if (typeof baseX !== 'number' || typeof baseY !== 'number' || baseX <= 0 || baseY <= 0) {
       continue
+    }
+    // 批次 168 第 3 条：默认隐藏；常驻集合（当前行动者 / 顺序选中）或悬浮时才显示。
+    const visible = always.has(id) || id === hoveredId
+    const wantVisible = label.visible !== visible
+    if (wantVisible) {
+      label.visible = visible
+      changed = true
     }
     const factor = id === hoveredId ? LABEL_HOVER_MULTIPLIER : 1
     const applied = group.userData.labelHoverFactor
@@ -1729,16 +1755,14 @@ function onPointerLeave(): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
-  if (event.button !== 0) {
-    return
-  }
   if (!dragging) {
     return
   }
+  const wasPan = dragMode === 'pan'
   dragging = false
   canvasRef.value?.releasePointerCapture?.(event.pointerId)
-  // 拖拽旋转不算点击（阈值 2px）
-  if (!dragMoved) {
+  // 批次 168 第 4 条：右键（旋转）松开一律不算“查看详情”；左键只有没拖动才算点击
+  if (!dragMoved && wasPan && event.button === 0) {
     pickAt(event)
   }
 }
@@ -1793,6 +1817,11 @@ function pickAt(event: PointerEvent): void {
  */
 function onContextMenu(event: MouseEvent): void {
   event.preventDefault()
+  // 批次 168 第 4 条：右键拖动用于旋转，拖动过就不弹「查看详情」
+  if (dragMoved) {
+    dragMoved = false
+    return
+  }
   const canvas = canvasRef.value
   if (!canvas || !camera || !raycaster || !pointer) {
     return
@@ -2055,6 +2084,7 @@ watch(
     props.effectCells,
     props.path,
     props.targetCharacterIds,
+    props.nameVisibleIds,
     props.vision
   ],
   () => {
@@ -2115,6 +2145,8 @@ defineExpose({
     zoom.value = 1
     yaw.value = Math.PI / 4
     pitch.value = Math.PI / 4
+    focusX = 0
+    focusZ = 0
     fitCamera()
   }
 })
@@ -2185,7 +2217,7 @@ defineExpose({
           <span class="dot fog-hidden" /> 未探索（{{ fogGrid.hiddenCount }} 格）
         </span>
       </template>
-      <span class="hint">地面按地形贴图（缺图用字典色）· 拖拽旋转 · 滚轮缩放 · 点格移动 · 右键看详情</span>
+      <span class="hint">地面按地形贴图（缺图用字典色）· 左键拖曳平移 · 右键拖动旋转 · 滚轮缩放 · 点格移动 · 右键看详情</span>
     </div>
   </div>
 </template>
