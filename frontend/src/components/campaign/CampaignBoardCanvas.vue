@@ -1712,6 +1712,7 @@ defineExpose({
         :data-effect-count="effectKeys.size"
         :data-path-count="(path ?? []).length"
         :data-target-count="targetSet.size"
+        :data-zoom="zoom"
         :data-speech-bubble-lines="speechBubbleLineCount"
         :data-fog-enabled="fogGrid.enabled ? 'true' : 'false'"
         :data-fog-visible-count="fogGrid.visibleCount"

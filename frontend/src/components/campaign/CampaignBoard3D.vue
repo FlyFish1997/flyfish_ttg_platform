@@ -2140,7 +2140,7 @@ defineExpose({
    * 页面在 MOVE 请求成功后调用，动画完再 `loadBoard()` 用真值重建。
    */
   playMovePath,
-  /** 抬升视角（供调试）。 */
+  /** 重置视角：缩放 / 旋转 / 平移全部归位到最初状态（批次 169「重置视角」按钮调用）。 */
   resetView: () => {
     zoom.value = 1
     yaw.value = Math.PI / 4
@@ -2182,6 +2182,10 @@ defineExpose({
       :data-fog-style="fogGrid.enabled ? FOG_STYLE : 'none'"
       :data-fog-ghost="fogGrid.enabled ? '1' : '0'"
       :data-fog-preview="props.vision?.fogPreview ? '1' : '0'"
+      :data-zoom="zoom"
+      :data-yaw="yaw"
+      :data-pitch="pitch"
+      :data-focus="focusX + ',' + focusZ"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"

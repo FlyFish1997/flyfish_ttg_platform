@@ -3759,6 +3759,25 @@ interface MovePlayable {
   playMovePath?: (campaignCharacterId: string, path: PathStep[], msPerCell?: number) => Promise<void>
 }
 
+/** 渲染器视角重置接口：3D = 缩放 + 旋转 + 平移归位；2D = 缩放归位。 */
+interface ViewResettable {
+  resetView?: () => void
+  resetZoom?: () => void
+}
+
+/** 图上「重置视角」按钮：把被拖曳 / 旋转 / 缩放过的地图恢复到最初状态。 */
+function resetBoardView(): void {
+  const raw = (use3d.value ? board3dRef.value : board2dRef.value) as ViewResettable | null
+  if (!raw || typeof raw !== 'object') {
+    return
+  }
+  if (typeof raw.resetView === 'function') {
+    raw.resetView()
+  } else if (typeof raw.resetZoom === 'function') {
+    raw.resetZoom()
+  }
+}
+
 /** 当前生效的渲染器句柄（默认 3D；回退 / 指定 2D 时用 2D）。 */
 function activeRendererHandle(): MovePlayable | null {
   const raw = use3d.value ? board3dRef.value : board2dRef.value
@@ -5564,6 +5583,11 @@ function exitV2Desktop(): void {
         <el-text size="small" type="info" class="board-context-hint" data-testid="board-context-hint">
           右键棋子 / 格子 / 建筑格可「查看详情」（只读，数据来自桌面聚合）
         </el-text>
+
+        <!-- 批次 169：重置视角——把拖曳 / 旋转 / 缩放过的地图恢复到最初状态 -->
+        <div class="board-view-reset-bar">
+          <el-button size="small" plain data-testid="board-view-reset" @click="resetBoardView">重置视角</el-button>
+        </div>
 
         <div class="explore-bar">
           <!-- 批次 111（契约 §103 / 业务规则 §55）：玩家不再有「站位」入口——放位由主持人安排 -->
@@ -7532,6 +7556,11 @@ function exitV2Desktop(): void {
   gap: 8px;
 }
 /* 右键详情提示（画布下方一行小字） */
+.board-view-reset-bar {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0;
+}
 .board-context-hint {
   display: block;
   margin-top: 6px;

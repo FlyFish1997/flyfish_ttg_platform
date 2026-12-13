@@ -28081,6 +28081,43 @@ await check(
     }
     await page.locator('[data-testid="v2-dock-float-close"]').click()
     await page.locator('.v2-dock-body.is-floating').waitFor({ state: 'hidden', timeout: 15000 })
+
+    // ---------- ⑧ 批次 169 重置视角：先缩放 + 旋转，再一键归位 ----------
+    const canvas3d = page.locator('[data-testid="campaign-board-3d"]')
+    if ((await canvas3d.count()) === 1) {
+      const readView = async () => ({
+        zoom: Number(await canvas3d.getAttribute('data-zoom')),
+        yaw: Number(await canvas3d.getAttribute('data-yaw')),
+      })
+      const initial = await readView()
+      // 滚轮缩放 + 右键拖动旋转
+      const cbox = await canvas3d.boundingBox()
+      must(!!cbox, '批次169：3D 画布必须可见')
+      if (cbox) {
+        await page.mouse.move(cbox.x + cbox.width / 2, cbox.y + cbox.height / 2)
+        await page.mouse.wheel(0, -300)
+        await page.mouse.down({ button: 'right' })
+        await page.mouse.move(cbox.x + cbox.width / 2 + 100, cbox.y + cbox.height / 2 + 40, { steps: 6 })
+        await page.mouse.up({ button: 'right' })
+        await page.waitForTimeout(300)
+      }
+      const changed = await readView()
+      must(
+        changed.zoom !== initial.zoom || Math.abs(changed.yaw - initial.yaw) > 0.05,
+        '批次169：缩放 / 旋转必须真的改变视角：' + JSON.stringify({ initial, changed })
+      )
+      must(
+        (await page.locator('[data-testid="board-view-reset"]').count()) === 1,
+        '批次169：画布卡片底部必须有「重置视角」按钮'
+      )
+      await page.locator('[data-testid="board-view-reset"]').click()
+      await page.waitForTimeout(300)
+      const restored = await readView()
+      must(
+        Math.abs(restored.zoom - 1) < 0.001 && Math.abs(restored.yaw - Math.PI / 4) < 0.001,
+        '批次169：「重置视角」必须把缩放与旋转归位到最初状态：' + JSON.stringify(restored)
+      )
+    }
     // ---------- ⑥ 收起桌面 → 回到战役列表页 ----------
     await page.locator('[data-testid="v2-exit-desktop"]').click()
     await page.waitForTimeout(1500)
