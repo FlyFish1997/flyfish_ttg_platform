@@ -1470,6 +1470,65 @@ function buildSpeechBubbleSprite(
 let focusX = 0
 let focusZ = 0
 
+/**
+ * 批次 170：重置视角的**过渡动画**（用户要求「不要一下子回归，要有过渡过程」）。
+ *
+ * 起点在调用时快照，终点是初始视角；用 easeOutCubic 在 420ms 内插值。
+ * 每帧写回 zoom / yaw / pitch / focus，再 fitCamera() —— 复用现有按需渲染，
+ * 动画期间每帧都会把 needsRender 置真，因此不需要额外的动画循环。
+ */
+interface ViewTween {
+  fromZoom: number
+  fromYaw: number
+  fromPitch: number
+  fromFocusX: number
+  fromFocusZ: number
+  startMs: number
+  durationMs: number
+}
+let viewTween: ViewTween | null = null
+
+/** easeOutCubic：起步快、收尾缓，视觉上「稳稳停住」。 */
+function easeOutCubic(t: number): number {
+  const p = 1 - t
+  return 1 - p * p * p
+}
+
+function startViewReset(): void {
+  viewTween = {
+    fromZoom: zoom.value,
+    fromYaw: yaw.value,
+    fromPitch: pitch.value,
+    fromFocusX: focusX,
+    fromFocusZ: focusZ,
+    startMs: performance.now(),
+    durationMs: 420
+  }
+  needsRender = true
+}
+
+/** 每帧推进过渡；返回 true 表示本帧视角有变化（调用方据此重算相机）。 */
+function advanceViewTween(): boolean {
+  if (!viewTween) {
+    return false
+  }
+  const elapsed = performance.now() - viewTween.startMs
+  const raw = viewTween.durationMs <= 0 ? 1 : Math.min(1, elapsed / viewTween.durationMs)
+  const k = easeOutCubic(raw)
+  const targetYaw = Math.PI / 4
+  const targetPitch = Math.PI / 4
+  zoom.value = viewTween.fromZoom + (1 - viewTween.fromZoom) * k
+  yaw.value = viewTween.fromYaw + (targetYaw - viewTween.fromYaw) * k
+  pitch.value = viewTween.fromPitch + (targetPitch - viewTween.fromPitch) * k
+  focusX = viewTween.fromFocusX + (0 - viewTween.fromFocusX) * k
+  focusZ = viewTween.fromFocusZ + (0 - viewTween.fromFocusZ) * k
+  if (raw >= 1) {
+    viewTween = null
+  }
+  fitCamera()
+  return true
+}
+
 function fitCamera(): void {
   if (!camera) {
     return
@@ -1575,6 +1634,8 @@ function renderFrame(): void {
 function tick(): void {
   // 移动动画按帧插值；渲染仍是按需（动画期间 updateMoveAnimation 会把 needsRender 置真）
   updateMoveAnimation()
+  // 批次 170：重置视角的过渡（每帧插值并重算相机；结束时自动停止）
+  advanceViewTween()
   if (needsRender) {
     needsRender = false
     // ：立绘平面朝向相机。放在重绘之前 —— 相机（yaw / pitch / zoom）只在拖拽、滚轮、
@@ -2140,14 +2201,12 @@ defineExpose({
    * 页面在 MOVE 请求成功后调用，动画完再 `loadBoard()` 用真值重建。
    */
   playMovePath,
-  /** 重置视角：缩放 / 旋转 / 平移全部归位到最初状态（批次 169「重置视角」按钮调用）。 */
+  /**
+   * 重置视角：缩放 / 旋转 / 平移**平滑过渡**回最初状态（批次 169 按钮 / 批次 170 加过渡）。
+   * 立即返回；动画在渲染循环里逐帧推进。
+   */
   resetView: () => {
-    zoom.value = 1
-    yaw.value = Math.PI / 4
-    pitch.value = Math.PI / 4
-    focusX = 0
-    focusZ = 0
-    fitCamera()
+    startViewReset()
   }
 })
 </script>

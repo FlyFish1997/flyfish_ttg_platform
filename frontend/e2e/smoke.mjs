@@ -28111,11 +28111,32 @@ await check(
         '批次169：画布卡片底部必须有「重置视角」按钮'
       )
       await page.locator('[data-testid="board-view-reset"]').click()
-      await page.waitForTimeout(300)
+      // 批次 170：点击后**立刻**读一次，必须还在过渡中（没一下子跳回最初视角）
+      const midTween = await readView()
+      must(
+        Math.abs(midTween.zoom - 1) > 0.005 || Math.abs(midTween.yaw - Math.PI / 4) > 0.005,
+        '批次170：重置视角必须有过渡过程，不得一下就归位：' + JSON.stringify(midTween)
+      )
+      // 过渡结束后必须稳定在最初视角
+      await page.waitForTimeout(700)
       const restored = await readView()
       must(
         Math.abs(restored.zoom - 1) < 0.001 && Math.abs(restored.yaw - Math.PI / 4) < 0.001,
-        '批次169：「重置视角」必须把缩放与旋转归位到最初状态：' + JSON.stringify(restored)
+        '批次170：过渡结束后必须归位到最初视角（缩放 1 / 旋转 45°）：' + JSON.stringify(restored)
+      )
+    }
+
+    // 批次 170 第 2 条：右侧三张短框必须整体落在行动顺序条**下方**，不得压住它
+    const logArea = page.locator('[data-testid="v2-log-area"]')
+    const turnStrip = page.locator('[data-testid="v2-top-bar"] [data-testid="board-turn-roster"]')
+    const logBox = await logArea.boundingBox()
+    const stripBox = await turnStrip.boundingBox()
+    must(!!logBox && !!stripBox, '批次170：右侧短框与行动顺序条都必须可见')
+    if (logBox && stripBox) {
+      must(
+        Math.round(logBox.y) >= Math.round(stripBox.y + stripBox.height),
+        '批次170：右侧三张短框必须整体在行动顺序条下方，不得遮挡：' +
+          JSON.stringify({ stripBottom: stripBox.y + stripBox.height, logTop: logBox.y })
       )
     }
     // ---------- ⑥ 收起桌面 → 回到战役列表页 ----------
