@@ -927,6 +927,18 @@
           "itemLabel": "结束回合",
           "sortNo": 7,
           "colorValue": "#606266"
+        },
+        {
+          "itemCode": "GIVE_ITEM",
+          "itemLabel": "赠予物品",
+          "sortNo": 8,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "EXPLORE",
+          "itemLabel": "探索地图",
+          "sortNo": 9,
+          "colorValue": "#67C23A"
         }
       ]
     },

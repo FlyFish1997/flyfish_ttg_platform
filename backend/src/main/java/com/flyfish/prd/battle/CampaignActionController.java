@@ -36,9 +36,12 @@ import java.util.List;
 public class CampaignActionController {
 
     private final BattleService battleService;
+    private final com.flyfish.prd.item.CharacterItemService characterItemService;
 
-    public CampaignActionController(BattleService battleService) {
+    public CampaignActionController(BattleService battleService,
+                                    com.flyfish.prd.item.CharacterItemService characterItemService) {
         this.battleService = battleService;
+        this.characterItemService = characterItemService;
     }
 
     /**
@@ -98,5 +101,19 @@ public class CampaignActionController {
             @PathVariable String campaignId,
             @Valid @RequestBody BattleDtos.PlaceCampaignCharacterRequest request) {
         return ApiResponse.ok(battleService.placeCampaignCharacter(campaignId, CurrentUser.id(), request));
+    }
+
+    /**
+     * **主持人发放物品**（D183 / 契约 §158.2）：本战役店家 / 管理员把一件启用物品直接发到
+     * 本战役某张在用角色卡的背包（散放）。玩家调 → `40300`；别店店家 → `40302`；
+     * 容量不足 `40014`、未装备背包 `40013`、物品停用 `40000`。不写行动流水。
+     */
+    @PostMapping("/campaigns/{campaignId}/actions/grant-item")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<com.flyfish.prd.item.ItemDtos.CharacterItemsView> grantItem(
+            @PathVariable String campaignId,
+            @Valid @RequestBody BattleDtos.GrantItemRequest request) {
+        return ApiResponse.ok(characterItemService.grantToCampaignCharacter(
+                campaignId, request.campaignCharacterId(), request.itemId(), request.quantity(), CurrentUser.id()));
     }
 }

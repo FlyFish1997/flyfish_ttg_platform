@@ -316,6 +316,13 @@ public class BattleService {
      */
     private final com.flyfish.prd.campaign.VisionService visionService;
 
+    /**
+     * （D183 / 契约 §158）**赠予物品**的物品搬运唯一实现：扣源（真源卡或 NPC 副本）+ 加目标（复用
+     * `append` 的背包 / 容量 / 堆叠校验）+ 同步双方战役物品副本。本类只做动作层判定与写行动记录。
+     * 依赖方向单向：item 包不依赖 battle，注入不成环。
+     */
+    private final com.flyfish.prd.item.CharacterItemService characterItemService;
+
     public BattleService(CampaignActionRepository actionRepository,
                          JdbcTemplate jdbc,
                          CharacterStaminaStore staminaStore,
@@ -342,7 +349,8 @@ public class BattleService {
                          CampaignCharacterEventService campaignCharacterEventService,
                          PositionService positionService,
                          com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror,
-                         com.flyfish.prd.campaign.VisionService visionService) {
+                         com.flyfish.prd.campaign.VisionService visionService,
+                         com.flyfish.prd.item.CharacterItemService characterItemService) {
         this.actionRepository = actionRepository;
         this.jdbc = jdbc;
         this.staminaStore = staminaStore;
@@ -370,6 +378,7 @@ public class BattleService {
         this.positionService = positionService;
         this.mirror = mirror;
         this.visionService = visionService;
+        this.characterItemService = characterItemService;
     }
 
     // ==================== 战役级结算行动顺序（契约 §1） ====================
@@ -1232,6 +1241,28 @@ public class BattleService {
     }
 
     /**
+     * D183 / 契约 §158：赠予物品与探索地图的「每角色每回合一次」判定。
+     *
+     * <p>与 {@link #requireSayAvailable} 同一套计数口径：`campaign_id + actor + round_no + action_type`
+     * 的行数 ≥ 1 → 拒绝；两个动作各按自己的 `actionType` 独立计数，不互相共用次数。
+     * 复用现有 `SAY_ONCE_PER_ROUND`（40969）错误码，message 按动作写清楚是哪一个。
+     * 排在全部校验之后、写库之前，被拒行动不落行、不产生任何副作用。
+     */
+    private void requireActionOncePerRound(String campaignId, String actorCampaignCharacterId,
+                                           String actionType, String actionLabel) {
+        int roundNo = campaignRoundNo(campaignId);
+        Integer count = jdbc.queryForObject(
+                "select count(*) from public.t_campaign_action"
+                        + " where campaign_id = ? and actor_campaign_character_id = ?"
+                        + " and round_no = ? and action_type = ?",
+                Integer.class, campaignId, actorCampaignCharacterId, roundNo, actionType);
+        if (count != null && count >= 1) {
+            throw new BizException(ErrorCode.SAY_ONCE_PER_ROUND,
+                    "本回合已经" + actionLabel + "了：每个角色每回合只能" + actionLabel + "一次"); // 40969
+        }
+    }
+
+    /**
      * 战役层「当前行动者」（契约 §57.3 / §75.4 第 3 条）：本战役**在用** + `turn_order` 非空者，
      * 按 `turn_order` 升序取**本回合尚无 `END_TURN` 记录**的第一个。
      *
@@ -1415,6 +1446,8 @@ public class BattleService {
             case BattleActionTypes.SKILL_CAST -> campaignSkillCast(context, actor, request, viewerId);
             case BattleActionTypes.SAY -> campaignSay(context, actor, request);
             case BattleActionTypes.END_TURN -> campaignEndTurn(context, actor);
+            case BattleActionTypes.GIVE_ITEM -> campaignGiveItem(context, actor, request);
+            case BattleActionTypes.EXPLORE -> campaignExplore(context, actor);
             default -> throw new BizException(ErrorCode.PARAM_INVALID,
                     "actionType 只接受 " + BattleActionTypes.ALL + "，收到 " + actionType);
         };
@@ -2627,10 +2660,22 @@ public class BattleService {
      */
     private void requireCampaignAdjacent(CampaignActionContext context, CampaignCharacterRef actor,
                                          CampaignCharacterRef target) {
+        requireCampaignAdjacentFor(context, actor, target, "对话");
+    }
+
+    /**
+     * 战役层邻格 + 建筑内外校验的**共用实现**（D183 起 SAY 与 GIVE_ITEM 共用）：
+     * 8 邻（切比雪夫 ≤ 1）+ 建筑内外交互集合（{@link #requireBuildingInteraction}）。
+     * 任一方没有这张图的位置 → 放行（与战斗内 §54.6 同一口径）；目标在别图有 ON_MAP → `40949`。
+     *
+     * @param actionLabel 拒绝文案里的动作名（「对话」/「赠予」）
+     */
+    private void requireCampaignAdjacentFor(CampaignActionContext context, CampaignCharacterRef actor,
+                                            CampaignCharacterRef target, String actionLabel) {
         if (context.mapId() == null) {
             return;
         }
-        requireActorOnMap(context.mapId(), actor.characterId(), "对话");
+        requireActorOnMap(context.mapId(), actor.characterId(), actionLabel);
         PositionRef from = positionOf(actor.characterId(), context.mapId());
         PositionRef to = positionOf(target.characterId(), context.mapId());
         if (from == null) {
@@ -2639,17 +2684,86 @@ public class BattleService {
         if (to == null) {
             if (hasPositionOnOtherMap(target.characterId(), context.mapId())) {
                 throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
-                        "对话目标不在所处地图上（不能与其它地图的对象交互）");   // 40949
+                        actionLabel + "目标不在所处地图上（不能与其它地图的对象交互）");   // 40949
             }
             return;   // 没有位置行：判不了就不判
         }
         int distance = chebyshev(from.rowNo(), from.colNo(), to.rowNo(), to.colNo());
         if (distance > 1) {
             throw new BizException(ErrorCode.TARGET_OUT_OF_RANGE,
-                    "目标超出距离（对话目标必须在邻格=8 邻，切比雪夫距离 ≤ 1），实际距离 " + distance);   // 40949
+                    "目标超出距离（" + actionLabel + "目标必须在邻格=8 邻，切比雪夫距离 ≤ 1），实际距离 "
+                            + distance);   // 40949
         }
-        requireBuildingInteraction(context.campaignId(), context.mapId(), actor.characterId(), "对话",
+        requireBuildingInteraction(context.campaignId(), context.mapId(), actor.characterId(), actionLabel,
                 to.rowNo(), to.colNo());
+    }
+
+    /**
+     * **赠予物品**（D183 / 契约 §158.3）：行动者把背包里的一件持有物直接转给 8 邻格内角色，
+     * 无需对方确认；物品来自行动者持有行（`characterItemId`），目标必须同战役 ACTIVE 且非固定物。
+     *
+     * <p>判定顺序：目标必填 → 目标存在且在用（`40414`）→ 非固定物（`40967`）→ 视野（`40972`）
+     * → 8 邻 + 建筑内外（`40949`）→ 物品行 / 数量 / 目标容量（`40416` / `40000` / `40013` / `40014`）
+     * → 一回合一次（`40969`）→ 写行动记录 + 角色事件。被拒行动不落行、物品一动不动。
+     *
+     * <p>物品搬运本身在 {@code CharacterItemService#transferBetweenCampaignCharacters}：
+     * 先算目标容量（失败整笔回滚）→ 扣源 → 加目标 → 同步双方战役物品副本（镜像 NPC 才写）。
+     */
+    private BattleDtos.BattleActionView campaignGiveItem(CampaignActionContext context,
+                                                         CampaignCharacterRef actor,
+                                                         BattleDtos.BattleActionRequest request) {
+        String targetId = request.targetCampaignCharacterId();
+        if (targetId == null || targetId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "GIVE_ITEM 必须给 targetCampaignCharacterId");
+        }
+        CampaignCharacterRef target = requireCampaignActorTarget(context.campaignId(), targetId); // 40414
+        requireSayTargetInteractable(target.campaignCharacterId());                              // 40967
+        requireTargetInVision(context, "赠予", actor, target);                                    // 40972
+        requireCampaignAdjacentFor(context, actor, target, "赠予");                               // 40949
+        String itemRowId = request.characterItemId();
+        if (itemRowId == null || itemRowId.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "GIVE_ITEM 必须给 characterItemId");
+        }
+        Integer quantity = request.quantity();
+        if (quantity == null || quantity < 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "GIVE_ITEM 的 quantity 必须 ≥ 1");
+        }
+        characterItemService.transferBetweenCampaignCharacters(
+                actor.characterId(), actor.campaignCharacterId(),
+                target.characterId(), target.campaignCharacterId(),
+                itemRowId, quantity);                                                            // 40416 / 40000 / 40013 / 40014
+        // 一回合一次：排在全部校验与物品搬运之后、写行动记录之前；被拒整笔回滚（物品也回滚）
+        requireActionOncePerRound(context.campaignId(), actor.campaignCharacterId(),
+                BattleActionTypes.GIVE_ITEM, "赠予物品");                                        // 40969
+        LocalDateTime now = LocalDateTime.now();
+        CampaignActionEntity action = newCampaignAction(
+                context, BattleActionTypes.GIVE_ITEM, actor.campaignCharacterId(), now);
+        action.setTargetCampaignCharacterId(target.campaignCharacterId());
+        // item_id 记物品定义 id（读回行可用 itemName）——从源行取定义 id
+        String itemId = jdbc.queryForObject(
+                "select item_id from public.t_character_item where character_item_id = ?",
+                String.class, itemRowId);
+        action.setItemId(itemId);
+        actionRepository.save(action);
+        campaignCharacterEventService.recordActor(action, "赠予物品给目标角色");
+        return BattleDtos.BattleActionView.of(action);
+    }
+
+    /**
+     * **探索地图**（D183 / 契约 §158.4）：行动者对所处地图格探索一次，只写一条 `EXPLORE` 行动记录。
+     * 不改视野记忆 / 迷雾掩码（用户拍板「只写一条行动记录」），不消耗资源、不产生对话记录。
+     * 每角色每回合一次（`40969`）。
+     */
+    private BattleDtos.BattleActionView campaignExplore(CampaignActionContext context,
+                                                        CampaignCharacterRef actor) {
+        requireActionOncePerRound(context.campaignId(), actor.campaignCharacterId(),
+                BattleActionTypes.EXPLORE, "探索地图");                                          // 40969
+        LocalDateTime now = LocalDateTime.now();
+        CampaignActionEntity action = newCampaignAction(
+                context, BattleActionTypes.EXPLORE, actor.campaignCharacterId(), now);
+        actionRepository.save(action);
+        campaignCharacterEventService.recordActor(action, "探索地图");
+        return BattleDtos.BattleActionView.of(action);
     }
 
     /**
@@ -3714,4 +3828,3 @@ public class BattleService {
     // ==================== 随机种子 ====================
 
 }
-

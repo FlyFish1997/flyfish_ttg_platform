@@ -216,7 +216,10 @@ function onAction(item: HostPanelItem): void {
   z-index: 30;
   display: flex;
   flex-direction: column;
-  width: 208px;
+  /* D183：展开宽 50vw，严格 16:9；高度由宽度推导，不再写死 208px 宽 / 62vh 高 */
+  width: 50vw;
+  aspect-ratio: 16 / 9;
+  max-height: calc(50vw * 9 / 16);
   border-radius: 10px;
   overflow: hidden;
   background: var(--el-bg-color);
@@ -276,8 +279,10 @@ function onAction(item: HostPanelItem): void {
 .panel-body {
   display: flex;
   flex-direction: column;
+  /* 16:9 定高后由 flex 吃掉头部之外的剩余高度；max-height 归零让位给 aspect-ratio */
+  flex: 1;
+  min-height: 0;
   padding: 2px 0;
-  max-height: 62vh;
   overflow-y: auto;
 }
 

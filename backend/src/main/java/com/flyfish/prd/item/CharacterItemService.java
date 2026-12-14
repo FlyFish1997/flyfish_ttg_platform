@@ -328,6 +328,228 @@ public class CharacterItemService {
         return list(characterId, userId);
     }
 
+    // ---------- 战役桌面：主持人发放物品 / 行动者赠予物品（D183，契约 §158）----------
+
+    /**
+     * 宿主标记：这张卡在 `campaignId` 里对应的战役角色行（必须是 ACTIVE），返回 `{campaignCharacterId, characterId}`。
+     * 只给发放 / 赠予用；不属于本战役或非 ACTIVE → `40414`，不存在 → `40411`。
+     */
+    private record CampaignCardRef(String campaignCharacterId, String characterId) {
+    }
+
+    private CampaignCardRef requireActiveCampaignCard(String campaignId, String campaignCharacterId) {
+        if (campaignId == null || campaignId.isBlank()) {
+            throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);                 // 40411
+        }
+        if (campaignCharacterId == null || campaignCharacterId.isBlank()) {
+            throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);       // 40414
+        }
+        List<CampaignCardRef> rows = jdbc.query(
+                "select campaign_character_id, character_id from public.t_campaign_character"
+                        + " where campaign_id = ? and campaign_character_id = ? and status = ?",
+                (rs, rowNum) -> new CampaignCardRef(rs.getString(1), rs.getString(2)),
+                campaignId, campaignCharacterId, "ACTIVE");
+        if (rows.isEmpty()) {
+            throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND);       // 40414
+        }
+        return rows.get(0);
+    }
+
+    /**
+     * **主持人发放物品**（契约 §158.2，D183）：
+     * 把一件启用的物品定义直接发到本战役某张在用角色卡的背包（散放）。
+     *
+     * <p>判定顺序：调用者必须是本战役店家 / 管理员（`40302` / `40300`，`ADMIN` 不特殊）
+     * → 战役终态 `40902` → 战役角色行属于本战役且 `ACTIVE`（`40414`）→ 物品存在且启用（`40415` / `40000`）
+     * → 复用 {@link #append} 的全部容量 / 堆叠校验（`40013` / `40014` / `40000`）。
+     * 玩家卡与 NPC 卡同口径：**凭空发放**，不走仓库、不扣任何人。
+     *
+     * <p>发给镜像中的 NPC 时，同步把真源持有行写进战役物品副本表（双轨读才看得到）。
+     * 不写行动流水、不写操作日志、不结束任何人的回合。
+     */
+    @Transactional
+    public ItemDtos.CharacterItemsView grantToCampaignCharacter(String campaignId,
+                                                                String campaignCharacterId,
+                                                                String itemId,
+                                                                Integer quantity,
+                                                                String operatorId) {
+        requireCampaignOperatorForGrant(campaignId, operatorId);                  // 40411 / 40302 / 40300
+        String status = jdbc.queryForObject(
+                "select status from public.t_campaign where campaign_id = ?", String.class, campaignId);
+        if (status != null && com.flyfish.prd.campaign.CampaignStatuses.isTerminal(status)) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已结束，不能再发放物品");                                   // 40902
+        }
+        CampaignCardRef card = requireActiveCampaignCard(campaignId, campaignCharacterId); // 40414
+        ItemEntity item = itemService.requireEnabled(itemId);                      // 40415 / 40000
+        append(card.characterId(), item, quantity);
+        syncCampaignItemSnapshot(card.campaignCharacterId(), card.characterId());
+        return list(card.characterId(), operatorId, card.campaignCharacterId());
+    }
+
+    /**
+     * 发放 / 赠予的权限判定：本战役店家或管理员放行（`ADMIN` 同样能发，因为管理员是特殊的店家）；
+     * 别的店家 → `40302`；其余（玩家）→ `40300`。与 `CampaignService#requireCampaignOperator`
+     * （推进章节）同一判定，错误码与 message 按发放语义写。
+     */
+    private void requireCampaignOperatorForGrant(String campaignId, String operatorId) {
+        List<String> shops = jdbc.queryForList(
+                "select shop_id from public.t_campaign where campaign_id = ?", String.class, campaignId);
+        if (shops.isEmpty()) {
+            throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND);                 // 40411
+        }
+        if (shops.get(0) != null && shops.get(0).equals(operatorId)) {
+            return;
+        }
+        UserEntity operator = userService.findByIdOrNull(operatorId);
+        if (operator != null && Roles.ADMIN.equals(operator.getUserType())) {
+            return;
+        }
+        if (operator != null && Roles.SHOP.equals(operator.getUserType())) {
+            throw new BizException(ErrorCode.NOT_OWNER, "只能给自己开的战役发放物品");  // 40302
+        }
+        throw new BizException(ErrorCode.FORBIDDEN, "只有本战役的店家 / 管理员能发放物品"); // 40300
+    }
+
+    /**
+     * **行动者赠予物品**（契约 §158.3，D183）：把源角色的一张持有行直接转给目标角色，
+     * 无需目标确认；**先算目标容量（失败一行不动）→ 扣源 → 加目标 → 同步双方的战役物品副本**。
+     *
+     * <p>源行必须属于源角色且是 `HELD`（`40416`）；可堆叠 `1 ≤ quantity ≤ 源行数量`、不可堆叠恒 1（`40000`）。
+     * 目标容量 / 背包前置全部复用 {@link #append}（`40013` / `40014`）。
+     * 外层调用方（`BattleService#campaignGiveItem`）负责邻格 / 建筑 / 视野 / 一回合一次与行动记录；
+     * 本方法只搬运物品。事务由外层 + 本方法 `@Transactional` 共同保证整笔回滚。
+     */
+    @Transactional
+    public void transferBetweenCampaignCharacters(String sourceCharacterId,
+                                                  String sourceCampaignCharacterId,
+                                                  String targetCharacterId,
+                                                  String targetCampaignCharacterId,
+                                                  String characterItemId,
+                                                  int quantity) {
+        if (quantity < 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "quantity 必须 ≥ 1");
+        }
+        // 1) 源行：真源卡 HELD 行；镜像中的 NPC 以副本行数量为准
+        CharacterItemEntity sourceRow = requireRow(sourceCharacterId, characterItemId);
+        requireHeld(sourceRow);
+        // 用户口径「物品来自背包」：只认**散放**（equip_slot 为空）的持有行；装备在槽位上的物品不在背包里
+        if (sourceRow.getEquipSlot() != null) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "只能赠予背包里的物品（该物品已装备在槽位上，不在背包中）");
+        }
+        ItemEntity item = itemService.requireItem(sourceRow.getItemId());          // 40415
+        boolean stackable = isStackable(item);
+        if (!stackable && quantity != 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "不可堆叠物品的 quantity 必须等于 1");
+        }
+        int sourceQuantity = quantityOf(sourceRow);
+        if (stackable && quantity > sourceQuantity) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "赠予数量超过持有数量（持有 " + sourceQuantity + "）");
+        }
+        if (hasEnabledSnapshotOf(sourceCampaignCharacterId, sourceCharacterId)) {
+            // 镜像源：以副本行为准（战役内的消耗 / 增减都写副本）
+            List<Integer> snapQuantities = jdbc.query(
+                    "select quantity from public.t_campaign_character_item_snapshot"
+                            + " where campaign_character_id = ? and source_character_item_id = ? and status = ?",
+                    (rs, rowNum) -> rs.getObject(1, Integer.class),
+                    sourceCampaignCharacterId, characterItemId, HoldStatuses.HELD);
+            if (snapQuantities.isEmpty()) {
+                throw new BizException(ErrorCode.CHARACTER_ITEM_NOT_FOUND,
+                        "这条物品记录不存在（已移除或数量不足）");                   // 40416
+            }
+            int mirrorQuantity = snapQuantities.get(0) == null ? 0 : snapQuantities.get(0);
+            if (mirrorQuantity < 1) {
+                throw new BizException(ErrorCode.CHARACTER_ITEM_NOT_FOUND,
+                        "这条物品记录不存在（已移除或数量不足）");                   // 40416
+            }
+            sourceQuantity = mirrorQuantity;
+            if (stackable && quantity > sourceQuantity) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "赠予数量超过持有数量（持有 " + sourceQuantity + "）");
+            }
+        }
+        if (!stackable && sourceQuantity < 1) {
+            throw new BizException(ErrorCode.CHARACTER_ITEM_NOT_FOUND,
+                    "这条物品记录不存在（已移除或数量不足）");                       // 40416
+        }
+        // 2) 目标：复用 append 的全部校验 + 落库（失败整笔回滚）
+        append(targetCharacterId, item, quantity);
+        // 3) 扣源（真源卡行 + 镜像副本行同步）
+        LocalDateTime now = LocalDateTime.now();
+        int remaining = stackable ? sourceQuantity - quantity : 0;
+        if (remaining <= 0) {
+            sourceRow.setStatus(HoldStatuses.REMOVED);
+            sourceRow.setQuantity(0);
+            sourceRow.setEquipSlot(null);
+        } else {
+            sourceRow.setQuantity(remaining);
+        }
+        sourceRow.setUpdatedAt(now);
+        repository.save(sourceRow);
+        // 4) 同步双方的战役物品副本（镜像才写）
+        syncCampaignItemSnapshot(sourceCampaignCharacterId, sourceCharacterId);
+        syncCampaignItemSnapshot(targetCampaignCharacterId, targetCharacterId);
+    }
+
+    /**
+     * 把真源卡上的 `HELD` 行同步进战役物品副本（仅当该战役角色有 ENABLED 快照）：
+     * 按 `source_character_item_id` 对齐——缺失则插入、已存在则更新数量 / 状态 / 槽位。
+     *
+     * <p>用途：发放与赠予会让真源卡出现**新的**持有行；NPC 在战役内读副本表，
+     * 不补副本就看不到刚发放 / 收到的物品。只对已有镜像的 NPC 生效（玩家卡没有副本行）。
+     */
+    @Transactional
+    public void syncCampaignItemSnapshot(String campaignCharacterId, String characterId) {
+        if (campaignCharacterId == null || campaignCharacterId.isBlank()
+                || characterId == null || characterId.isBlank()
+                || !hasEnabledSnapshotOf(campaignCharacterId, characterId)) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        // 先处理「真源已移除、副本仍 HELD」的行（消耗 / 赠予扣光）：副本同步置 REMOVED（数量 0 保留）
+        List<Map<String, Object>> snapshotHeld = jdbc.queryForList(
+                "select source_character_item_id, item_id, quantity from public.t_campaign_character_item_snapshot"
+                        + " where campaign_character_id = ? and status = ?",
+                campaignCharacterId, HoldStatuses.HELD);
+        for (Map<String, Object> snap : snapshotHeld) {
+            String sourceItemId = snap.get("source_character_item_id") == null
+                    ? null : String.valueOf(snap.get("source_character_item_id"));
+            if (sourceItemId == null) {
+                continue;
+            }
+            CharacterItemEntity truth = repository.findById(sourceItemId).orElse(null);
+            if (truth == null || !HoldStatuses.HELD.equals(truth.getStatus())) {
+                jdbc.update("update public.t_campaign_character_item_snapshot"
+                                + " set quantity = 0, status = ?, equip_slot = null, updated_at = ?"
+                                + " where campaign_character_id = ? and source_character_item_id = ?",
+                        HoldStatuses.REMOVED, now, campaignCharacterId, sourceItemId);
+            }
+        }
+        for (CharacterItemEntity row : heldRows(characterId)) {
+            Integer count = jdbc.queryForObject(
+                    "select count(*) from public.t_campaign_character_item_snapshot"
+                            + " where campaign_character_id = ? and source_character_item_id = ?",
+                    Integer.class, campaignCharacterId, row.getCharacterItemId());
+            if (count != null && count > 0) {
+                jdbc.update("update public.t_campaign_character_item_snapshot"
+                                + " set quantity = ?, status = ?, equip_slot = ?, updated_at = ?"
+                                + " where campaign_character_id = ? and source_character_item_id = ?",
+                        quantityOf(row), HoldStatuses.HELD, row.getEquipSlot(), now,
+                        campaignCharacterId, row.getCharacterItemId());
+            } else {
+                jdbc.update("insert into public.t_campaign_character_item_snapshot"
+                                + " (campaign_character_item_snapshot_id, campaign_character_id,"
+                                + " source_character_item_id, item_id, equip_slot, quantity, status,"
+                                + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        UserService.newId(), campaignCharacterId, row.getCharacterItemId(),
+                        row.getItemId(), row.getEquipSlot(), quantityOf(row), HoldStatuses.HELD,
+                        row.getCreatedAt() == null ? now : row.getCreatedAt(), now);
+            }
+        }
+    }
+
     /**
      * 加一行的**唯一实现**（校验第 3–6 步 + 落库）：调用方已做完归属 / 物品启用校验。
      *

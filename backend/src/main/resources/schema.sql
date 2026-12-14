@@ -3766,6 +3766,16 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_A
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_35d41148b2ec0e05b091d686075', 'CAMPAIGN_ACTION_TYPE', 'GIVE_ITEM', '赠予物品', null, 8, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_ACTION_TYPE' and item_code = 'GIVE_ITEM');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_33e1395b96ce9128c5ae43ae147', 'CAMPAIGN_ACTION_TYPE', 'EXPLORE', '探索地图', null, 9, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'CAMPAIGN_ACTION_TYPE' and item_code = 'EXPLORE');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_57ae1b93f1bc87d76a821d2cb3d', 'OPERATION_ACTION', 'MAP_BUILDING_RESTORE', '整栋复原', null, 1, 1, '#409EFF', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'OPERATION_ACTION' and item_code = 'MAP_BUILDING_RESTORE');
 

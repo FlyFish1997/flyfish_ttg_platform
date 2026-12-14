@@ -23,6 +23,7 @@ import type {
   CampaignSkillCooldownView,
   CharacterItemView,
   CharacterSkillView,
+  ItemView,
   SkillCostView
 } from '../../api/types'
 import { dict } from '../../stores/dict'
@@ -144,7 +145,7 @@ type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
  * `attack` = **武器伤害**（`WEAPON_DAMAGE`）：（§55.4）把「店家不能替玩家操作玩家卡」
  * 收紧之后，玩家在界面上发起攻击的**唯一入口**就是战役桌面——战斗台是店家专属页，玩家进不去。
  */
-type PanelMode = 'none' | 'move' | 'item' | 'skill' | 'say' | 'attack'
+type PanelMode = 'none' | 'move' | 'item' | 'skill' | 'say' | 'attack' | 'give' | 'explore'
 
 /** 路由参数名两条路由都用 `campaignId`。 */
 const campaignId = computed(() => String(route.params.campaignId ?? ''))
@@ -569,6 +570,31 @@ const selectedTargetId = ref('')
  */
 const releasePoint = ref<{ rowNo: number; colNo: number } | null>(null)
 const sayText = ref('')
+
+/**
+ * D183 —— 行动页【赠予物品 / 探索地图】与主持人【发放物品】的本地状态。
+ *
+ * 三条纪律（与既有 `transfer*` / `place*` 弹窗同构）：
+ * 1. 前端只做**防呆和交互**，真正的校验（邻格 / 建筑内外 / 视野 / 一回合一次 / 容量）全在后端；
+ * 2. 写操作成功后一律 `loadBoard()` 重拉真值，并在需要时 `panelReloadKey + loadActorItems()` 刷新背包；
+ * 3. 错误展示后端 message（含 40013 / 40014 / 40969），前端不自己翻译业务码。
+ */
+/** 赠予：目标角色（战役角色行 ID）、物品持有行 ID、数量。 */
+const giveTargetId = ref('')
+const giveItemId = ref('')
+const giveQuantity = ref(1)
+/** 主持人【发放物品】弹窗状态。 */
+const grantItemVisible = ref(false)
+const grantItemTarget = ref('')
+const grantItemId = ref('')
+const grantItemQuantity = ref(1)
+const grantItemActing = ref(false)
+const grantItemError = ref('')
+/**
+ * 主持人弹窗里可选的**物品定义**（只列启用项）。
+ * 后端 `requireEnabled` 会再校验一次；这里只是给用户一个能选的下拉。
+ */
+const grantItemDefinitions = ref<ItemView[]>([])
 
 /**
  * **增减益弹窗**（契约 §70.7 / §70.10）。
@@ -1292,6 +1318,79 @@ const saidThisRound = computed(() => {
  * 批次 147 追加一条：**本回合还没说过话**（契约 §139「一回合只能说一次」，后端 40969）。
  */
 const canSay = computed(() => actorOperable.value && !saidThisRound.value)
+
+/**
+ * D183 —— 赠予 / 探索「每回合各一次」的前端防呆（与 {@link saidThisRound} 同构）。
+ * 读全量行动流水 {@link actionsAll}（筛选不该改变防呆判定）；真正的判定仍在后端（40969）。
+ */
+function didActionThisRound(actionType: 'GIVE_ITEM' | 'EXPLORE'): boolean {
+  const roundNo = boardRoundNo.value
+  const actorId = actorCampaignCharacterId.value
+  if (roundNo === null || !actorId) {
+    return false
+  }
+  return actionsAll.value.some(
+    (row) =>
+      row.roundNo === roundNo &&
+      row.actorCampaignCharacterId === actorId &&
+      row.actionType === actionType
+  )
+}
+const gaveThisRound = computed(() => didActionThisRound('GIVE_ITEM'))
+const exploredThisRound = computed(() => didActionThisRound('EXPLORE'))
+const GIVE_ONCE_HINT = '本回合已经赠予过物品（每个角色每回合只能赠予一次）'
+const EXPLORE_ONCE_HINT = '本回合已经探索过地图（每个角色每回合只能探索一次）'
+
+/** 赠予 / 探索按钮可用性：能动 + 本回合没做过同类动作。 */
+const canGive = computed(() => actorOperable.value && !gaveThisRound.value)
+const canExplore = computed(() => actorOperable.value && !exploredThisRound.value)
+
+/**
+ * 赠予目标候选：本战役在用（ACTIVE）的角色，排除行动者自己与固定物建筑。
+ * 前端按「8 邻 + 同建筑 / 都在室外」（与对话候选同一套 interactionAllowed / withinRange）过滤；
+ * 真实判定仍在后端（视野 40972 / 邻格 40949 / 建筑内外 / 40967），过滤只是不把注定被拒的目标摆出来。
+ */
+const giveTargetCandidates = computed<TargetCandidate[]>(() => {
+  const selfId = selfCampaignCharacterId.value
+  return targetPool.value.filter(
+    (char) =>
+      char.campaignCharacterId !== selfId &&
+      char.characterKind !== 'FIXED_BUILDING' &&
+      withinRange(char, 1) &&
+      interactionAllowed(char.rowNo, char.colNo, char.mapId, char.campaignCharacterId)
+  )
+})
+
+/**
+ * 赠予物品候选：行动者**背包里**（散放，`equipSlot` 为空）的「持有中」行。
+ * 装备在槽位上的物品不在背包里（用户原话「物品来自背包」），不列出来；后端同样只认散放行。
+ */
+const giveItemCandidates = computed(() =>
+  actorItems.value.filter((row) => row.status === 'HELD' && !row.equipSlot)
+)
+
+/**
+ * 主持人【发放物品】禁用原因（仿 {@link transferBlockedReason} 写法）：
+ * 没有在用角色 / 战役未开始 / 桌面未加载时不给点；物品定义列表为空也拦（后端会 40415）。
+ */
+const grantItemBlockedReason = computed(() => {
+  if (!shopMode.value) {
+    return '只有店家 / 管理员能发放物品'
+  }
+  if (!board.value) {
+    return '桌面还没加载出来'
+  }
+  if (board.value.status !== 'ONGOING') {
+    return '战役不在进行中：转「进行中」后才能发放物品'
+  }
+  if (characters.value.length === 0) {
+    return '本战役没有在用的角色卡，无法发放'
+  }
+  if (grantItemDefinitions.value.length === 0) {
+    return '没有启用中的物品定义：先去物品维护页建一个并启用'
+  }
+  return ''
+})
 
 /**
  * 对话按钮不可用的原因（批次 147：悬浮提示，与攻击按钮 attackDisabledReason 同构）。
@@ -2219,6 +2318,9 @@ const targetCandidateList = computed<TargetCandidate[]>(() => {
   if (mode.value === 'say') {
     return sayTargetCandidates.value
   }
+  if (mode.value === 'give') {
+    return giveTargetCandidates.value
+  }
   if (mode.value === 'attack') {
     return attackTargetCandidates.value
   }
@@ -2953,6 +3055,15 @@ async function loadBoard(): Promise<void> {
   // ：board 一到位就预载行动者持有物品——「攻击」按钮的可用性取决于
   // 「已装备武器的 attackRange」，不能等用户先点开物品 / 攻击模式才去读武器。
   await Promise.all([refreshStamina(), loadActions(), loadActorItems()])
+  // D183：店家模式下预载「启用中的物品定义」，主持人面板【发放物品】的可用性依赖它。
+  // 失败不阻断桌面（只在弹窗里提示）；玩家侧不白读。
+  if (shopMode.value && board.value) {
+    try {
+      grantItemDefinitions.value = await itemApi.list({ status: 'ENABLED' })
+    } catch {
+      grantItemDefinitions.value = []
+    }
+  }
 }
 
 /**
@@ -3404,6 +3515,10 @@ function resetPanel(): void {
   selectedSkillId.value = ''
   selectedTargetId.value = ''
   sayText.value = ''
+  // D183：赠予面板的选择态也是一次性的（行动结束清掉，避免下次带着旧目标 / 旧数量）
+  giveTargetId.value = ''
+  giveItemId.value = ''
+  giveQuantity.value = 1
   panelError.value = ''
   // ：换模式 / 行动结束都要把「移动路径预览」一起清掉，否则高亮会留在画布上
   pendingMove.value = null
@@ -3443,10 +3558,21 @@ function setMode(next: PanelMode): void {
         return
       }
     }
+    if (next === 'give' && !canGive.value) {
+      ElMessage.warning(gaveThisRound.value ? GIVE_ONCE_HINT : (panelBlockedReason.value || '当前不能赠予'))
+      return
+    }
   }
   panelError.value = ''
   panelHint.value = ''
   selectedTargetId.value = ''
+  // D183：进入赠予面板前重置一次性选择态，并即时刷新行动者背包（Held 行）
+  if (next === 'give') {
+    giveTargetId.value = ''
+    giveItemId.value = ''
+    giveQuantity.value = 1
+    void loadActorItems()
+  }
   // ：换模式 = 放弃当前路径预览（画布高亮必须跟着清）
   pendingMove.value = null
   // 契约 §76.5：释放点是一次性选择，换模式即回到「跟随目标角色」
@@ -3480,6 +3606,11 @@ function setMode(next: PanelMode): void {
   if (next === 'skill') {
     void loadActorSkills()
   }
+  if (next === 'give') {
+    panelHint.value =
+      '把行动者身上的一件持有物赠给另一位角色（算一次行动，每回合最多一次）。' +
+      '只能选 8 邻内的角色；后端还会校验视野、同建筑 / 都在室外与背包容量——不满足时会拒绝。'
+  }
 }
 
 /** 执行一次战斗内行动：统一 loading / 报错 / 重读（写成功后桌面真值必须重拉）。 */
@@ -3510,7 +3641,16 @@ function releasePayload(): { releaseRowNo?: number; releaseColNo?: number } {
 }
 
 async function submitAction(body: {
-  actionType: 'MOVE' | 'ITEM_USE' | 'SKILL_CAST' | 'SKILL_DAMAGE' | 'WEAPON_DAMAGE' | 'SAY' | 'END_TURN'
+  actionType:
+    | 'MOVE'
+    | 'ITEM_USE'
+    | 'SKILL_CAST'
+    | 'SKILL_DAMAGE'
+    | 'WEAPON_DAMAGE'
+    | 'SAY'
+    | 'END_TURN'
+    | 'GIVE_ITEM'
+    | 'EXPLORE'
   actorCampaignCharacterId: string
   toRowNo?: number
   toColNo?: number
@@ -3519,6 +3659,8 @@ async function submitAction(body: {
   targetCampaignCharacterId?: string
   skillId?: string
   characterItemId?: string
+  /** D183 / GIVE_ITEM：赠予数量（可堆叠 1..源行数量；不可堆叠固定 1）。 */
+  quantity?: number
   /** 契约 §39.6：物品消耗行指定扣哪一件（仅 SKILL_CAST）。 */
   costItems?: { skillCostId: string; characterItemId: string }[]
   sayText?: string
@@ -4502,6 +4644,147 @@ async function doSay(): Promise<void> {
   })
 }
 
+// ---------- D183：行动页【赠予物品】/【探索地图】 ----------
+
+/**
+ * 赠予物品（GIVE_ITEM，契约 §158）：把行动者身上的一件持有物给 8 邻格内的一位角色。
+ * 每回合最多一次（前端 {@link gaveThisRound} 防呆、后端 40969 兜底）。
+ * 成功后背包即时刷新（与物品使用同口径：panelReloadKey + 1 + loadActorItems）。
+ */
+async function doGiveItem(): Promise<void> {
+  const actorId = actorCampaignCharacterId.value
+  if (!actorId) {
+    return
+  }
+  if (gaveThisRound.value) {
+    ElMessage.warning(GIVE_ONCE_HINT)
+    return
+  }
+  if (!giveTargetId.value) {
+    ElMessage.warning('请先选赠予对象（8 邻格内、本战役在用的角色）')
+    return
+  }
+  if (!giveItemId.value) {
+    ElMessage.warning('请先选要赠出的物品（行动者身上持有中的）')
+    return
+  }
+  if (!Number.isInteger(giveQuantity.value) || giveQuantity.value < 1) {
+    ElMessage.warning('赠予数量必须是 ≥ 1 的整数')
+    return
+  }
+  await runAction(async () => {
+    await submitAction({
+      actionType: 'GIVE_ITEM',
+      actorCampaignCharacterId: actorId,
+      targetCampaignCharacterId: giveTargetId.value,
+      characterItemId: giveItemId.value,
+      quantity: giveQuantity.value,
+      hosting: hostingOnce.value || undefined
+    })
+    panelHint.value = '已赠予物品（本回合该角色不能再赠予；后端校验邻格 / 视野 / 建筑内外 / 容量）'
+    ElMessage.success(panelHint.value)
+    resetPanel()
+    panelReloadKey.value += 1
+    void loadActorItems()
+    await loadBoard()
+  })
+}
+
+/**
+ * 探索地图（EXPLORE，契约 §158）：每回合一次、只写一条行动记录，不改视野。
+ * 不做面板，按钮点一下即提交（前端 {@link exploredThisRound} 防呆、后端 40969 兜底）。
+ */
+async function doExplore(): Promise<void> {
+  const actorId = actorCampaignCharacterId.value
+  if (!actorId) {
+    return
+  }
+  if (exploredThisRound.value) {
+    ElMessage.warning(EXPLORE_ONCE_HINT)
+    return
+  }
+  await runAction(async () => {
+    await submitAction({
+      actionType: 'EXPLORE',
+      actorCampaignCharacterId: actorId,
+      hosting: hostingOnce.value || undefined
+    })
+    panelHint.value = '已记录本回合探索（每回合一次，只写行动记录，不改变视野）'
+    ElMessage.success('已记录本回合探索')
+    resetPanel()
+    await loadBoard()
+  })
+}
+
+/** 打开主持人【发放物品】弹窗：拉一次启用物品定义填下拉；重置一次性字段。 */
+async function openGrantItem(): Promise<void> {
+  if (grantItemBlockedReason.value) {
+    ElMessage.warning(grantItemBlockedReason.value)
+    return
+  }
+  grantItemTarget.value = characters.value[0]?.campaignCharacterId ?? ''
+  grantItemId.value = ''
+  grantItemQuantity.value = 1
+  grantItemError.value = ''
+  grantItemVisible.value = true
+  try {
+    grantItemDefinitions.value = await itemApi.list({ status: 'ENABLED' })
+  } catch (e) {
+    grantItemDefinitions.value = []
+    grantItemError.value = errText(e)
+  }
+}
+
+/**
+ * 提交主持人【发放物品】：成功后 toast + 关弹窗 + 重读被选角色背包（走镜像副本）+ 重拉桌面。
+ * 错误直接用后端 message（40013 / 40014 等），不另翻译。
+ */
+async function submitGrantItem(): Promise<void> {
+  const target = grantItemTarget.value
+  if (!target) {
+    grantItemError.value = '请选择要发放到的角色'
+    return
+  }
+  if (!grantItemId.value) {
+    grantItemError.value = '请选择要发放的物品定义'
+    return
+  }
+  if (!Number.isInteger(grantItemQuantity.value) || grantItemQuantity.value < 1) {
+    grantItemError.value = '数量必须是 ≥ 1 的整数'
+    return
+  }
+  const char = characters.value.find((c) => c.campaignCharacterId === target)
+  grantItemActing.value = true
+  grantItemError.value = ''
+  try {
+    const granted = await campaignApi.grantItem(campaignId.value, {
+      campaignCharacterId: target,
+      itemId: grantItemId.value,
+      quantity: grantItemQuantity.value
+    })
+    // 发放端点回包就是被选角色发放后的背包视图（双轨读，含镜像副本）——用它核对发放结果，
+    // 再按用户口径显式重读一次背包（同一份真值；失败不阻断桌面）。
+    const grantedRow = granted?.items?.find((row) => row.itemId === grantItemId.value)
+    ElMessage.success(
+      `已给 ${char?.characterName ?? target} 发放「${
+        grantItemDefinitions.value.find((d) => d.itemId === grantItemId.value)?.itemName ?? grantItemId.value
+      }」× ${grantItemQuantity.value}` + (grantedRow ? `（该角色现有 ${grantedRow.quantity ?? 1} 件）` : '')
+    )
+    grantItemVisible.value = false
+    // 真值从服务端回来：重读被选角色背包（走镜像副本）+ 重拉桌面
+    if (char) {
+      void characterItemApi.list(char.characterId, char.campaignCharacterId).catch(() => undefined)
+    }
+    panelReloadKey.value += 1
+    void loadActorItems()
+    await loadBoard()
+  } catch (e) {
+    grantItemError.value = errText(e)
+  } finally {
+    grantItemActing.value = false
+  }
+}
+
 /**
  * 本回合**当前行动者**已执行的动作数（§55.2：不再是「每人 1 次」）。
  *
@@ -4917,6 +5200,13 @@ const v2HostItems = computed(() => {
   }[] = [
     { key: 'buff', label: '增减益（施加 / 移除）', type: 'primary' },
     {
+      key: 'grant-item',
+      label: '发放物品',
+      type: 'primary',
+      disabled: !!grantItemBlockedReason.value,
+      hint: grantItemBlockedReason.value || '给本战役在用角色发放一件启用物品（叠加 / 容量由后端校验）'
+    },
+    {
       key: 'place',
       label: '新角色落位',
       type: 'success',
@@ -5036,6 +5326,10 @@ function onV2HostAction(key: string): void {
   }
   if (key === 'buff') {
     buffPanelVisible.value = true
+    return
+  }
+  if (key === 'grant-item') {
+    openGrantItem()
     return
   }
   if (key === 'place') {
@@ -5978,6 +6272,27 @@ function exitV2Desktop(): void {
               </span>
             </el-tooltip>
           </div>
+          <!-- D183（契约 §158）：赠予物品 / 探索地图——每回合各一次，前端防呆、后端 40969 兜底 -->
+          <el-button
+            :type="mode === 'give' ? 'primary' : 'default'"
+            :disabled="!canGive"
+            :title="gaveThisRound ? GIVE_ONCE_HINT : ''"
+            data-testid="board-give-button"
+            @click="setMode('give')"
+          >
+            赠予物品
+          </el-button>
+          <el-button
+            :disabled="!canExplore"
+            :title="exploredThisRound ? EXPLORE_ONCE_HINT : ''"
+            data-testid="board-explore-button"
+            @click="doExplore"
+          >
+            探索地图
+          </el-button>
+          <el-text size="small" type="info" class="explore-rules-hint" data-testid="board-explore-rules">
+            探索地图：每回合一次，只写行动记录，不改变视野。
+          </el-text>
           <!-- 批次 50（§55.3）：结束回合是**唯一**能推进「轮到谁」的动作；§57.7 第 3 点：无战斗也可用 -->
           <el-button
             type="warning"
@@ -6378,6 +6693,60 @@ function exitV2Desktop(): void {
           </el-button>
         </div>
 
+        <!-- D183（契约 §158）：赠予物品 GIVE_ITEM——目标 / 物品 / 数量，后端校验邻格 / 视野 / 建筑内外 / 容量 -->
+        <div v-if="mode === 'give'" class="panel-body" data-testid="board-give-panel">
+          <el-select
+            v-model="giveTargetId"
+            clearable
+            placeholder="赠予对象（8 邻格内、本战役在用的角色）"
+            class="w-full"
+            data-testid="board-give-target"
+          >
+            <el-option
+              v-for="char in giveTargetCandidates"
+              :key="char.campaignCharacterId"
+              :label="char.characterName ?? char.campaignCharacterId"
+              :value="char.campaignCharacterId"
+            />
+          </el-select>
+          <el-select
+            v-model="giveItemId"
+            clearable
+            placeholder="选一件行动者持有中的物品"
+            class="w-full"
+            data-testid="board-give-item"
+          >
+            <el-option
+              v-for="row in giveItemCandidates"
+              :key="row.characterItemId"
+              :label="`${row.itemName ?? row.itemId} × ${row.quantity ?? 1}`"
+              :value="row.characterItemId"
+            />
+          </el-select>
+          <el-text size="small" type="info">
+            后端会校验八邻格、视野与建筑内外（不满足会拒绝）；可堆叠物品数量 1..持有数，不可堆叠只能 1。
+          </el-text>
+          <div class="give-quantity-row">
+            <el-text size="small">数量</el-text>
+            <el-input-number
+              v-model="giveQuantity"
+              :min="1"
+              :max="99"
+              size="small"
+              data-testid="board-give-quantity"
+            />
+          </div>
+          <el-button
+            type="primary"
+            :loading="acting"
+            :disabled="!giveTargetId || !giveItemId"
+            data-testid="board-give-confirm"
+            @click="doGiveItem"
+          >
+            赠予（算一次行动）
+          </el-button>
+        </div>
+
           </el-tab-pane>
 
           <el-tab-pane label="背包" name="bag">
@@ -6753,6 +7122,83 @@ function exitV2Desktop(): void {
       :can-apply="shopMode"
       @changed="loadBoard"
     />
+
+    <!--
+      D183（契约 §158）：主持人【发放物品】弹窗。
+      角色下拉取 board.characters（本战役在用）；物品定义只列启用项；数量 ≥ 1。
+      写走 POST /api/campaigns/{id}/actions/grant-item；成功后重读被选角色背包 + 重拉桌面。
+    -->
+    <el-dialog
+      v-model="grantItemVisible"
+      title="发放物品（主持人）"
+      width="520px"
+      data-testid="board-grant-item-dialog"
+    >
+      <el-alert
+        v-if="grantItemError"
+        :title="grantItemError"
+        type="error"
+        :closable="false"
+        class="alert"
+        data-testid="board-grant-item-error"
+      />
+      <el-form label-width="90px">
+        <el-form-item label="目标角色">
+          <el-select
+            v-model="grantItemTarget"
+            class="w-full"
+            placeholder="选本战役在用角色"
+            data-testid="board-grant-target"
+          >
+            <el-option
+              v-for="char in characters"
+              :key="char.campaignCharacterId"
+              :label="char.characterName ?? char.campaignCharacterId"
+              :value="char.campaignCharacterId"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="物品定义">
+          <el-select
+            v-model="grantItemId"
+            class="w-full"
+            filterable
+            placeholder="选启用中的物品定义"
+            data-testid="board-grant-item"
+          >
+            <el-option
+              v-for="def in grantItemDefinitions"
+              :key="def.itemId"
+              :label="def.itemName"
+              :value="def.itemId"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="数量">
+          <el-input-number
+            v-model="grantItemQuantity"
+            :min="1"
+            :max="99"
+            size="small"
+            data-testid="board-grant-quantity"
+          />
+        </el-form-item>
+      </el-form>
+      <el-text size="small" type="info">
+        直接发放到该角色背包（可堆叠物品自动合并）；容量不足 / 物品未启用会被后端拒绝（40013 / 40014）。
+      </el-text>
+      <template #footer>
+        <el-button data-testid="board-grant-cancel" @click="grantItemVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="grantItemActing"
+          data-testid="board-grant-submit"
+          @click="submitGrantItem"
+        >
+          确认发放
+        </el-button>
+      </template>
+    </el-dialog>
 
     <!--
       批次 64（契约 §64.4）：「换章落位」弹窗。
@@ -7353,6 +7799,16 @@ function exitV2Desktop(): void {
 /* 批次 121：「本回合已经进行过武器攻击」提示占整行（.panel-actions 是两列网格） */
 .attack-used-hint {
   grid-column: 1 / -1;
+}
+/* D183：探索规则提示占整行；赠予数量输入行 */
+.explore-rules-hint,
+.give-quantity-row {
+  grid-column: 1 / -1;
+}
+.give-quantity-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 .w-full {
   width: 100%;

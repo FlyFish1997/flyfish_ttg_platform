@@ -1140,6 +1140,20 @@ export const campaignApi = {
       body
     ),
 
+  /**
+   * **主持人「发放物品」**（D183 / 契约 §158）：`POST /api/campaigns/{campaignId}/actions/grant-item`。
+   *
+   * 与玩家「赠予物品」（`GIVE_ITEM` 行动）是两条独立路径：这里是店家把**物品定义**直接发到
+   * 本战役某张在用角色卡的背包（可走镜像副本），不经行动者、不消耗回合。
+   * 权限 `SHOP_OR_ADMIN`；战役终态 `40902`、角色不属于本战役 `40414`、
+   * 物品不存在 / 停用 `40415`、容量不足 `40014`、堆叠数量越界 `40013`。
+   * 返回发放后的 {@link CharacterItemsView}（双轨读，含镜像副本）。
+   */
+  grantItem: (
+    campaignId: string,
+    body: { campaignCharacterId: string; itemId: string; quantity?: number }
+  ) => http.post<CharacterItemsView>(`/api/campaigns/${campaignId}/actions/grant-item`, body),
+
   /** **不允许换剧本**（会让已有场次的进度章节悬空）。 */
   update: (
     campaignId: string,
@@ -1161,13 +1175,24 @@ export const campaignApi = {
   act: (
     campaignId: string,
     body: {
-      actionType: 'MOVE' | 'SKILL_DAMAGE' | 'ITEM_USE' | 'SKILL_CAST' | 'WEAPON_DAMAGE' | 'SAY' | 'END_TURN'
+      actionType:
+        | 'MOVE'
+        | 'SKILL_DAMAGE'
+        | 'ITEM_USE'
+        | 'SKILL_CAST'
+        | 'WEAPON_DAMAGE'
+        | 'SAY'
+        | 'END_TURN'
+        | 'GIVE_ITEM'
+        | 'EXPLORE'
       actorCampaignCharacterId: string
       toRowNo?: number
       toColNo?: number
       targetCampaignCharacterId?: string
       skillId?: string
       characterItemId?: string
+      /** D183 / GIVE_ITEM：赠予数量（可堆叠 1..源行数量；不可堆叠固定 1）。 */
+      quantity?: number
       /**
        * **物品消耗选哪件**（契约 **§39.6**）：只对 `actionType = SKILL_CAST` 生效；一条技能消耗行
        * （`SkillCostView.skillCostId`）→ 行动者持有行 id。候选只有一件时服务端自动扣，

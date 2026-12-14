@@ -59,9 +59,22 @@ public final class BattleActionTypes {
      */
     public static final String TRANSFER_CHAPTER = "TRANSFER_CHAPTER";
 
-    /** 全部合法码值（`execute` 的分派清单；`BATTLE_ACTION_TYPE` 字典 7 个码值逐一对应）。 */
+    /**
+     * 赠予物品（契约 §158.3）：行动者把背包物品直接转给八邻格内角色，无需对方确认。
+     * 字典 `CAMPAIGN_ACTION_TYPE` 追加码值；每角色每回合一次。
+     */
+    public static final String GIVE_ITEM = "GIVE_ITEM";
+
+    /**
+     * 探索地图（契约 §158.4）：行动者探索所处地图格，只写一条行动记录，不改视野记忆。
+     * 字典 `CAMPAIGN_ACTION_TYPE` 追加码值；每角色每回合一次。
+     */
+    public static final String EXPLORE = "EXPLORE";
+
+    /** 全部合法码值（`execute` 的分派清单；与 `CAMPAIGN_ACTION_TYPE` 字典逐一对应）。 */
     public static final java.util.List<String> ALL = java.util.List.of(
-            MOVE, SKILL_DAMAGE, WEAPON_DAMAGE, ITEM_USE, SKILL_CAST, SAY, END_TURN);
+            MOVE, SKILL_DAMAGE, WEAPON_DAMAGE, ITEM_USE, SKILL_CAST, SAY, END_TURN,
+            GIVE_ITEM, EXPLORE);
 
     private BattleActionTypes() {
     }

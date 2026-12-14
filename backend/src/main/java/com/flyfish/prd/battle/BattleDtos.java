@@ -96,7 +96,13 @@ public final class BattleDtos {
              *
              * 缺省 / `null` = 每行只有一件候选时自动选中；多件候选且没给 → `40961`。
              */
-            List<com.flyfish.prd.characterability.CharacterAbilityDtos.CostItemChoice> costItems) {
+            List<com.flyfish.prd.characterability.CharacterAbilityDtos.CostItemChoice> costItems,
+
+            /**
+             * **赠予物品数量**（契约 §158.3；**仅 `GIVE_ITEM`** 使用，其它行动忽略）。
+             * 可堆叠物品 1 ≤ quantity ≤ 源行数量；不可堆叠恒为 1。缺省 `null` 在 GIVE_ITEM 下 → `40000`。
+             */
+            Integer quantity) {
 
         /**
          * 7 参构造器（不含 `sayText`）：留给**战斗内非对话**的程序化调用方
@@ -117,7 +123,7 @@ public final class BattleDtos {
                                    String characterItemId) {
             this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
                     targetCampaignCharacterId, skillId, characterItemId, null, null, null, null,
-                    null, null);
+                    null, null, null);
         }
 
         /**
@@ -131,7 +137,7 @@ public final class BattleDtos {
                                    String characterItemId, String sayText) {
             this(actionType, actorCampaignCharacterId, toRowNo, toColNo,
                     targetCampaignCharacterId, skillId, characterItemId, sayText, null, null, null,
-                    null, null);
+                    null, null, null);
         }
     }
 
@@ -307,5 +313,20 @@ public final class BattleDtos {
             String campaignCharacterId,
             String characterName,
             Integer turnOrder) {
+    }
+
+    /**
+     * **主持人发放物品请求**（D183 / 契约 §158.2，端点
+     * `POST /api/campaigns/{campaignId}/actions/grant-item`）。
+     *
+     * <p>形状：`{ campaignCharacterId, itemId, quantity? }`——`quantity` 可省（服务层按 1 读）；
+     * 物品按定义凭空发到目标的背包（散放），不经仓库、不写行动流水。
+     */
+    public record GrantItemRequest(
+            @jakarta.validation.constraints.NotBlank
+            @jakarta.validation.constraints.Size(max = 32) String campaignCharacterId,
+            @jakarta.validation.constraints.NotBlank
+            @jakarta.validation.constraints.Size(max = 32) String itemId,
+            Integer quantity) {
     }
 }

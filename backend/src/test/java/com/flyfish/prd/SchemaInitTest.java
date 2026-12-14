@@ -645,7 +645,8 @@ class SchemaInitTest {
     // （D167 / 批次 148，契约 §140.4）：OPERATION_ACTION 追加 CHAR_VISION_SHARE 1 个码值 → 224 + 1 = 225。
     // （D168 / 批次 151）：删 4 个战斗字典类型 15 个码值 + OPERATION_ACTION 的 BATTLE_EXP_GRANT 1 个码值 → 225 - 16 = 209。
     // （D182 / 批次 166，用户 2026-12-13）：CAMPAIGN_STATUS 追加 PAUSED（暂停中）1 个码值 → 209 + 1 = 210。
-    assertThat(n).isEqualTo(210);
+    // （D183 / 契约 §158）：CAMPAIGN_ACTION_TYPE 追加 GIVE_ITEM / EXPLORE 2 个码值 → 210 + 2 = 212。
+    assertThat(n).isEqualTo(212);
     }
 
     /**

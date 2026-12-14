@@ -28094,19 +28094,38 @@ await check(
     const handleBox = await dragHandle.boundingBox()
     must(!!beforeBox && !!handleBox, '主持人面板与拖拽把手必须可见')
     if (beforeBox && handleBox) {
-      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2)
+      // D183：主持人面板展开宽改为屏幕 1/2（50vw，16:9），把手横跨整行、把手中心不再偏左。
+      // 旧判据把终点写成「把手左边缘 + 220」，面板变宽后该点落在把手中心的**左侧**，会把面板拖向左边。
+      // 改为按「抓取点 = 把手中心」向右 / 向下拖 220 / 140，位移期望仍 ≈ 220（旧尺寸下是 116）。
+      const grabX = handleBox.x + handleBox.width / 2
+      const grabY = handleBox.y + handleBox.height / 2
+      await page.mouse.move(grabX, grabY)
       await page.mouse.down()
-      await page.mouse.move(handleBox.x + 220, handleBox.y + 140, { steps: 10 })
+      await page.mouse.move(grabX + 220, grabY + 140, { steps: 10 })
       await page.mouse.up()
       await page.waitForTimeout(400)
       const afterBox = await hostPanel.boundingBox()
-      // 位移量按**指针抓取点**算：抓的是把手中心（x ≈ 117），鼠标只移到 233，
-      // 所以面板 x 只会增加约 116px。门限写成 100 而不是 220，否则判据会因为
-      // 「拖动方向对、但抓取点在面板中间」而假红（实测踩到过）。
+      // 位移量按指针抓取点算：抓的是把手中心，鼠标相对抓取点右移 220 → 面板 x 增加约 220
+      // （宽面板在视口内仍有余量：16 + 220 = 236 ≤ 718）。
       must(
         !!afterBox && Math.round(afterBox.x) > Math.round(beforeBox.x) + 100,
         '主持人面板必须能拖动（用户第 5 条「悬浮可拖动」）：' +
           `before=${JSON.stringify(beforeBox)} handle=${JSON.stringify(handleBox)} after=${JSON.stringify(afterBox)}`
+      )
+      // D183：展开态必须满足 16:9 且宽 = 视口宽 1/2（用户拍板「宽 = 屏幕宽 1/2，按 16:9 定高」）
+      const vw = page.viewportSize().width
+      const vh = page.viewportSize().height
+      must(
+        Math.abs(afterBox.width - vw / 2) <= 4,
+        `主持人面板展开宽必须 = 屏幕宽 1/2（期望 ${vw / 2}，实际 ${afterBox.width}）`
+      )
+      must(
+        Math.abs(afterBox.height - afterBox.width * 9 / 16) <= 4,
+        `主持人面板展开高必须按 16:9 推导（宽 ${afterBox.width}，期望高 ${(afterBox.width * 9) / 16}，实际 ${afterBox.height}）`
+      )
+      must(
+        afterBox.height <= vh / 2 + 4,
+        `主持人面板展开高度不得超过桌面一半（视口高 ${vh}，实际 ${afterBox.height}）`
       )
     }
     const draggedBox = await hostPanel.boundingBox()
@@ -28195,10 +28214,26 @@ await check(
       const cbox = await canvas3d.boundingBox()
       must(!!cbox, '批次169：3D 画布必须可见')
       if (cbox) {
-        await page.mouse.move(cbox.x + cbox.width / 2, cbox.y + cbox.height / 2)
+        // D183：展开的主持人面板变宽（屏幕 1/2 × 16:9）后会盖住画布中心——旧的固定中心点会落在面板上。
+        // 采样点改为「画布区域内、elementFromPoint 命中 canvas 本身」的第一个可见点（不被浮层遮挡）。
+        const viewPt = await page.evaluate(() => {
+          const el = document.querySelector('[data-testid="campaign-board-3d"]')
+          if (!el) return null
+          const r = el.getBoundingClientRect()
+          for (let fy = 0.2; fy <= 0.8; fy += 0.1) {
+            for (let fx = 0.2; fx <= 0.8; fx += 0.1) {
+              const px = r.x + r.width * fx
+              const py = r.y + r.height * fy
+              if (document.elementFromPoint(px, py) === el) return { x: px, y: py }
+            }
+          }
+          return null
+        })
+        must(!!viewPt, '批次169：3D 画布上必须存在未被浮层遮挡的可交互点')
+        await page.mouse.move(viewPt.x, viewPt.y)
         await page.mouse.wheel(0, -300)
         await page.mouse.down({ button: 'right' })
-        await page.mouse.move(cbox.x + cbox.width / 2 + 100, cbox.y + cbox.height / 2 + 40, { steps: 6 })
+        await page.mouse.move(viewPt.x + 100, viewPt.y + 40, { steps: 6 })
         await page.mouse.up({ button: 'right' })
         await page.waitForTimeout(300)
       }
@@ -28492,6 +28527,188 @@ await check('批次166：暂停 / 恢复战役（暂停后所有角色不可行�
       await api('POST', `/api/campaigns/${campaignId}/resume`)
     }
   }
+})
+
+// =====================================================================================
+// D183 / 契约 §158 / 业务规则 §102（2026-12-14，用户四项）：
+// 主持人面板 16:9 四分之一桌面（宽=屏幕宽 1/2）/ 主持人【发放物品】/ 行动者【赠予物品】/【探索地图】。
+// 用「验收·三章战役」：ONGOING，三张卡已落位：守夜人 NPC(2,2) / 抄书人 玩家(2,3) / 撬锁匠 玩家(2,4)。
+// 店家用「代打」操作当前行动者（玩家卡）完成赠予与探索；发放走主持人面板弹窗。
+// =====================================================================================
+await check('D183：主持人面板 16:9 半屏 + 发放物品入背包 + 行动者赠予物品 / 探索地图（真浏览器）', async () => {
+  await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const campaignId = await b64AcceptanceCampaignId()
+  const before = pageErrors.length
+
+  // 前置：结算行动顺序（幂等）→ 当前行动者 = 第一顺位（验收战役里是玩家卡「撬锁匠」）
+  const ini = await apiProbe(page, `/api/campaigns/${campaignId}/initiative`, 'POST', undefined)
+  must(ini.status === 200 && ini.body?.code === 0, 'D183 前置：结算行动顺序应成功：' + JSON.stringify(ini.body))
+  const board0 = await b64Board(campaignId)
+  const actor0 = board0.currentActorCampaignCharacterId
+  must(!!actor0, 'D183 前置：结算行动顺序后应有当前行动者')
+  const chars0 = board0.characters ?? []
+  const actorChar = chars0.find((c) => c.campaignCharacterId === actor0)
+  must(!!actorChar, 'D183 前置：当前行动者应出现在 board.characters 里')
+
+  await page.goto(`${BASE}/campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(1500)
+
+  // ---------- ① 主持人面板：展开后 16:9、宽 = 视口宽 1/2 ----------
+  const vp = page.viewportSize()
+  const hostRestore = page.locator('[data-testid="v2-host-restore"]')
+  if (await hostRestore.isVisible().catch(() => false)) {
+    await hostRestore.click()
+  }
+  const hostPanel = page.locator('[data-testid="v2-host-panel"]')
+  await hostPanel.waitFor({ state: 'visible', timeout: 15000 })
+  const hostBox = await hostPanel.boundingBox()
+  must(!!hostBox, 'D183 ①：主持人面板必须可见')
+  must(Math.abs(hostBox.width - vp.width / 2) <= 4, `D183 ①：面板宽应=屏幕宽 1/2（期望 ${vp.width / 2}，实际 ${hostBox.width}）`)
+  must(
+    Math.abs(hostBox.height - hostBox.width * 9 / 16) <= 4,
+    `D183 ①：面板高应按 16:9 推导（宽 ${hostBox.width}，期望 ${(hostBox.width * 9) / 16}，实际 ${hostBox.height}）`
+  )
+
+  // ---------- ② 主持人【发放物品】→ 成功入背包 ----------
+  const grantBtn = page.locator('[data-testid="v2-host-action-grant-item"]')
+  must((await grantBtn.count()) === 1, 'D183 ②：主持人面板必须有【发放物品】')
+  await grantBtn.click()
+  const grantDialog = page.locator('[data-testid="board-grant-item-dialog"]')
+  await grantDialog.waitFor({ state: 'visible', timeout: 15000 })
+  // 目标：抄书人（玩家卡，容量 30，散放 0；给「演示·治疗药水」× 1，体积 1）
+  const targetChar = chars0.find((c) => String(c.characterName ?? '').includes('抄书人'))
+  must(!!targetChar, 'D183 ②：验收战役应有目标角色「抄书人」')
+  const grantTarget = grantDialog.locator('[data-testid="board-grant-target"]')
+  await grantTarget.click()
+  const grantTargetDrop = page.locator('.el-select-dropdown:visible').last()
+  await grantTargetDrop.getByRole('option', { name: targetChar.characterName }).first().click()
+  const grantItem = grantDialog.locator('[data-testid="board-grant-item"]')
+  await grantItem.click()
+  const grantItemDrop = page.locator('.el-select-dropdown:visible').last()
+  await grantItemDrop.getByRole('option', { name: '演示·治疗药水' }).first().click()
+  const grantWait = page.waitForResponse(
+    (r) => r.url().includes(`/api/campaigns/${campaignId}/actions/grant-item`) && r.request().method() === 'POST',
+    { timeout: 20000 }
+  )
+  await grantDialog.locator('[data-testid="board-grant-submit"]').click()
+  const grantResp = await grantWait
+  must(grantResp.status() === 200, `D183 ②：发放物品应返回 200，实际 ${grantResp.status()}`)
+  await grantDialog.waitFor({ state: 'hidden', timeout: 15000 })
+  // 真值核对：目标背包里出现「演示·治疗药水」
+  const itemsAfterGrant = await apiProbe(
+    page,
+    `/api/characters/${targetChar.characterId}/items?campaignCharacterId=${targetChar.campaignCharacterId}`,
+    'GET'
+  )
+  const potionRow = (itemsAfterGrant.body?.data?.items ?? []).find((r) => r.itemName === '演示·治疗药水')
+  must(!!potionRow, 'D183 ②：发放后目标背包里必须有「演示·治疗药水」：' + JSON.stringify(itemsAfterGrant.body?.data?.items))
+  must(potionRow.equipSlot == null, 'D183 ②：发放进背包应为散放（equipSlot 为空）')
+  // 发完关闭主持人面板：16:9 展开后（720×405）会盖住底部浮动面板的按钮区，行动前必须先收起（或拖开）它。
+  await hostPanel.locator('[data-testid="v2-host-close"]').click()
+  await hostPanel.waitFor({ state: 'hidden', timeout: 15000 })
+
+  // ---------- ③ 行动者【探索地图】：代打当前行动者，一回合一次 ----------
+  // 打开底部「行动」浮窗
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
+  const hostBtn = page.locator('[data-testid="board-host-button"]')
+  await hostBtn.waitFor({ state: 'visible', timeout: 15000 })
+  await hostBtn.click() // 代打
+  const exploreBtn = page.locator('[data-testid="board-explore-button"]')
+  await exploreBtn.waitFor({ state: 'visible', timeout: 15000 })
+  must(await exploreBtn.isEnabled(), 'D183 ③：代打当前行动者后【探索地图】应可点')
+  const exploreWait = page.waitForResponse(
+    (r) => r.url().includes(`/api/campaigns/${campaignId}/actions`) && r.request().method() === 'POST',
+    { timeout: 20000 }
+  )
+  await exploreBtn.click()
+  const exploreResp = await exploreWait
+  must(exploreResp.status() === 200, `D183 ③：探索地图应返回 200，实际 ${exploreResp.status()}`)
+  await page.waitForTimeout(800)
+  const actionsAfterExplore = await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'GET')
+  const exploreRows = (actionsAfterExplore.body?.data ?? []).filter((a) => a.actionType === 'EXPLORE')
+  must(exploreRows.length === 1, 'D183 ③：行动记录应出现一条 EXPLORE：' + JSON.stringify((actionsAfterExplore.body?.data ?? []).map((a) => a.actionType)))
+  must(await exploreBtn.isDisabled(), 'D183 ③：本回合探索一次后【探索地图】必须禁用（一回合一次）')
+
+  // ---------- ④ 行动者【赠予物品】：代打当前行动者 → 选八邻格目标 + 背包物品 + 数量 → 转移 ----------
+  // 前置：当前行动者（撬锁匠）的装备全部在槽位上、背包里没有散放物品——先由主持人给他发一瓶可堆叠药水（散放）作为可赠予物。
+  const allDefs = await apiProbe(page, '/api/items?status=ENABLED', 'GET')
+  const potionDef = (allDefs.body?.data ?? []).find((d) => d.itemName === '演示·治疗药水')
+  must(!!potionDef, 'D183 ④ 前置：应存在启用的物品定义「演示·治疗药水」')
+  const preGrant = await apiProbe(page, `/api/campaigns/${campaignId}/actions/grant-item`, 'POST', {
+    campaignCharacterId: actor0,
+    itemId: potionDef.itemId,
+    quantity: 1
+  })
+  must(preGrant.status === 200 && preGrant.body?.code === 0,
+    'D183 ④ 前置：给当前行动者发一件散放物品应成功：' + JSON.stringify(preGrant.body))
+  // 浮窗有透明遮罩（v2-dock-backdrop）挡点击：先点浮窗「关闭」收起，再点顶部刷新，让背包候选读到刚发的物品。
+  await page.locator('[data-testid="v2-dock-float-close"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'hidden', timeout: 15000 })
+  await page.locator('[data-testid="v2-board-refresh"]').click()
+  await page.waitForTimeout(1200)
+  if (!(await page.locator('[data-testid="v2-dock-body"]').isVisible().catch(() => false))) {
+    await page.locator('[data-testid="v2-dock-tab-action"]').click()
+    await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
+  }
+  await hostBtn.click() // 代打（上一次动作已复位）
+  const giveBtn = page.locator('[data-testid="board-give-button"]')
+  must((await giveBtn.count()) === 1, 'D183 ④：行动页必须有【赠予物品】按钮')
+  await giveBtn.click()
+  const givePanel = page.locator('[data-testid="board-give-panel"]')
+  await givePanel.waitFor({ state: 'visible', timeout: 15000 })
+  // 当前行动者（撬锁匠,2,4）的八邻格内应只列出「抄书人」(2,3)（守夜人(2,2) 距离 2）
+  const giveTarget = givePanel.locator('[data-testid="board-give-target"]')
+  await giveTarget.click()
+  // 页面上常驻多个 el-select-dropdown（章节选择 / 查看角色等）——按内容筛出「赠予对象」这一个可见下拉。
+  const giveTargetDrop = page.locator('.el-select-dropdown:visible').filter({ hasText: '抄书人' }).last()
+  await giveTargetDrop.waitFor({ state: 'visible', timeout: 10000 })
+  const giveTargetTexts = (await giveTargetDrop.getByRole('option').allInnerTexts()).map((t) => t.trim())
+  must(
+    giveTargetTexts.some((t) => t.includes('抄书人')) && !giveTargetTexts.some((t) => t.includes('守夜人')),
+    'D183 ④：赠予目标候选应只含八邻格内的角色（应含抄书人、不含距离 2 的守夜人）：' + JSON.stringify(giveTargetTexts)
+  )
+  await giveTargetDrop.getByRole('option', { name: targetChar.characterName }).first().click()
+  // 赠予物品候选：只列**散放**（背包里）的物品，不列已装备的
+  const giveItem = givePanel.locator('[data-testid="board-give-item"]')
+  await giveItem.click()
+  const giveItemDrop = page.locator('.el-select-dropdown:visible').filter({ hasText: '×' }).last()
+  await giveItemDrop.waitFor({ state: 'visible', timeout: 10000 })
+  const giveItemTexts = (await giveItemDrop.getByRole('option').allInnerTexts()).map((t) => t.trim())
+  must(giveItemTexts.length > 0, 'D183 ④：行动者背包里应有散放物品可赠予（前置：给撬锁匠的背包发一件散放物品）')
+  must(
+    giveItemTexts.every((t) => !t.includes('短刃') && !t.includes('皮帽') && !t.includes('皮衣') && !t.includes('绑腿') && !t.includes('腰包')),
+    'D183 ④：赠予候选只能来自背包（散放），不得列出已装备槽位上的物品：' + JSON.stringify(giveItemTexts)
+  )
+  const givePickText = giveItemTexts[0].split(' × ')[0].replace(/\s+/g, ' ').trim()
+  await giveItemDrop.getByRole('option').first().click()
+  const giveWait = page.waitForResponse(
+    (r) => r.url().includes(`/api/campaigns/${campaignId}/actions`) && r.request().method() === 'POST',
+    { timeout: 20000 }
+  )
+  await givePanel.locator('[data-testid="board-give-confirm"]').click()
+  const giveResp = await giveWait
+  must(giveResp.status() === 200, `D183 ④：赠予物品应返回 200，实际 ${giveResp.status()}`)
+  await page.waitForTimeout(800)
+  const actionsAfterGive = await apiProbe(page, `/api/campaigns/${campaignId}/actions`, 'GET')
+  const giveRows = (actionsAfterGive.body?.data ?? []).filter((a) => a.actionType === 'GIVE_ITEM')
+  must(giveRows.length === 1, 'D183 ④：行动记录应出现一条 GIVE_ITEM：' + JSON.stringify((actionsAfterGive.body?.data ?? []).map((a) => a.actionType)))
+  const targetItemsAfterGive = await apiProbe(
+    page,
+    `/api/characters/${targetChar.characterId}/items?campaignCharacterId=${targetChar.campaignCharacterId}`,
+    'GET'
+  )
+  must(
+    (targetItemsAfterGive.body?.data?.items ?? []).some((r) => String(r.itemName ?? '').includes(givePickText.split('·').pop() ?? givePickText)),
+    'D183 ④：赠予后目标背包里应出现所赠物品：' + JSON.stringify((targetItemsAfterGive.body?.data?.items ?? []).map((r) => r.itemName))
+  )
+  must(await giveBtn.isDisabled(), 'D183 ④：本回合赠予一次后【赠予物品】必须禁用（一回合一次）')
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'D183：四项新功能链路不该有未捕获异常：' + errs.join(' | '))
+  await page.screenshot({ path: path.join(OUT, '183-four-features.png') })
 })
 
 await aiStub.close()
