@@ -2,7 +2,7 @@
   一键停止（开发用）——与 start.ps1 对称。
 
   用法：
-    .\stop.ps1                     # 停普通那套（后端 8080 + 前端 5173）
+    .\stop.ps1                     # 停普通那套（后端 8001 + 前端 9090）
     .\stop.ps1 -Smoke              # 停冒烟那套（后端 9091 + 前端 5174）
     .\stop.ps1 -All                # 两套都停
     .\stop.ps1 -WhatIf             # 只列出会停哪些进程，**不动手**
@@ -18,14 +18,14 @@
 
   为什么需要它：start.ps1 加 -WithFrontend 时，前端是 Start-Process -WindowStyle Hidden
   起的**独立进程**，关掉后端那个窗口不会带走它（契约 §21.2 的刻意设计）。
-  于是很容易留下「后端停了、5173 还活着」或反过来——两个都活着时再跑 -Reset 会踩 H2
+   于是很容易留下「后端停了、9090 还活着」或反过来——两个都活着时再跑 -Reset 会踩 H2
   共享库那个坑（见 start.ps1 头部注释）。
 
   退出码：0 = 停完且目标端口已释放；1 = 还有本仓库进程没停掉。
 #>
 [CmdletBinding()]
 param(
-    # 停冒烟那套（9091 / 5174）；不加 = 普通那套（8080 / 5173）
+    # 停冒烟那套（9091 / 5174）；不加 = 普通那套（8001 / 9090）
     [switch]$Smoke,
     # 两套都停
     [switch]$All,
@@ -37,16 +37,16 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
 
 # ---- 目标端口：与 start.ps1 完全对应 -------------------------------------------
-#   普通：后端 8080、前端 5173
+#   普通：后端 8001、前端 9090
 #   冒烟：后端 9091、前端 5174
 if ($All) {
-    $ports = @(8080, 5173, 9091, 5174)
+    $ports = @(8001, 9090, 9091, 5174)
     $label = '普通 + 冒烟（两套）'
 } elseif ($Smoke) {
     $ports = @(9091, 5174)
     $label = '冒烟（-Smoke）'
 } else {
-    $ports = @(8080, 5173)
+    $ports = @(8001, 9090)
     $label = '普通'
 }
 
@@ -68,7 +68,7 @@ if (-not $portProbeOk) {
 
 # ---- 判定「这个进程是不是本仓库的」--------------------------------------------
 #   为什么按命令行判而不是只看端口：端口可能是别人的程序；
-#   而本仓库的进程也可能在**别的端口**上（start.ps1 -Port 9090）。
+#   而本仓库的进程也可能在**别的端口**上（start.ps1 -Port 8002）。
 function Test-IsRepoProcess {
     param([string]$CommandLine)
 
@@ -109,7 +109,7 @@ if ($portProbeOk) {
     }
 }
 
-# 命令行扫描：覆盖「没在目标端口上」的本仓库进程（例如 start.ps1 -Port 9090）
+# 命令行扫描：覆盖「没在目标端口上」的本仓库进程（例如 start.ps1 -Port 8002）
 # 只扫 java.exe / node.exe，不遍历全部进程的 CommandLine（慢且易触发权限问题）
 foreach ($name in $scanNames) {
     $procs = Get-CimInstance Win32_Process -Filter "Name='$name'" -ErrorAction SilentlyContinue
@@ -145,7 +145,7 @@ Write-Host "   找到 $($candidates.Count) 个本仓库进程：" -ForegroundCol
 foreach ($key in $candidates.Keys) {
     $c = $candidates[$key]
     # 后端有两种进程：Maven 父进程（spring-boot:run）与真正的 Spring Boot JVM。
-    # 停后端时两者都要停——只停父进程会留下孤儿 JVM 占着 8080。
+    # 停后端时两者都要停——只停父进程会留下孤儿 JVM 占着原后端端口。
     if ($c.Name -eq 'java.exe' -and $c.Cmd -match 'FlyfishPrdApplication') { $role = '后端' }
     elseif ($c.Name -eq 'java.exe') { $role = '后端（Maven 父进程）' }
     elseif ($c.Name -eq 'node.exe') { $role = '前端' }

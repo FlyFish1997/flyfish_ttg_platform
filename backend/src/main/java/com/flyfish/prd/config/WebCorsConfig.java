@@ -29,7 +29,7 @@ public class WebCorsConfig implements WebMvcConfigurer {
     private final CharacterCampaignLockInterceptor characterCampaignLockInterceptor;
 
     public WebCorsConfig(
-            @Value("${app.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173}")
+            @Value("${app.cors.allowed-origins:http://localhost:9090,http://127.0.0.1:9090}")
             String[] allowedOrigins,
             CharacterCampaignLockInterceptor characterCampaignLockInterceptor) {
         this.allowedOrigins = allowedOrigins;

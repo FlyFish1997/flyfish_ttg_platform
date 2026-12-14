@@ -8,12 +8,12 @@
  *
  * 跑之前需要两个东西在跑：
  *   1) 后端（带演示数据）：`.\start.ps1 -Demo`（或 `mvn spring-boot:run` + APP_DEMO_ENABLED=true）
- *   2) 前端服务：`pnpm.cmd run dev`（5173）或 `pnpm.cmd run build && pnpm.cmd run preview`（5173）
+ *   2) 前端服务：`pnpm.cmd run dev`（9090）或 `pnpm.cmd run build && pnpm.cmd run preview`（9090）
  *
  * 用法：
  *   node frontend/e2e/smoke.mjs
  * 环境变量：
- *   E2E_BASE（默认 http://127.0.0.1:5173）、E2E_USER / E2E_PASSWORD（默认演示店家 demo_shop/Demo12345）
+ *   E2E_BASE（默认 http://127.0.0.1:9090）、E2E_USER / E2E_PASSWORD（默认演示店家 demo_shop/Demo12345）
  *   E2E_BROWSER（指定浏览器可执行文件）、E2E_OUT（截图目录，默认 .probe/e2e-shots）
  *
  * 退出码：0 = 全过；1 = 有失败（并打印每条失败的原因）。截图逐页留在 E2E_OUT。
@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url'
 import { startAiCenterStub } from './ai-center-stub.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const BASE = process.env.E2E_BASE ?? 'http://127.0.0.1:5173'
+const BASE = process.env.E2E_BASE ?? 'http://127.0.0.1:9090'
 const USER = process.env.E2E_USER ?? 'demo_shop'
 const PASSWORD = process.env.E2E_PASSWORD ?? 'Demo12345'
 /** 玩家侧流程（权限分离与带卡进团）用的账号，与店家分开。 */

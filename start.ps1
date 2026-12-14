@@ -1,4 +1,4 @@
-﻿<#
+<#
   一键启动后端（开发用）。
 
   用法：
@@ -7,7 +7,7 @@
     .\start.ps1 -Demo              # 额外造演示数据 + **验收数据**（见下）
     .\start.ps1 -Reset             # 先删掉开发库再起（改过表结构后必须这么做；执行前会先做端口预检）
     .\start.ps1 -Demo -Reset -WithFrontend
-    .\start.ps1 -Demo -Port 9090
+    .\start.ps1 -Demo -Port 8001
 
   **交付验收用**（库干净、只留本批数据）：
     .\start.ps1 -Acceptance -Reset -WithFrontend
@@ -54,14 +54,14 @@ $repoRoot = $PSScriptRoot
 $backend  = Join-Path $repoRoot 'backend'
 
 # ---- 端口与数据目录：普通 / 冒烟两套，互不重叠 ---------------------------------
-#  普通（验收用）：后端 8080、前端 5173、库 `backend\data`
+#  普通（验收用）：后端 8001、前端 9090、库 `backend\data`
 #  冒烟（-Smoke）：后端 9091、前端 5174、库 `backend\data-smoke`（**单独一个目录**，
 #                  这样 `-Reset` 永远不会把另一套库删掉）
 if (-not $PSBoundParameters.ContainsKey('Port')) {
-    $Port = if ($Smoke) { 9091 } else { 8080 }
+    $Port = if ($Smoke) { 9091 } else { 8001 }
 }
 if (-not $PSBoundParameters.ContainsKey('FrontendPort')) {
-    $FrontendPort = if ($Smoke) { 5174 } else { 5173 }
+    $FrontendPort = if ($Smoke) { 5174 } else { 9090 }
 }
 $dataDir = if ($Smoke) { Join-Path $backend 'data-smoke' } else { Join-Path $backend 'data' }
 if ($Smoke -and -not $Demo -and -not $Acceptance) {
@@ -124,7 +124,7 @@ if ($portTaken) {
         Write-Host '    ② 换端口**不能**代替 ①：两个实例共用同一个 H2 开发库（AUTO_SERVER），' -ForegroundColor Yellow
         Write-Host '       而 -Reset 要删的就是那个库 —— 必须先停掉旧实例。' -ForegroundColor Yellow
     } else {
-        Write-Host "    ② 不想停旧实例就换个端口：.\start.ps1 -Port 9090 …" -ForegroundColor Green
+        Write-Host "    ② 不想停旧实例就换个端口：.\start.ps1 -Port 8002 …" -ForegroundColor Green
         Write-Host '       （前端代理会自动跟着换；两个实例共用同一个 H2 开发库，AUTO_SERVER 支持）' -ForegroundColor DarkGray
     }
     Write-Host ''
@@ -163,7 +163,7 @@ if ($settings) { $mvnArgs += @('-s', $settings) }
 $mvnArgs += @('-f', 'backend/pom.xml', 'spring-boot:run')
 
 $env:APP_DEMO_ENABLED = if ($Demo) { 'true' } else { 'false' }
-if ($Port -ne 8080) { $env:SERVER_PORT = "$Port" }
+if ($Port -ne 8001) { $env:SERVER_PORT = "$Port" }
 
 # 批次 63 返工：验收库 / 冒烟库两套的差异全部走环境变量，不写死在任何代码里。
 if ($Acceptance) {
@@ -182,10 +182,10 @@ if ($Smoke) {
 
 # CORS 白名单必须包含**实际用到的前端源**。批次 63 实证：换了前端端口却没加白名单，
 # 真浏览器里每个请求都被 `Invalid CORS request` 拒掉 → 92 条里 89 条红，
-# 而且报错长得像"登录坏了"，很难往 CORS 上想（默认值只有 5173）。
-if ($FrontendPort -ne 5173) {
+# 而且报错长得像"登录坏了"，很难往 CORS 上想（默认前端源只有 9090）。
+if ($FrontendPort -ne 9090) {
     $env:APP_CORS_ALLOWED_ORIGINS =
-        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:$FrontendPort,http://127.0.0.1:$FrontendPort"
+        "http://localhost:9090,http://127.0.0.1:9090,http://localhost:$FrontendPort,http://127.0.0.1:$FrontendPort"
 } else {
     Remove-Item Env:\APP_CORS_ALLOWED_ORIGINS -ErrorAction SilentlyContinue
 }
@@ -237,7 +237,7 @@ if ($WithFrontend) {
                 if (-not (Test-Path $probeDir)) { New-Item -ItemType Directory -Path $probeDir | Out-Null }
                 $outLog = Join-Path $probeDir 'frontend-dev.out.log'
                 $errLog = Join-Path $probeDir 'frontend-dev.err.log'
-                # `-Port 9090` 这类非 8080 后端：Vite 代理默认仍指 8080 → 界面会静默打错后端。
+                # `-Port 8002` 这类非 8001 后端：Vite 代理默认仍指 8001 → 界面会静默打错后端。
                 # 子进程**继承**父进程当前环境，所以在 Start-Process 之前设好即可（批次 13 验证者的发现①）。
                 $proxyTarget = "http://127.0.0.1:$Port"
                 $env:VITE_PROXY_TARGET = $proxyTarget
@@ -246,8 +246,8 @@ if ($WithFrontend) {
                     #
                     # 批次 64 实证：`pnpm run dev -- --port 5174 --strictPort` 在 pnpm 10 上会把
                     # `--` **原样**传给 vite（实测启动日志 `$ vite "--" "--port" "5174"`），
-                    # vite 忽略这些参数、仍旧起在默认 5173 —— 于是「换了前端端口」这件事静默失败，
-                    # 而表面上一切正常（5173 起来了、代理已指向新后端），极难发现。
+                    # vite 忽略这些参数、仍旧起在默认 9090 —— 于是「换了前端端口」这件事静默失败，
+                    # 而表面上一切正常（9090 起来了、代理已指向新后端），极难发现。
                     # 直接调 vite 既能确定性地传参，也少一层包装进程（停的时候不用 /T 连子进程）。
                     $nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
                     if (-not $nodeExe) { throw 'PATH 里找不到 node' }

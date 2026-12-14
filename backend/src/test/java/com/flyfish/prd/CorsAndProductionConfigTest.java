@@ -49,13 +49,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CorsAndProductionConfigTest extends AbstractApiTest {
 
     /** 冻结值（§3.2）：开发默认白名单里的 Vite 开发源。 */
-    private static final String ALLOWED_ORIGIN = "http://localhost:5173";
+    private static final String ALLOWED_ORIGIN = "http://localhost:9090";
 
     /**
      * 刻意取**白名单外但最接近**的源：同主机、只换端口。
      * 它比 `http://evil.example.com` 更能抓住"写成了模式匹配 / 前缀匹配"这类真实退化。
      */
-    private static final String ORIGIN_OUTSIDE_WHITELIST = "http://localhost:5174";
+    private static final String ORIGIN_OUTSIDE_WHITELIST = "http://localhost:9091";
 
     @Value("${app.jwt.secret}")
     private String jwtSecret;
@@ -176,7 +176,7 @@ class CorsAndProductionConfigTest extends AbstractApiTest {
 
         assertThat(Arrays.stream(allowedOriginsConfig.split(",")).map(String::trim).toList())
                 .as("开发默认白名单不得删除（§3.2），否则本地前端跨域全挂")
-                .contains("http://localhost:5173", "http://127.0.0.1:5173");
+                .contains("http://localhost:9090", "http://127.0.0.1:9090");
     }
 
     // ---------- 辅助 ----------

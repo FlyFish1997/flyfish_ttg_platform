@@ -35,10 +35,10 @@ import java.time.Duration;
 public class OAuthProperties {
 
     /** 授权服务器标识（RFC 8414 {@code issuer}，也是 JWT 的 {@code iss}）。默认本机。 */
-    private String issuer = "http://localhost:8080";
+    private String issuer = "http://localhost:8001";
 
     /** MCP 资源标识，进 access token 的 {@code aud}。默认 {@code <issuer>/mcp}。 */
-    private String resourceIdentifier = "http://localhost:8080/mcp";
+    private String resourceIdentifier = "http://localhost:8001/mcp";
 
     /** access token 有效期（分钟）。默认 15 —— 短期 access + 长期 refresh 是用户拍板的口径。 */
     private long accessTokenMinutes = 15L;

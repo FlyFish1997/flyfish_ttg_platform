@@ -593,13 +593,13 @@ flyfish_prd/
 
 > 本机 PowerShell 7 下直接运行；改过表结构必须 `-Reset`，手动分步与排错见 [`部署与启动.md`](docs/部署与启动.md) §3。
 
-起来后：**后端 API** 在 `http://localhost:8080`（`GET /api/health` 可直接验活）；
-**界面**在 `frontend/`，用 `pnpm.cmd run dev` 起（`http://127.0.0.1:5173`，`/api` 走 Vite 代理，见下面的前端一节）。
+起来后：**后端 API** 在 `http://localhost:8001`（`GET /api/health` 可直接验活）；
+**界面**在 `frontend/`，用 `pnpm.cmd run dev` 起（`http://127.0.0.1:9090`，`/api` 走 Vite 代理，见下面的前端一节）。
 演示账号：`demo_shop` / `demo_player`，密码都是 `Demo12345`。
 
 > ⚠️ **2026-10-13 批次 8（D10）**：开发期那个「没前端也能看一眼」的临时体验页
 > （`static/demo.html` / `static/index.html`）**已删除**，`SecurityConfig` 里为它开的放行一并移除。
-> 现在访问 `http://localhost:8080/` 返回 **401 是预期**——根路径不再对外公开。
+> 现在访问 `http://localhost:8001/` 返回 **401 是预期**——根路径不再对外公开。
 > 不想开浏览器、只想验后端链路：`node tools/smoke/demo-smoke.mjs`（见 [`部署与启动.md`](docs/部署与启动.md) §6）。
 
 > **完整说明见 [`docs/部署与启动.md`](docs/部署与启动.md)**：
@@ -609,7 +609,7 @@ flyfish_prd/
 停服务（与 `start.ps1` 对称，只停本仓库进程、不删库）：
 
 ```powershell
-.\stop.ps1              # 普通那套（8080 / 5173）
+.\stop.ps1              # 普通那套（8001 / 9090）
 .\stop.ps1 -Smoke       # 冒烟那套（9091 / 5174）
 .\stop.ps1 -All         # 两套都停
 .\stop.ps1 -WhatIf      # 只列出会停什么
@@ -619,7 +619,7 @@ flyfish_prd/
 
 ```bash
 cd backend
-mvn spring-boot:run          # 服务 http://127.0.0.1:8080
+mvn spring-boot:run          # 服务 http://127.0.0.1:8001
 mvn test                     # 跑测试
 ```
 
@@ -631,7 +631,7 @@ mvn test                     # 跑测试
 ```powershell
 cd frontend
 pnpm.cmd install                     # store/cache 由 frontend/.npmrc 指到工作区内（本机沙箱要求）
-pnpm.cmd run dev                     # http://127.0.0.1:5173（/api 走 Vite 代理到 8080，同源不涉及 CORS）
+pnpm.cmd run dev                     # http://127.0.0.1:9090（/api 走 Vite 代理到 8001，同源不涉及 CORS）
 pnpm.cmd run build                   # vue-tsc --noEmit && vite build
 pnpm.cmd run preview                 # 用构建产物起服务（preview.proxy 已配，别再踩 404 那个坑）
 ```
