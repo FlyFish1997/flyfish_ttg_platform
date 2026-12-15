@@ -129,6 +129,12 @@ public class CharacterItemService {
      * 写路径仍然只走 {@link CharacterItemRepository}，这里不写任何东西。
      */
     private final JdbcTemplate jdbc;
+    /**
+     * **生效生命值的唯一读口**（D95 双轨）：NPC 读战役副本、玩家卡读实际卡，空值按 0。
+     * 用于「死亡状态（生效生命值 ≤ 0）的角色不能接收发放 / 赠予的物品」——判定与
+     * {@code BattleService#requireGhostCanOnlyEndTurn}、`/board.characters[].ghost` 同一读口。
+     */
+    private final com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader;
 
     public CharacterItemService(CharacterItemRepository repository,
                                 CharacterService characterService,
@@ -138,7 +144,8 @@ public class CharacterItemService {
                                 WarehouseService warehouseService,
                                 CharacterCapService capService,
                                 CharacterCampaignLockService campaignLockService,
-                                JdbcTemplate jdbc) {
+                                JdbcTemplate jdbc,
+                                com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader campaignSnapshotReader) {
         this.repository = repository;
         this.characterService = characterService;
         this.itemService = itemService;
@@ -148,6 +155,7 @@ public class CharacterItemService {
         this.capService = capService;
         this.campaignLockService = campaignLockService;
         this.jdbc = jdbc;
+        this.campaignSnapshotReader = campaignSnapshotReader;
     }
 
     // ---------- 读 ----------
@@ -356,11 +364,34 @@ public class CharacterItemService {
     }
 
     /**
+     * **死亡状态的角色不能接收物品**（用户 2026-12-15 口径：「不可向死亡状态的角色发放和赠予物品」）。
+     *
+     * <p>死亡 = **生效生命值 ≤ 0（空按 0）** —— 与业务规则 §32 R1 鬼魂态、§79 死亡立绘、
+     * `/board.characters[].ghost` 以及 `BattleService#requireGhostCanOnlyEndTurn` 同一个读口
+     * （{@link #campaignSnapshotReader}）：NPC 读战役副本、玩家卡读实际卡，不另写 SQL。
+     * 不满足 → 复用 `40916 CHARACTER_NOT_FIGHTABLE`（不新增错误码），message 写明是目标已死亡。
+     *
+     * @param campaignCharacterId 接收方战役角色卡 ID
+     * @param actionLabel         动作名（「发放」「赠予」），只进 message
+     */
+    public void requireRecipientAlive(String campaignCharacterId, String actionLabel) {
+        com.flyfish.prd.campaignsnapshot.CampaignSnapshotReader.EffectiveStats stats =
+                campaignSnapshotReader.statsOf(campaignCharacterId);
+        Integer health = stats == null ? null : stats.healthPoint();
+        if (health == null || health <= 0) {
+            throw new BizException(ErrorCode.CHARACTER_NOT_FIGHTABLE,
+                    "目标角色已死亡（生效生命值 ≤ 0），不能" + actionLabel + "物品");   // 40916
+        }
+    }
+
+    /**
      * **主持人发放物品**（契约 §158.2，D183）：
      * 把一件启用的物品定义直接发到本战役某张在用角色卡的背包（散放）。
      *
      * <p>判定顺序：调用者必须是本战役店家 / 管理员（`40302` / `40300`，`ADMIN` 不特殊）
-     * → 战役终态 `40902` → 战役角色行属于本战役且 `ACTIVE`（`40414`）→ 物品存在且启用（`40415` / `40000`）
+     * → 战役终态 `40902` → 战役角色行属于本战役且 `ACTIVE`（`40414`）
+     * → **目标存活**（死亡 = 生效生命值 ≤ 0，空按 0 → `40916`）
+     * → 物品存在且启用（`40415` / `40000`）
      * → 复用 {@link #append} 的全部容量 / 堆叠校验（`40013` / `40014` / `40000`）。
      * 玩家卡与 NPC 卡同口径：**凭空发放**，不走仓库、不扣任何人。
      *
@@ -381,6 +412,7 @@ public class CharacterItemService {
                     "战役已结束，不能再发放物品");                                   // 40902
         }
         CampaignCardRef card = requireActiveCampaignCard(campaignId, campaignCharacterId); // 40414
+        requireRecipientAlive(card.campaignCharacterId(), "发放");                    // 40916
         ItemEntity item = itemService.requireEnabled(itemId);                      // 40415 / 40000
         append(card.characterId(), item, quantity);
         syncCampaignItemSnapshot(card.campaignCharacterId(), card.characterId());

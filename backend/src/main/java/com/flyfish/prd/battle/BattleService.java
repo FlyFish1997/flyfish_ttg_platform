@@ -2702,8 +2702,10 @@ public class BattleService {
      * **赠予物品**（D183 / 契约 §158.3）：行动者把背包里的一件持有物直接转给 8 邻格内角色，
      * 无需对方确认；物品来自行动者持有行（`characterItemId`），目标必须同战役 ACTIVE 且非固定物。
      *
-     * <p>判定顺序：目标必填 → 目标存在且在用（`40414`）→ 非固定物（`40967`）→ 视野（`40972`）
-     * → 8 邻 + 建筑内外（`40949`）→ 物品行 / 数量 / 目标容量（`40416` / `40000` / `40013` / `40014`）
+     * <p>判定顺序：目标必填 → 目标存在且在用（`40414`）→ 非固定物（`40967`）
+     * → **目标存活**（死亡 = 生效生命值 ≤ 0，空按 0 → `40916`，用户 2026-12-15 口径）
+     * → 视野（`40972`）→ 8 邻 + 建筑内外（`40949`）
+     * → 物品行 / 数量 / 目标容量（`40416` / `40000` / `40013` / `40014`）
      * → 一回合一次（`40969`）→ 写行动记录 + 角色事件。被拒行动不落行、物品一动不动。
      *
      * <p>物品搬运本身在 {@code CharacterItemService#transferBetweenCampaignCharacters}：
@@ -2718,6 +2720,8 @@ public class BattleService {
         }
         CampaignCharacterRef target = requireCampaignActorTarget(context.campaignId(), targetId); // 40414
         requireSayTargetInteractable(target.campaignCharacterId());                              // 40967
+        // 用户 2026-12-15 口径：不可向死亡状态的角色赠予物品（死亡 = 生效生命值 ≤ 0，空按 0；读口与鬼魂闸同源）
+        characterItemService.requireRecipientAlive(target.campaignCharacterId(), "赠予");        // 40916
         requireTargetInVision(context, "赠予", actor, target);                                    // 40972
         requireCampaignAdjacentFor(context, actor, target, "赠予");                               // 40949
         String itemRowId = request.characterItemId();

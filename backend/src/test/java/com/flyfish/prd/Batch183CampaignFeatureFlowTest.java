@@ -283,4 +283,61 @@ class Batch183CampaignFeatureFlowTest extends AbstractCampaignActionTest {
                 HttpStatus.CONFLICT, ErrorCode.SAY_ONCE_PER_ROUND);
         assertThat(actionsOf(world, "EXPLORE")).hasSize(1);
     }
+
+    // ==================== 补充：死亡状态角色不可接收物品（用户 2026-12-15） ====================
+
+    @Test
+    @DisplayName("发放物品：目标已死亡（生效生命值 ≤ 0）→ 40916，物品不变；镜像 NPC 读副本同样拒（§158.2 补充）")
+    void grantItemRejectsDeadTarget() {
+        World world = newWorld();
+        startCampaign(world);
+        // ① 实际卡路径：NPC 已装备背包，生命值归零 → 死亡
+        String npcCard = newNpc(world.token(), "死亡目标NPC");
+        readyForAction(npcCard);
+        String cc = campaignCharacter(world, npcCard);
+        giveItem(npcCard, newBackpack("死亡目标背包", 10), 1, "BACKPACK");
+        String potion = newConsumable("死亡目标药水", 1);
+        setChar(npcCard, "health_point", 0);
+
+        assertCode(grant(world, cc, potion, 1), HttpStatus.CONFLICT, ErrorCode.CHARACTER_NOT_FIGHTABLE);
+        assertThat(itemRowsOf(world, npcCard).stream().noneMatch(r -> potion.equals(r.get("itemId"))))
+                .as("死亡目标不得收到物品").isTrue();
+
+        // ② 镜像 NPC 路径：生效生命值读副本（同 /board.ghost、鬼魂闸的唯一读口）
+        String mirroredCard = newNpc(world.token(), "镜像死亡NPC");
+        readyForAction(mirroredCard);
+        String mirroredCc = addCard(world, mirroredCard);
+        setSnapshot(mirroredCc, "health", 0);
+        String potion2 = newConsumable("镜像死亡药水", 1);
+        assertCode(grant(world, mirroredCc, potion2, 1), HttpStatus.CONFLICT, ErrorCode.CHARACTER_NOT_FIGHTABLE);
+        assertThat(actionCount(world)).as("发放被拒不写行动流水").isZero();
+    }
+
+    @Test
+    @DisplayName("赠予物品：目标已死亡（生效生命值 ≤ 0）→ 40916，源物品与行动流水都不变（§158.3 补充）")
+    void giveItemRejectsDeadTarget() {
+        World world = newWorld();
+        startCampaign(world);
+        String[] pair = givePair(world, 0, 0, 0, 1, 10, 10);
+        String giverCard = pair[0];
+        String giverCc = pair[1];
+        String receiverCard = pair[2];
+        String receiverCc = pair[3];
+        String potion = newConsumable("赠予死亡目标药水", 1);
+        String sourceRowId = giveItem(giverCard, potion, 2);
+        // 受赠者生命值归零 → 死亡状态（生效生命值 ≤ 0）
+        setChar(receiverCard, "health_point", 0);
+
+        assertCode(act(world, body(
+                        "actionType", "GIVE_ITEM",
+                        "actorCampaignCharacterId", giverCc,
+                        "targetCampaignCharacterId", receiverCc,
+                        "characterItemId", sourceRowId,
+                        "quantity", 1)),
+                HttpStatus.CONFLICT, ErrorCode.CHARACTER_NOT_FIGHTABLE);
+        assertThat(itemQuantity(sourceRowId)).as("死亡目标被拒时源物品不动").isEqualTo(2);
+        assertThat(actionsOf(world, "GIVE_ITEM")).as("被拒行动不落行").isEmpty();
+        assertThat(itemRowsOf(world, receiverCard).stream().noneMatch(r -> potion.equals(r.get("itemId"))))
+                .as("死亡目标不得收到物品").isTrue();
+    }
 }

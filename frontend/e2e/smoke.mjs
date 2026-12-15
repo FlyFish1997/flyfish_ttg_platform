@@ -28659,6 +28659,10 @@ await check('D183：主持人面板 16:9 半屏 + 发放物品入背包 + 行动
   await giveBtn.click()
   const givePanel = page.locator('[data-testid="board-give-panel"]')
   await givePanel.waitFor({ state: 'visible', timeout: 15000 })
+  must(
+    ((await givePanel.innerText()) ?? '').includes('死亡状态'),
+    'D183 补充：赠予面板必须提示「死亡状态的角色不可赠予」'
+  )
   // 当前行动者（撬锁匠,2,4）的八邻格内应只列出「抄书人」(2,3)（守夜人(2,2) 距离 2）
   const giveTarget = givePanel.locator('[data-testid="board-give-target"]')
   await giveTarget.click()
@@ -28705,6 +28709,67 @@ await check('D183：主持人面板 16:9 半屏 + 发放物品入背包 + 行动
     'D183 ④：赠予后目标背包里应出现所赠物品：' + JSON.stringify((targetItemsAfterGive.body?.data?.items ?? []).map((r) => r.itemName))
   )
   must(await giveBtn.isDisabled(), 'D183 ④：本回合赠予一次后【赠予物品】必须禁用（一回合一次）')
+
+  // ---------- ⑤ 补充（用户 2026-12-15）：死亡状态的角色不可被发放 / 赠予 ----------
+  // 把本战役 NPC「守夜人」用 -999 生命值的即时增减益打到 0 血 → 生效生命值 ≤ 0（ghost=true / 死亡）。
+  // 注：守夜人在 (2,2)，与当前行动者 (2,4) 距离 2，本就不是赠予候选；用它验证主持人发放弹窗的
+  // 「发放目标候选排除死亡角色」最干净。
+  const nightChar = chars0.find((c) => String(c.characterName ?? '').includes('守夜人'))
+  must(!!nightChar, 'D183 补充：验收战役应有 NPC「守夜人」')
+  const floatCloseBtn = page.locator('[data-testid="v2-dock-float-close"]')
+  if (await floatCloseBtn.isVisible().catch(() => false)) {
+    await floatCloseBtn.click()
+    await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'hidden', timeout: 15000 })
+  }
+  const deadBuffId = await b71CreateEnabledBuff(
+    `D183死亡目标_${Date.now().toString().slice(-6)}`,
+    [{ effectTarget: 'HEALTH_POINT', attrCode: null, effectValue: -999 }],
+    2
+  )
+  const killed = await apiProbe(page, `/api/campaigns/${campaignId}/buffs`, 'POST', {
+    campaignCharacterId: nightChar.campaignCharacterId,
+    buffId: deadBuffId
+  })
+  must(
+    killed.status === 200 && killed.body?.code === 0,
+    `D183 补充：把守夜人打到 0 血应成功：${killed.status}/${JSON.stringify(killed.body)}`
+  )
+  const boardAfterKill = await b64Board(campaignId)
+  const deadRow = (boardAfterKill.characters ?? []).find(
+    (c) => c.campaignCharacterId === nightChar.campaignCharacterId
+  )
+  must(!!deadRow && deadRow.ghost === true, 'D183 补充：守夜人应进入死亡状态（ghost=true）')
+  // 后端兜底：直接调发放端点给死亡角色 → 409 / 40916，物品不变
+  const deadGrant = await apiProbe(page, `/api/campaigns/${campaignId}/actions/grant-item`, 'POST', {
+    campaignCharacterId: nightChar.campaignCharacterId,
+    itemId: potionDef.itemId,
+    quantity: 1
+  })
+  must(
+    deadGrant.status === 409 && deadGrant.body?.code === 40916,
+    `D183 补充：向死亡角色发放物品必须被拒（409 / 40916）：实际 ${deadGrant.status}/${JSON.stringify(deadGrant.body)}`
+  )
+  // 前端兜底：刷新桌面后，主持人【发放物品】目标下拉不得再列出死亡角色
+  await page.locator('[data-testid="v2-board-refresh"]').click()
+  await page.waitForTimeout(1500)
+  if (!(await page.locator('[data-testid="v2-host-panel"]').isVisible().catch(() => false))) {
+    await page.locator('[data-testid="v2-host-restore"]').click()
+    await page.locator('[data-testid="v2-host-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  }
+  await page.locator('[data-testid="v2-host-action-grant-item"]').click()
+  const grantDialog2 = page.locator('[data-testid="board-grant-item-dialog"]')
+  await grantDialog2.waitFor({ state: 'visible', timeout: 15000 })
+  await grantDialog2.locator('[data-testid="board-grant-target"]').click()
+  const aliveDrop = page.locator('.el-select-dropdown:visible').filter({ hasText: '抄书人' }).last()
+  await aliveDrop.waitFor({ state: 'visible', timeout: 10000 })
+  const aliveTargetTexts = (await aliveDrop.getByRole('option').allInnerTexts()).map((t) => t.trim())
+  must(
+    aliveTargetTexts.some((t) => t.includes('抄书人')) && !aliveTargetTexts.some((t) => t.includes('守夜人')),
+    'D183 补充：发放目标候选必须排除死亡角色（应含抄书人、不含已死亡的守夜人）：' + JSON.stringify(aliveTargetTexts)
+  )
+  await page.keyboard.press('Escape')
+  await grantDialog2.locator('[data-testid="board-grant-cancel"]').click()
+  await grantDialog2.waitFor({ state: 'hidden', timeout: 15000 })
 
   const errs = pageErrors.slice(before)
   must(errs.length === 0, 'D183：四项新功能链路不该有未捕获异常：' + errs.join(' | '))

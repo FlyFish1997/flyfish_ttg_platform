@@ -1356,10 +1356,19 @@ const giveTargetCandidates = computed<TargetCandidate[]>(() => {
     (char) =>
       char.campaignCharacterId !== selfId &&
       char.characterKind !== 'FIXED_BUILDING' &&
+      // D183 补充（用户 2026-12-15）：死亡状态（`/board` 的 ghost，生效生命值 ≤ 0）的角色不可接收赠予
+      !char.ghost &&
       withinRange(char, 1) &&
       interactionAllowed(char.rowNo, char.colNo, char.mapId, char.campaignCharacterId)
   )
 })
+
+/**
+ * 主持人【发放物品】的目标候选：本战役在用角色里**排除死亡状态**（`ghost === true`）的角色。
+ * 用户 2026-12-15 口径「不可向死亡状态的角色发放和赠予物品」；死亡与 `/board.characters[].ghost`
+ * 同一读口（生效生命值 ≤ 0，空按 0）。后端同样以 `40916` 兜底。
+ */
+const grantItemTargetCandidates = computed(() => characters.value.filter((c) => c.ghost !== true))
 
 /**
  * 赠予物品候选：行动者**背包里**（散放，`equipSlot` 为空）的「持有中」行。
@@ -1385,6 +1394,9 @@ const grantItemBlockedReason = computed(() => {
   }
   if (characters.value.length === 0) {
     return '本战役没有在用的角色卡，无法发放'
+  }
+  if (grantItemTargetCandidates.value.length === 0) {
+    return '本战役没有存活状态的角色，无法发放物品'
   }
   if (grantItemDefinitions.value.length === 0) {
     return '没有启用中的物品定义：先去物品维护页建一个并启用'
@@ -1840,6 +1852,8 @@ interface TargetCandidate {
    * 战斗参战者块不带这个字段，留空即可。
    */
   characterKind?: string | null
+  /** 死亡状态（`/board.characters[].ghost`：生效生命值 ≤ 0，空按 0）——赠予候选中排除。 */
+  ghost?: boolean
 }
 
 /** 行动者（施放者）的战役角色卡 ID：目标 = 自己时跳过距离判定。
@@ -1854,7 +1868,8 @@ const targetPool = computed<TargetCandidate[]>(() =>
     rowNo: char.rowNo,
     colNo: char.colNo,
     mapId: char.mapId ?? null,
-    characterKind: char.characterKind ?? null
+    characterKind: char.characterKind ?? null,
+    ghost: char.ghost === true
   }))
 )
 
@@ -4664,6 +4679,11 @@ async function doGiveItem(): Promise<void> {
     ElMessage.warning('请先选赠予对象（8 邻格内、本战役在用的角色）')
     return
   }
+  // D183 补充（用户 2026-12-15）：不可向死亡状态的角色赠予物品（后端同样以 40916 兜底）
+  if (characters.value.some((c) => c.campaignCharacterId === giveTargetId.value && c.ghost === true)) {
+    ElMessage.warning('死亡状态的角色不能接收物品')
+    return
+  }
   if (!giveItemId.value) {
     ElMessage.warning('请先选要赠出的物品（行动者身上持有中的）')
     return
@@ -4722,7 +4742,7 @@ async function openGrantItem(): Promise<void> {
     ElMessage.warning(grantItemBlockedReason.value)
     return
   }
-  grantItemTarget.value = characters.value[0]?.campaignCharacterId ?? ''
+  grantItemTarget.value = grantItemTargetCandidates.value[0]?.campaignCharacterId ?? ''
   grantItemId.value = ''
   grantItemQuantity.value = 1
   grantItemError.value = ''
@@ -4754,6 +4774,10 @@ async function submitGrantItem(): Promise<void> {
     return
   }
   const char = characters.value.find((c) => c.campaignCharacterId === target)
+  if (char && char.ghost === true) {
+    grantItemError.value = '死亡状态的角色不能接收物品'
+    return
+  }
   grantItemActing.value = true
   grantItemError.value = ''
   try {
@@ -6698,7 +6722,7 @@ function exitV2Desktop(): void {
           <el-select
             v-model="giveTargetId"
             clearable
-            placeholder="赠予对象（8 邻格内、本战役在用的角色）"
+            placeholder="赠予对象（8 邻格内、本战役在用的存活角色）"
             class="w-full"
             data-testid="board-give-target"
           >
@@ -6724,7 +6748,7 @@ function exitV2Desktop(): void {
             />
           </el-select>
           <el-text size="small" type="info">
-            后端会校验八邻格、视野与建筑内外（不满足会拒绝）；可堆叠物品数量 1..持有数，不可堆叠只能 1。
+            后端会校验八邻格、视野与建筑内外（不满足会拒绝）；可堆叠物品数量 1..持有数，不可堆叠只能 1；死亡状态的角色不可赠予。
           </el-text>
           <div class="give-quantity-row">
             <el-text size="small">数量</el-text>
@@ -7151,7 +7175,7 @@ function exitV2Desktop(): void {
             data-testid="board-grant-target"
           >
             <el-option
-              v-for="char in characters"
+              v-for="char in grantItemTargetCandidates"
               :key="char.campaignCharacterId"
               :label="char.characterName ?? char.campaignCharacterId"
               :value="char.campaignCharacterId"
@@ -7185,7 +7209,7 @@ function exitV2Desktop(): void {
         </el-form-item>
       </el-form>
       <el-text size="small" type="info">
-        直接发放到该角色背包（可堆叠物品自动合并）；容量不足 / 物品未启用会被后端拒绝（40013 / 40014）。
+        直接发放到该角色背包（可堆叠物品自动合并）；容量不足 / 物品未启用会被后端拒绝（40013 / 40014）；死亡状态的角色不可发放。
       </el-text>
       <template #footer>
         <el-button data-testid="board-grant-cancel" @click="grantItemVisible = false">取消</el-button>

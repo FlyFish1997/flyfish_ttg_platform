@@ -8,7 +8,8 @@
 > ③ **行动者【赠予物品】**：新 actionType `GIVE_ITEM`（走 `POST /campaigns/{id}/actions`，body 增 `quantity`）。复用对话的八邻格（切比雪夫 ≤ 1）+ 建筑内外 + 视野（40949 / 40972 / 40967）；物品来自行动者**背包散放**行，可堆叠按数量、不可堆叠恒 1；目标容量 / 背包校验复用 `append`（40013 / 40014 整笔回滚）；直接转移无需确认；每角色每回合一次（40969）。
 > ④ **行动者【探索地图】**：新 actionType `EXPLORE`，只写一条行动记录，不改视野记忆（用户拍板）；每角色每回合一次（40969）。
 > 字典 `CAMPAIGN_ACTION_TYPE` +2（GIVE_ITEM / EXPLORE）→ 字典种子 220 → 222；`BattleActionTypes.ALL` 七类 → 九类；**表 / 列 / 错误码零新增**，接口数 +1。前端：`CampaignHostPanel.vue` 展开尺寸、主持人面板【发放物品】弹窗、行动页【赠予物品】面板与【探索地图】按钮。
-> 读数：`mvn clean test` **1324 / 0 失败**（新增 `Batch183CampaignFeatureFlowTest` 6 条）、`vue-tsc` / `vite build` 退出码 **0**、真浏览器冒烟（干净库）**共 137 条、失败 0 条**（新增 D183 一条）。
+> **2026-12-15 补充**（用户：「不可向死亡状态的角色发放和赠予物品」）：死亡 = 生效生命值 ≤ 0（空按 0，同 §32 R1 / §79 / `/board.ghost` 读口）；`CharacterItemService#requireRecipientAlive` 在发放与赠予两处校验，死亡目标 → `40916`；前端发放目标下拉与赠予目标候选均排除 `ghost === true` 角色。测试 `Batch183CampaignFeatureFlowTest` +2 条（共 8 条）。
+> 读数：`mvn clean test` **1326 / 0 失败**（`Batch183CampaignFeatureFlowTest` 8 条）、`vue-tsc` / `vite build` 退出码 **0**、真浏览器冒烟（干净库）**共 137 条、失败 0 条**（新增 D183 一条，含死亡目标排除断言）。
 >
 > **历史基线：批次 172**：**地图编辑器与战役桌面视觉一致**（用户 2026-12-14 四条反馈）。
 > ① **左键拖动与重置视角**：按住空格 + 左键拖动 = 平移（中键同样），左键不按空格仍是绘画工具；「适配视图」把缩放与平移中心一起归位。
