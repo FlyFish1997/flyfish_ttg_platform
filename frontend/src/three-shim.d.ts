@@ -32,9 +32,12 @@ declare module 'three' {
   }
 
   export class Object3D {
+    /** 对象名（`getObjectByName` 用；d20 骰子给骰身 / 棱线命名，结果分支按名取用）。 */
+    name: string
     position: { set(x: number, y: number, z: number): void; x: number; y: number; z: number }
     rotation: { set(x: number, y: number, z: number): void; x: number; y: number; z: number }
-    scale: { set(x: number, y: number, z: number): void }
+    quaternion: Quaternion
+    scale: { set(x: number, y: number, z: number): void; setScalar(value: number): void }
     visible: boolean
     parent: Object3D | null
     userData: Record<string, unknown>
@@ -47,6 +50,8 @@ declare module 'three' {
     matrix: unknown
     updateMatrix(): void
     getWorldPosition(target: Vector3): Vector3
+    /** 按名字找子节点（d20 结果动画用）。 */
+    getObjectByName(name: string): Object3D | undefined
     /**
      * 让物体朝向**世界坐标**里的一个点（追加：立绘平面每次渲染前 `lookAt(camera.position）`）。
      *
@@ -62,8 +67,28 @@ declare module 'three' {
     y: number
     z: number
     set(x: number, y: number, z: number): this
+    copy(v: Vector3): this
+    applyAxisAngle(axis: Vector3, angle: number): this
+    applyQuaternion(q: Quaternion): this
+    normalize(): this
+    dot(v: Vector3): number
+    length(): number
     /** 世界坐标 → NDC（相机矩阵须已更新；只在 `renderer.render` 之后调用）。 */
     project(camera: PerspectiveCamera): this
+  }
+
+  export class Quaternion {
+    constructor(x?: number, y?: number, z?: number, w?: number)
+    x: number
+    y: number
+    z: number
+    w: number
+    set(x: number, y: number, z: number, w: number): this
+    setFromAxisAngle(axis: Vector3, angle: number): this
+    setFromUnitVectors(vFrom: Vector3, vTo: Vector3): this
+    multiply(q: Quaternion): this
+    premultiply(q: Quaternion): this
+    copy(q: Quaternion): this
   }
 
   export class Group extends Object3D {}
@@ -83,10 +108,28 @@ declare module 'three' {
 
   export class DirectionalLight extends Object3D {
     constructor(color?: number | string, intensity?: number)
+    castShadow: boolean
+    shadow: { mapSize: { set(width: number, height: number): void } }
   }
 
   export class BufferGeometry {
     dispose(): void
+    /** 顶点属性（d20 按 position 顶点数分面）。 */
+    getAttribute(name: string): BufferAttribute
+    /** 写入顶点属性（d20 给每个三角面重写 UV，让数字确定落在面上）。 */
+    setAttribute(name: string, attribute: BufferAttribute): void
+    /** 清空材质分组（d20 给每个三角面分配独立材质）。 */
+    clearGroups(): void
+    addGroup(start: number, count: number, materialIndex: number): void
+  }
+
+  /** 顶点属性缓冲（UV / 位置）。 */
+  export class BufferAttribute {
+    constructor(array: Float32Array, itemSize: number)
+    count: number
+    getX(index: number): number
+    getY(index: number): number
+    getZ(index: number): number
   }
 
   export class BoxGeometry extends BufferGeometry {
@@ -107,6 +150,26 @@ declare module 'three' {
 
   export class RingGeometry extends BufferGeometry {
     constructor(innerRadius?: number, outerRadius?: number, thetaSegments?: number)
+  }
+
+  /** 二十面体（d20 骰身）：非索引几何，每 3 个顶点一个三角面。 */
+  export class IcosahedronGeometry extends BufferGeometry {
+    constructor(radius?: number, detail?: number)
+  }
+
+  /** 圆形平面（承接 d20 落地阴影）。 */
+  export class CircleGeometry extends BufferGeometry {
+    constructor(radius?: number, segments?: number)
+  }
+
+  /** 由几何体棱边生成的线段（d20 黄铜棱线）。 */
+  export class EdgesGeometry extends BufferGeometry {
+    constructor(geometry: BufferGeometry, thresholdAngle?: number)
+  }
+
+  /** 裁剪平面（d20 未命中时切成两半）。 */
+  export class Plane {
+    constructor(normal: Vector3, constant?: number)
   }
 
   export class Texture {
@@ -170,6 +233,23 @@ declare module 'three' {
     visible: boolean
   }
 
+  /** d20 骰身 / 半壳用的标准材质。 */
+  export class MeshStandardMaterial extends Material {
+    constructor(params?: Record<string, unknown>)
+    map: Texture | null
+    color: Color
+  }
+
+  /** d20 落地阴影材质。 */
+  export class ShadowMaterial extends Material {
+    constructor(params?: Record<string, unknown>)
+  }
+
+  /** d20 棱线材质。 */
+  export class LineBasicMaterial extends Material {
+    constructor(params?: Record<string, unknown>)
+  }
+
   export class MeshLambertMaterial extends Material {
     constructor(params?: Record<string, unknown>)
     /**
@@ -193,6 +273,13 @@ declare module 'three' {
     constructor(geometry?: BufferGeometry, material?: Material | Material[])
     geometry: BufferGeometry
     material: Material | Material[]
+    castShadow: boolean
+    receiveShadow: boolean
+  }
+
+  /** 线段（d20 棱线）。 */
+  export class LineSegments extends Object3D {
+    constructor(geometry?: BufferGeometry, material?: Material)
   }
 
   export class InstancedMesh extends Mesh {
@@ -217,11 +304,17 @@ declare module 'three' {
   }
 
   export class WebGLRenderer {
-    constructor(params?: { canvas?: HTMLCanvasElement; antialias?: boolean; alpha?: boolean })
+    constructor(params?: { canvas?: HTMLCanvasElement; antialias?: boolean; alpha?: boolean; preserveDrawingBuffer?: boolean })
     setPixelRatio(value: number): void
     setSize(width: number, height: number, updateStyle?: boolean): void
     setClearColor(color: number | string, alpha?: number): void
     render(scene: Scene, camera: PerspectiveCamera): void
     dispose(): void
+    shadowMap: { enabled: boolean; type: number }
+    /** 启用局部裁剪（d20 裂成两半）。 */
+    localClippingEnabled: boolean
   }
+
+  /** 软阴影常量。 */
+  export const PCFSoftShadowMap: number
 }

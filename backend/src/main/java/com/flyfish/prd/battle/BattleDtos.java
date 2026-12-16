@@ -192,23 +192,39 @@ public final class BattleDtos {
              */
             String skillName,
             /** 物品名（批次 120）：`item_id` 对应的 `T_ITEM.item_name`（物品使用 / 武器伤害用）；读口补名。 */
-            String itemName) {
+            String itemName,
+            /**
+             * 本次行动的所有命中骰值（骰子动画数据）：即时回执按作用目标顺序给出，
+             * 历史读口 {code null}。适用动作为 `SKILL_DAMAGE` / `WEAPON_DAMAGE` /
+             * `SKILL_CAST`（有伤害）；其它行动为 `null`。
+             */
+            List<HitRollView> hitRolls) {
+
+        /** 一枚骰子的展示数据。 */
+        public record HitRollView(
+                String targetCampaignCharacterId,
+                Integer hitValue,
+                Integer hitRoll,
+                Integer isHit,
+                Boolean critical) {
+        }
 
         /** 非 MOVE 行动 / 历史读回的装配（`triggeredBuffs = null`）。 */
         public static BattleActionView of(CampaignActionEntity entity) {
-            return of(entity, null, null, null);
+            return of(entity, null, null, null, null);
         }
 
         /** MOVE 与其它的装配点（`triggeredBuffs` 由调用方给：MOVE 给数组、其余给 null）。 */
         public static BattleActionView of(CampaignActionEntity entity,
                                           List<MovementDtos.TriggeredBuffView> triggeredBuffs) {
-            return of(entity, triggeredBuffs, null, null);
+            return of(entity, triggeredBuffs, null, null, null);
         }
 
         /** 唯一装配点：`triggeredBuffs` + 读口批量补的技能名 / 物品名。 */
         public static BattleActionView of(CampaignActionEntity entity,
                                           List<MovementDtos.TriggeredBuffView> triggeredBuffs,
-                                          String skillName, String itemName) {
+                                          String skillName, String itemName,
+                                          List<HitRollView> hitRolls) {
             return new BattleActionView(
                     entity.getActionId(), entity.getCampaignId(),
                     entity.getRoundNo(), entity.getActionType(),
@@ -217,7 +233,8 @@ public final class BattleDtos {
                     entity.getStaminaCost(), entity.getSkillId(), entity.getItemId(),
                     entity.getHitValue(), entity.getHitRoll(), entity.getIsHit(),
                     entity.getDamageValue(), entity.getHealthBefore(), entity.getHealthAfter(),
-                    entity.getCreatedAt(), entity.getSayText(), triggeredBuffs, skillName, itemName);
+                    entity.getCreatedAt(), entity.getSayText(), triggeredBuffs, skillName, itemName,
+                    hitRolls);
         }
     }
 

@@ -225,19 +225,36 @@ abstract class AbstractCampaignActionTest extends AbstractApiTest {
         setChar(characterId, "action_point", 1);
     }
 
-    /** 保证命中：命中值 = 10 + 敏捷 + 力量 + 魅力 − 目标敏捷 ≥ 70。 */
+    /**
+     * 保证命中：命中值 = max(0, 守方三项 − 攻方三项) = 0，1d20 恒 ≥ 0。
+     * 抬攻方敏捷 / 魅力并把守方三项清零；**不碰攻方力量**（伤害公式要用）。
+     */
     protected void makeAlwaysHit(String attackerId, String defenderId) {
         setChar(attackerId, "agility", 30);
         setChar(attackerId, "charm", 30);
+        setChar(defenderId, "strength", 0);
         setChar(defenderId, "agility", 0);
+        setChar(defenderId, "charm", 0);
     }
 
-    /** 保证不中：命中值 = 10 − 目标敏捷 ≤ −20。 */
+    /** 保证不中（除 20 大成功）：命中值 = max(0, 守方三项 − 攻方三项) = 20，仅 20 必中。 */
     protected void makeAlwaysMiss(String attackerId, String defenderId) {
         setChar(attackerId, "agility", 0);
         setChar(attackerId, "strength", 0);
         setChar(attackerId, "charm", 0);
         setChar(defenderId, "agility", 30);
+        setChar(defenderId, "strength", 0);
+        setChar(defenderId, "charm", 0);
+    }
+
+    /** 保证不中且不受 20 大成功影响：命中值 = 21。 */
+    protected void makeNeverHit(String attackerId, String defenderId) {
+        setChar(attackerId, "strength", 0);
+        setChar(attackerId, "agility", 0);
+        setChar(attackerId, "charm", 0);
+        setChar(defenderId, "strength", 7);
+        setChar(defenderId, "agility", 7);
+        setChar(defenderId, "charm", 7);
     }
 
     protected void place(String characterId, String mapId, int rowNo, int colNo) {

@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>覆盖四件事：
  * <ol>
  *   <li>快照列：建筑格那一行有来源落位格 id，普通格为空；</li>
- *   <li>命中值 / 伤害值取**建筑格**属性（同时给底色格更大的属性值，证明不是回退到底色格）；</li>
+ *   <li>伤害值取**建筑格**属性（命中公式 2026-12-15 改版后不再读格子加成）；</li>
  *   <li>站在普通格上仍读底色格属性（避免「一律改读落位格」的反向错误）；</li>
  *   <li>把实际落位格行删掉之后，战役内加成不变（值来自镜像列，不回查实际 {@code T_MAP_BUILDING_CELL}）。</li>
  * </ol>
@@ -68,8 +68,12 @@ class Batch159CampaignCellBonusMirrorFlowTest extends AbstractCampaignActionTest
         String targetCard = newNpc(world.token(), "靶子");
         readyForAction(attackerCard);
         readyForAction(targetCard);
-        setChar(attackerCard, "agility", 30);
+        setChar(attackerCard, "strength", 0);
+        setChar(attackerCard, "agility", 0);
+        setChar(attackerCard, "charm", 0);
+        setChar(targetCard, "strength", 0);
         setChar(targetCard, "agility", 0);
+        setChar(targetCard, "charm", 0);
         String attackerCc = campaignCharacter(world, attackerCard);
         String targetCc = campaignCharacter(world, targetCard);
         // 交互范围规则：**楼内角色只能与同一栋楼内的对象交互**——所以第一次攻击让双方都站在
@@ -87,17 +91,16 @@ class Batch159CampaignCellBonusMirrorFlowTest extends AbstractCampaignActionTest
         String weaponId = newWeapon("钝器", 0, 1);
         String characterItemId = giveItem(attackerCard, weaponId, 1, "RIGHT_HAND");
 
-        // 命中值 = 10 + 敏捷 30 − 目标敏捷 0 + 建筑格 HIT 5 − 目标建筑格 DODGE 2 = 43
+        // 命中值 = max(0, 守方三项 0 − 攻方三项 0) = 0（格子 HIT / DODGE 不再参与）
         Map<String, Object> onBuilding = actOk(world, body(
                 "actionType", "WEAPON_DAMAGE",
                 "actorCampaignCharacterId", attackerCc,
                 "targetCampaignCharacterId", targetCc,
                 "characterItemId", characterItemId));
         assertThat(intOf(onBuilding, "hitValue"))
-                .as("命中值应取建筑格（10 + 30 + 5 − 2 = 43），不是底色格（那些值更大）：实际 %s",
-                        onBuilding.get("hitValue"))
-                .isEqualTo(43);
-        assertThat(intOf(onBuilding, "isHit")).as("命中值 ≥ 20 → 必中").isEqualTo(1);
+                .as("新公式只读攻守三项，格子 HIT / DODGE 不参与：实际 %s", onBuilding.get("hitValue"))
+                .isZero();
+        assertThat(intOf(onBuilding, "isHit")).as("命中值 0 → 必中").isEqualTo(1);
         assertThat(intOf(onBuilding, "damageValue"))
                 .as("伤害应取建筑格 DAMAGE 7（其余项全 0），不是底色格 50：实际 %s",
                         onBuilding.get("damageValue"))
@@ -105,7 +108,7 @@ class Batch159CampaignCellBonusMirrorFlowTest extends AbstractCampaignActionTest
 
         // ---- ② 反向对照：楼外普通格仍读底色格属性（不会被误改成一律读落位格）----
         // 两人都搬出楼（(2,1) / (2,2) 曼哈顿距离 1），给出比建筑格更小的底色格属性：
-        // 命中 = 10 + 30 + 底色格 HIT 4 − 底色格 DODGE 1 = 43（与上面同值，但来源不同）。
+        // 底色格 HIT / DODGE 不再影响命中值；伤害仍按底色格 DAMAGE 读。
         attrValue("MAP_CELL", cellIdAt(shell.token(), shell.mapId(), 2, 1), "HIT", 4);
         attrValue("MAP_CELL", cellIdAt(shell.token(), shell.mapId(), 2, 2), "DODGE", 1);
         movePosition(attackerCard, world.mapId(), 2, 1);
@@ -119,8 +122,8 @@ class Batch159CampaignCellBonusMirrorFlowTest extends AbstractCampaignActionTest
                 "targetCampaignCharacterId", targetCc,
                 "characterItemId", characterItemId));
         assertThat(intOf(onPlainCells, "hitValue"))
-                .as("普通格按底色格读（10 + 30 + 4 − 1 = 43）：实际 %s", onPlainCells.get("hitValue"))
-                .isEqualTo(43);
+                .as("新公式下命中值与格子无关，仍为 0：实际 %s", onPlainCells.get("hitValue"))
+                .isZero();
         assertThat(intOf(onPlainCells, "damageValue"))
                 .as("普通格没有底色格 DAMAGE 行 → 伤害只剩 0（若误读建筑格 +7 会变成 7）：实际 %s",
                         onPlainCells.get("damageValue"))
@@ -142,8 +145,8 @@ class Batch159CampaignCellBonusMirrorFlowTest extends AbstractCampaignActionTest
                 "targetCampaignCharacterId", targetCc,
                 "characterItemId", characterItemId));
         assertThat(intOf(afterActualDeletion, "hitValue"))
-                .as("实际落位格删除后命中值不变（仍 43）：实际 %s", afterActualDeletion.get("hitValue"))
-                .isEqualTo(43);
+                .as("实际落位格删除后命中值不变（仍 0）：实际 %s", afterActualDeletion.get("hitValue"))
+                .isZero();
         assertThat(intOf(afterActualDeletion, "damageValue"))
                 .as("实际落位格删除后伤害不变（仍 7）：实际 %s", afterActualDeletion.get("damageValue"))
                 .isEqualTo(7);

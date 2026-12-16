@@ -1523,7 +1523,7 @@ public class BattleService {
         List<BattleDtos.BattleActionView> views = new ArrayList<>(actions.size());
         for (CampaignActionEntity action : actions) {
             views.add(BattleDtos.BattleActionView.of(action, null,
-                    nameOrNull(skillNames, action.getSkillId()), nameOrNull(itemNames, action.getItemId())));
+                    nameOrNull(skillNames, action.getSkillId()), nameOrNull(itemNames, action.getItemId()), null));
         }
         return views;
     }
@@ -2188,6 +2188,7 @@ public class BattleService {
 
         LocalDateTime now = LocalDateTime.now();
         BattleDtos.BattleActionView firstView = null;
+        List<BattleDtos.BattleActionView.HitRollView> hitRolls = new ArrayList<>(targets.size());
         for (int index = 0; index < targets.size(); index++) {
             EffectTarget target = targets.get(index);
             // 目标角色卡缺失 → 40400（与战斗内同判据）；行本身留给下面算「未命中」时的生命值
@@ -2197,6 +2198,9 @@ public class BattleService {
             CellBonus defenderCell = campaignCellBonus(context, target.characterId());
             // 每个作用对象各掷一次（骰序号 = 本战役已落库 hit_roll 条数 + 1；逐条 save 保证递增）。
             HitResult hit = resolveCampaignHit(context, attacker, defender, attackerCell, defenderCell);
+            hitRolls.add(new BattleDtos.BattleActionView.HitRollView(
+                    target.campaignCharacterId(), hit.hitValue(), hit.hitRoll(),
+                    hit.hit() ? 1 : 0, hit.hitRoll() == BattleDice.DICE_FACES));
 
             CampaignActionEntity action = newCampaignAction(
                     context, BattleActionTypes.SKILL_DAMAGE, actor.campaignCharacterId(),
@@ -2216,7 +2220,7 @@ public class BattleService {
             recordDamageEvents(action, "发起技能伤害", hit.hit(), action.getDamageValue(),
                     action.getHealthBefore(), action.getHealthAfter(), targetStats.healthPoint());
             if (firstView == null) {
-                firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
+                firstView = BattleDtos.BattleActionView.of(action, null, null, null, hitRolls);
             }
         }
         campaignSkillCooldownService.startCooldown(context.campaignId(),
@@ -2255,6 +2259,10 @@ public class BattleService {
         CellBonus attackerCell = campaignCellBonus(context, actor.characterId());
         CellBonus defenderCell = campaignCellBonus(context, target.characterId());
         HitResult hit = resolveCampaignHit(context, attacker, defender, attackerCell, defenderCell);
+        List<BattleDtos.BattleActionView.HitRollView> hitRolls = List.of(
+                new BattleDtos.BattleActionView.HitRollView(
+                        target.campaignCharacterId(), hit.hitValue(), hit.hitRoll(),
+                        hit.hit() ? 1 : 0, hit.hitRoll() == BattleDice.DICE_FACES));
 
         // （批次 121）每角色每战役回合最多一次武器攻击（与战斗内 weaponDamage 同一口径）。
         requireWeaponAttackAvailable(context.campaignId(), actor.campaignCharacterId());
@@ -2281,7 +2289,7 @@ public class BattleService {
         // （D150 口径④）战役层武器伤害：与战斗内同一条记录口径。
         recordDamageEvents(action, "发起武器攻击", hit.hit(), action.getDamageValue(),
                 action.getHealthBefore(), action.getHealthAfter(), targetStats.healthPoint());
-        return BattleDtos.BattleActionView.of(action);
+        return BattleDtos.BattleActionView.of(action, null, null, null, hitRolls);
     }
 
     /** 命中后的扣血与「不可战斗」（与战斗内两条公式共用同一段写库口径）。 */
@@ -2297,18 +2305,23 @@ public class BattleService {
         action.setHealthAfter(applied.healthAfter());
     }
 
-    /** 无战斗命中判定：公式与战斗内**同一份**，只有种子与骰序改读战役层（§57.2 / §57.4）。 */
+    /**
+     * 新口径命中判定（2026-12-15）：
+     * `hitValue = max(0, 守方力量 + 守方敏捷 + 守方魅力 − 攻方力量 − 攻方敏捷 − 攻方魅力)`。
+     * 格子加成不进命中公式；伤害公式里的格子加成保持不变。
+     * `hitRoll >= hitValue` 命中，`hitRoll = 20` 恒命中。
+     */
     private HitResult resolveCampaignHit(CampaignActionContext context, EffectiveAttrs attacker,
                                          EffectiveAttrs defender, CellBonus attackerCell, CellBonus defenderCell) {
-        int hitValue = BASE_HIT_VALUE
-                + attacker.agility() + attacker.strength() + attacker.charm()
-                - defender.agility()
-                + attackerCell.hit() - defenderCell.dodge();
+        int hitValue = Math.max(0,
+                defender.strength() + defender.agility() + defender.charm()
+                        - attacker.strength() - attacker.agility() - attacker.charm());
         int seed = context.seed() == null ? 0 : context.seed();
         int rollIndex = (int) actionRepository
                 .countByCampaignIdAndHitRollIsNotNull(context.campaignId()) + 1;
         int hitRoll = BattleDice.roll(seed, rollIndex);
-        return new HitResult(hitValue, hitRoll, hitRoll <= hitValue);
+        boolean hit = hitRoll == BattleDice.DICE_FACES || hitRoll >= hitValue;
+        return new HitResult(hitValue, hitRoll, hit);
     }
 
     /**
@@ -2570,6 +2583,7 @@ public class BattleService {
 
         LocalDateTime now = LocalDateTime.now();
         BattleDtos.BattleActionView firstView = null;
+        List<BattleDtos.BattleActionView.HitRollView> hitRolls = new ArrayList<>(targets.size());
         for (int index = 0; index < targets.size(); index++) {
             EffectTarget target = targets.get(index);
             CampaignActionEntity action = newCampaignAction(
@@ -2585,6 +2599,9 @@ public class BattleService {
                 CellBonus defenderCell = campaignCellBonus(context, target.characterId());
                 HitResult hit = resolveCampaignHit(context, damageAttacker, defender,
                         damageAttackerCell, defenderCell);
+                hitRolls.add(new BattleDtos.BattleActionView.HitRollView(
+                        target.campaignCharacterId(), hit.hitValue(), hit.hitRoll(),
+                        hit.hit() ? 1 : 0, hit.hitRoll() == BattleDice.DICE_FACES));
                 action.setHitValue(hit.hitValue());
                 action.setHitRoll(hit.hitRoll());
                 action.setIsHit(hit.hit() ? 1 : 0);
@@ -2598,7 +2615,7 @@ public class BattleService {
             // （D150 口径④）与战斗内 skillCast 同一条记录口径。
             recordSkillCastEvents(action, index == 0);
             if (firstView == null) {
-                firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
+                firstView = BattleDtos.BattleActionView.of(action, null, null, null, hitRolls);
             }
         }
         return firstView;
@@ -3726,7 +3743,7 @@ public class BattleService {
                                   int spirit, int agility, int charm, Integer healthPoint) {
     }
 
-    /** 一次命中判定的结果：命中值 / 1d20 骰值 / 是否命中（技能伤害与武器伤害共用，见 {@link #resolveHit}）。 */
+    /** 一次命中判定的结果：命中值 / 1d20 骰值 / 是否命中（三类攻击动作共用 {@link #resolveCampaignHit}）。 */
     private record HitResult(int hitValue, int hitRoll, boolean hit) {
     }
 

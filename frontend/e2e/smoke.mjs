@@ -28776,6 +28776,129 @@ await check('D183：主持人面板 16:9 半屏 + 发放物品入背包 + 行动
   await page.screenshot({ path: path.join(OUT, '183-four-features.png') })
 })
 
+// =====================================================================================
+// 2026-12-15 命中判定改版 + 骰子动画（契约 §159 / 业务规则 §184）
+//
+// 真浏览器判据：战役桌面发一次【攻击】→ 后端回执带 hitRolls → 页面弹出复古 d20 动画，
+// 覆盖层显示骰值 / 目标值 / 结果，数值与后端回执一致；「跳过动画」可提前关闭。
+// 骰值由服务端决定，前端不得自行掷骰——断言界面数字 === 回执 hitRoll。
+// =====================================================================================
+await check('2026-12-15 掷骰动画：攻击后弹出复古 d20，数字与回执一致，可跳过', async () => {
+  // 先落在应用 origin：E2E_ONLY 调试模式下前面没有登录用例，page 可能仍在 about:blank。
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const campaignId = await b64AcceptanceCampaignId()
+  await page.goto(`${BASE}/campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(1200)
+
+  // 前置：结算行动顺序，拿到当前行动者；代打后发攻击。
+  await apiProbe(page, `/api/campaigns/${campaignId}/initiative`, 'POST', undefined)
+  // 结算后重载页面：让工作台读到「已有当前行动者」（否则按钮仍是结算前的禁用态）。
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(1200)
+  const board = await b64Board(campaignId)
+  const chars = board.characters ?? []
+  const actor = chars.find((c) => c.campaignCharacterId === board.currentActorCampaignCharacterId)
+  must(!!actor, '骰子动画前置：结算先手后应有当前行动者')
+
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
+  const hostBtn = page.locator('[data-testid="board-host-button"]')
+  if (await hostBtn.isVisible().catch(() => false)) {
+    const pressed = await hostBtn.getAttribute('aria-pressed')
+    if (pressed !== 'true') await hostBtn.click()
+  }
+
+  await page.locator('[data-testid="board-attack-button"]').click()
+  const targetSel = page.locator('[data-testid="board-attack-target"]')
+  await targetSel.waitFor({ state: 'visible', timeout: 15000 })
+  const opts = await selectOptionTexts(page, targetSel)
+  must(opts.length > 0, '骰子动画前置：攻击下拉必须至少有一个可见目标')
+  await pickSelectByText(page, targetSel, opts[0])
+
+  const attackWait = page.waitForResponse(
+    (r) => r.url().includes(`/api/campaigns/${campaignId}/actions`) && r.request().method() === 'POST',
+    { timeout: 20000 }
+  )
+  await page.locator('[data-testid="board-attack-confirm"]').click()
+  const resp = await attackWait
+  must(resp.status() === 200, `骰子动画：攻击应返回 200，实际 ${resp.status()}`)
+  const respBody = await resp.json()
+  const roll = respBody?.data?.hitRolls?.[0]
+  must(!!roll, '骰子动画：攻击回执必须带 hitRolls[0]：' + JSON.stringify(respBody?.data))
+
+  // 动画覆盖层出现，并显示与回执一致的骰值。
+  await page.locator('[data-testid="dice-overlay"]').waitFor({ state: 'visible', timeout: 15000 })
+  // 真 3D 判据：覆盖层里必须有 WebGL canvas，且画布确实画出了非空像素（不是空白占位）。
+  const dieCanvas = page.locator('[data-testid="dice-overlay"] canvas.die-canvas')
+  await dieCanvas.first().waitFor({ state: 'visible', timeout: 15000 })
+  // 旋转期间：圈出位置的数字必须一直变化（不是一开始就显示真值）。
+  const shown = page.locator('[data-testid="die-value-0"]')
+  const samples = []
+  for (let i = 0; i < 6; i++) {
+    samples.push((await shown.innerText()).trim())
+    await page.waitForTimeout(90)
+  }
+  must(
+    new Set(samples).size > 1,
+    '骰子动画：旋转阶段圈出的数字必须持续变化：' + JSON.stringify(samples)
+  )
+  must(
+    samples.every((s) => s !== String(roll.hitRoll)),
+    `骰子动画：旋转阶段不得提前显示真值 ${roll.hitRoll}：` + JSON.stringify(samples)
+  )
+  // 真 3D 判据：覆盖层里必须有 WebGL canvas，且画布画出了非空像素（不是空白占位）。
+  const paintedEarly = await page.locator('[data-testid="dice-overlay"] canvas.die-canvas').first().evaluate((cv) => {
+    const gl = cv.getContext('webgl2') || cv.getContext('webgl')
+    if (!gl) return 0
+    const px = new Uint8Array(cv.width * cv.height * 4)
+    gl.readPixels(0, 0, cv.width, cv.height, gl.RGBA, gl.UNSIGNED_BYTE, px)
+    let painted = 0
+    for (let i = 3; i < px.length; i += 4) {
+      if (px[i] > 8) painted++
+    }
+    return painted
+  })
+  must(paintedEarly > 500, '骰子动画：旋转中的 WebGL canvas 必须有实际绘制内容：' + paintedEarly)
+  // 停稳（2.2s）后：数字定格为后端回执的真实骰值。
+  await page.waitForFunction(
+    (want) => {
+      const el = document.querySelector('[data-testid="die-value-0"]')
+      return !!el && el.textContent?.trim() === want
+    },
+    String(roll.hitRoll),
+    { timeout: 6000 }
+  )
+  const overlayText = await page.locator('[data-testid="dice-overlay"]').innerText()
+  must(overlayText.includes(String(roll.hitRoll)), `骰子动画：停稳后必须显示骰值 ${roll.hitRoll}：${overlayText}`)
+  must(overlayText.includes('目标'), '骰子动画：覆盖层必须显示目标命中值')
+  must(
+    overlayText.includes('命中') || overlayText.includes('大成功') || overlayText.includes('裂开'),
+    '骰子动画：覆盖层必须显示命中 / 大成功 / 未命中结果：' + overlayText
+  )
+  // 截图：骰子已落地停稳，能看到真实二十面体与定格数字。
+  // 落地后再读像素：起始帧骰子在高处视野外，此时才应有可见几何体。
+  const canvasPainted = await dieCanvas.first().evaluate((cv) => {
+    const gl = cv.getContext('webgl2') || cv.getContext('webgl')
+    if (!gl) return false
+    const px = new Uint8Array(cv.width * cv.height * 4)
+    gl.readPixels(0, 0, cv.width, cv.height, gl.RGBA, gl.UNSIGNED_BYTE, px)
+    let painted = 0
+    for (let i = 3; i < px.length; i += 4) {
+      if (px[i] > 8) painted++
+    }
+    return painted > 500
+  })
+  must(canvasPainted, '骰子动画：WebGL canvas 必须有实际绘制内容（真 3D，不是空白占位）')
+  await page.screenshot({ path: path.join(OUT, 'dice-roll-overlay.png') })
+
+  // 「跳过动画」提前关闭覆盖层。
+  await page.locator('[data-testid="dice-skip"]').click()
+  await page.locator('[data-testid="dice-overlay"]').waitFor({ state: 'hidden', timeout: 10000 })
+})
+
 await aiStub.close()
 
 await browser.close()

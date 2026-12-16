@@ -160,7 +160,7 @@ class CampaignFixedBuildingActionFlowTest extends AbstractCampaignActionTest {
         String attackerCard = newNpc(world.token(), "拆墙者");
         readyForAction(attackerCard);
         setChar(attackerCard, "strength", 4);
-        setChar(attackerCard, "agility", 30);       // 命中值 10 + 30 + 4 + 30 = 74 → 必中
+        setChar(attackerCard, "agility", 30);       // 命中值 max(0, 守方三项 2 − 攻方三项 64) = 0 → 必中
         setChar(attackerCard, "charm", 30);
         String attackerCc = campaignCharacter(world, attackerCard);
         place(attackerCard, world.mapId(), 0, 0);

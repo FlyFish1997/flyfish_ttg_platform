@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@code BattleFlowTest} 中**仍存在**的战役层规则。
  *
  * <p>动作只走 {@code POST /api/campaigns/{campaignId}/actions}（无战斗表、无 battleId）。
- * 命中靠属性把命中值拉到 {@code >= 20}（必中）或压到 {@code <= -20}（必不中），
+ * 命中靠属性把命中值压到 {@code 0}（恒命中）或抬到 {@code 21}（恒不中），
  * 伤害逐值手算；战役 {@code random_seed} 固定，但断言只钉"骰值落在 1..20"，不复制实现公式。
  *
  * | 用例 | 条款 |
@@ -61,8 +61,8 @@ class CampaignAttackDamageFlowTest extends AbstractCampaignActionTest {
 
         assertThat(action.get("actionType")).isEqualTo("WEAPON_DAMAGE");
         assertThat(action.get("battleId")).as("无进行中战斗 → 战役层动作，battleId 为 null").isNull();
-        // 命中值 = 10 + 敏捷 30 + 力量 4 + 魅力 30 − 目标敏捷 0 = 74 ≥ 20 → 必中
-        assertThat(intOf(action, "hitValue")).as("命中值期望 74，实际 %s", action.get("hitValue")).isEqualTo(74);
+        // 命中值 = max(0, 目标(0+0+0) − 攻方(4+0+30)) = 0 → 必中
+        assertThat(intOf(action, "hitValue")).as("命中值期望 0，实际 %s", action.get("hitValue")).isZero();
         assertThat(intOf(action, "isHit")).as("必中").isEqualTo(1);
         assertThat(intOf(action, "hitRoll")).as("1d20 骰值").isBetween(1, 20);
         // 7 + 4 + 6 − 3 − 2 = 12
@@ -118,7 +118,7 @@ class CampaignAttackDamageFlowTest extends AbstractCampaignActionTest {
         String targetCard = newNpc(world.token(), "灵巧者");
         readyForAction(actorCard);
         readyForAction(targetCard);
-        makeAlwaysMiss(actorCard, targetCard);
+        makeNeverHit(actorCard, targetCard);
         setChar(targetCard, "health_point", 20);
         String actorCc = campaignCharacter(world, actorCard);
         String targetCc = campaignCharacter(world, targetCard);
@@ -134,8 +134,8 @@ class CampaignAttackDamageFlowTest extends AbstractCampaignActionTest {
                 "targetCampaignCharacterId", targetCc,
                 "characterItemId", characterItemId));
 
-        assertThat(intOf(action, "hitValue")).as("命中值 10 − 目标敏捷 30 = -20").isEqualTo(-20);
-        assertThat(intOf(action, "isHit")).as("1d20 永远打不中").isEqualTo(0);
+        assertThat(intOf(action, "hitValue")).as("命中值 max(0, 7+7+7 − 0) = 21").isEqualTo(21);
+        assertThat(intOf(action, "isHit")).as("1d20 最大 20，命中值 21 → 永远打不中").isEqualTo(0);
         assertThat(nullableIntOf(action, "damageValue")).as("未命中伤害为 null").isNull();
         assertThat(nullableIntOf(action, "healthBefore")).isNull();
         assertThat(nullableIntOf(action, "healthAfter")).isNull();

@@ -45,6 +45,9 @@ import CampaignHostPanel from '../../components/campaign/CampaignHostPanel.vue'
 import CampaignLogDock from '../../components/campaign/CampaignLogDock.vue'
 // 角色状态表：两版共用同一份列定义（新版放在右侧短框里，老版仍在行动面板下方）。
 import CampaignCharacterRoster from '../../components/campaign/CampaignCharacterRoster.vue'
+// 2026-12-15：复古 d20 投掷动画（命中判定改版）；骰值来自后端即时回执。
+import DiceRollOverlay from '../../components/campaign/DiceRollOverlay.vue'
+import type { DiceRollItem } from '../../components/campaign/DiceRollOverlay.vue'
 // 批次 99 第二部分（D122 / 契约 §91.9）：战役桌面里的两个管理入口——
 // 「物品 / 装备」用与「我的角色卡」同一个面板（写接口带 campaignId 上下文），
 // 「技能 / 天赋」用同一个天赋/技能面板（同样带上下文）。
@@ -348,6 +351,52 @@ const mode = ref<PanelMode>('none')
 const acting = ref(false)
 const panelError = ref('')
 const panelHint = ref('')
+
+// 2026-12-15：骰子动画覆盖层状态。骰值来自后端即时回执，前端不自行掷骰。
+const diceVisible = ref(false)
+const diceItems = ref<DiceRollItem[]>([])
+const diceResolve = ref<(() => void) | null>(null)
+
+/** 播一次骰子动画并等它结束（5 秒；用户可点「跳过」提前结束）。 */
+function playDiceAnimation(result: CampaignActionView): Promise<void> {
+  const rolls = result.hitRolls ?? (
+    result.hitRoll !== null && result.hitRoll !== undefined
+      ? [{
+          targetCampaignCharacterId: result.targetCampaignCharacterId,
+          hitValue: result.hitValue,
+          hitRoll: result.hitRoll,
+          isHit: result.isHit,
+          critical: null
+        }]
+      : []
+  )
+  if (rolls.length === 0) {
+    return Promise.resolve()
+  }
+  const names = new Map(
+    (board.value?.characters ?? []).map((c) => [c.campaignCharacterId, c.characterName ?? ''])
+  )
+  diceItems.value = rolls.map((roll) => ({
+    number: roll.hitRoll ?? 0,
+    target: roll.hitValue ?? 0,
+    hit: roll.isHit === 1,
+    critical: roll.hitRoll === 20,
+    label: roll.targetCampaignCharacterId
+      ? (names.get(roll.targetCampaignCharacterId) ?? undefined)
+      : undefined
+  }))
+  return new Promise<void>((resolve) => {
+    diceResolve.value = resolve
+    diceVisible.value = true
+  })
+}
+
+function onDiceDone(): void {
+  diceVisible.value = false
+  const resolve = diceResolve.value
+  diceResolve.value = null
+  resolve?.()
+}
 
 // ---------- 渲染器、面板页签、结束回合、代打 ----------
 
@@ -2930,12 +2979,13 @@ function definitionNameOf(name: string | null | undefined, id: string | null | u
   return name || id || fallback
 }
 
-/** 命中 / 骰值 / 最终伤害（批次 120）：把「骰值 ≤ 命中值」与最终伤害一起标出来。 */
+/** 命中 / 骰值 / 最终伤害（2026-12-15 改口径）：「骰值 ≥ 命中值」命中，20 恒大成功。 */
 function hitDetailOf(action: CampaignActionView): string {
-  const hitWord = action.isHit === 1 ? '命中' : action.isHit === 0 ? '未命中' : '—'
+  const critical = action.hitRoll === 20
+  const hitWord = critical ? '大成功' : action.isHit === 1 ? '命中' : action.isHit === 0 ? '未命中' : '—'
   const dice =
     action.hitRoll !== null && action.hitRoll !== undefined
-      ? `骰 ${action.hitRoll} ${action.isHit === 1 ? '≤' : '>'} 命中值 ${nz(action.hitValue)}`
+      ? `骰 ${action.hitRoll} ${action.isHit === 1 ? '≥' : '<'} 命中值 ${nz(action.hitValue)}`
       : ''
   if (action.isHit === 1) {
     return `${hitWord}${dice ? `（${dice}）` : ''}：伤害 ${nz(action.damageValue)}（生命 ${nz(action.healthBefore)} → ${nz(action.healthAfter)}）`
@@ -4557,7 +4607,7 @@ async function doSkillCast(): Promise<void> {
     costItems.push({ skillCostId: cost.skillCostId, characterItemId: picked })
   }
   await runAction(async () => {
-    await submitAction({
+    const result = await submitAction({
       actionType: 'SKILL_CAST',
       actorCampaignCharacterId: actorId,
       // 范围技能不传目标角色（作用集合 = 释放点 + 作用距离决定）；单体技能必须传
@@ -4568,6 +4618,8 @@ async function doSkillCast(): Promise<void> {
       ...(area ? releasePayload() : {}),
       hosting: hostingOnce.value || undefined
     })
+    // 2026-12-15：技能若带伤害，先播骰子动画（纯增益技能无骰值，直接跳过）。
+    await playDiceAnimation(result)
     // 批次 118：SKILL_CAST 已是「扣消耗 + 增益 + 伤害」一次动作
     panelHint.value = `已施放「${skill?.skillName ?? skill?.skillId ?? ''}」（一次动作结算：扣消耗 + 增益 + 伤害）`
     ElMessage.success(panelHint.value)
@@ -4615,7 +4667,8 @@ async function doWeaponDamage(): Promise<void> {
       characterItemId: selectedWeaponItemId.value || undefined,
       hosting: hostingOnce.value || undefined
     })
-    panelHint.value = `已攻击：命中 ${nz(result.hitValue)}（骰 ${nz(result.hitRoll)}）、伤害 ${nz(result.damageValue)}`
+    await playDiceAnimation(result)
+    panelHint.value = `已攻击：命中值 ${nz(result.hitValue)}（骰 ${nz(result.hitRoll)}）、伤害 ${nz(result.damageValue)}`
     ElMessage.success(panelHint.value)
     resetPanel()
     await loadBoard()
@@ -7504,6 +7557,13 @@ function exitV2Desktop(): void {
         />
       </div>
     </el-dialog>
+
+    <!-- 2026-12-15：复古 d20 投掷动画；骰值来自后端即时回执，播完自动关闭。 -->
+    <DiceRollOverlay
+      :visible="diceVisible"
+      :dice="diceItems"
+      @done="onDiceDone"
+    />
   </div>
 </template>
 

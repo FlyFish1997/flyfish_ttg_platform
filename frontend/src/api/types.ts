@@ -2855,6 +2855,15 @@ export interface TriggeredBuffView {
   remainingRounds: number | null
 }
 
+/** 一枚 1d20 骰子的展示数据（2026-12-15：即时回执给出，供前端播放骰子动画）。 */
+export interface HitRollView {
+  targetCampaignCharacterId: string | null
+  hitValue: number | null
+  hitRoll: number | null
+  isHit: number | null
+  critical: boolean | null
+}
+
 /**
  * **战役层行动记录**（契约 **§57.4**）：`T_CAMPAIGN_ACTION` 是唯一写入口，
  * `roundNo` 是战役层回合号。
@@ -2883,6 +2892,8 @@ export interface CampaignActionView {
   hitValue: number | null
   hitRoll: number | null
   isHit: number | null
+  /** 本次行动的全部骰值（即时回执；历史读口为 null）。 */
+  hitRolls?: HitRollView[] | null
   damageValue: number | null
   healthBefore: number | null
   healthAfter: number | null
