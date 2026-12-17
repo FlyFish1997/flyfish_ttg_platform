@@ -6199,7 +6199,12 @@ function exitV2Desktop(): void {
           :collapsed="true"
           @update:tab="onV2DockTab"
         />
-        <div v-if="isV2Desktop && v2DockFloatVisible" class="v2-dock-backdrop" data-testid="v2-dock-backdrop" @click.self="v2DockFloatVisible = false" />
+        <!--
+          用户 2026-12-17：行动面板打开的子面板「失去焦点不关闭，仅能用关闭按钮关闭」。
+          遮罩只保留「拦住背后点击」（防止误点地图 / 顶部条），不再挂 `@click.self` 收起面板；
+          Esc 键、点击别处都不会关闭它，唯一出口是头部右侧的「关闭」（`v2-dock-float-close`）。
+        -->
+        <div v-if="isV2Desktop && v2DockFloatVisible" class="v2-dock-backdrop" data-testid="v2-dock-backdrop" />
         <div
           class="v2-dock-body"
           :class="{ 'is-floating': isV2Desktop && v2DockFloatVisible }"

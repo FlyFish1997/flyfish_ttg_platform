@@ -231,6 +231,8 @@ declare module 'three' {
   export class MeshBasicMaterial extends Material {
     constructor(params?: Record<string, unknown>)
     visible: boolean
+    /** 不透明度（`transparent: true` 时生效；当前行动者光环呼吸逐帧改它）。 */
+    opacity: number
   }
 
   /** d20 骰身 / 半壳用的标准材质。 */

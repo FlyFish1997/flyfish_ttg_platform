@@ -13,6 +13,21 @@ import type { PathStep } from '../../views/campaign/boardLogic'
 import { wrapSpeechBubbleText } from './speechBubbleText'
 import { decodeVision } from './visionFog'
 import { movePose, beatIndexAt, lerpPoint, formatMovePose, DEFAULT_STEP_MS } from './moveMotion'
+import {
+  advanceHover,
+  displayHover,
+  floatOffsetCells,
+  formatTokenFx,
+  labelScaleOf,
+  needsAmbientFrame,
+  neutralTokenFx,
+  retargetHover,
+  ringBreath,
+  tokenPhaseOf,
+  FLOAT_AMPLITUDE_CELLS,
+  RING_OPACITY_MAX,
+  type TokenFx
+} from './tokenFx'
 
 /**
  * 战役桌面的 **2.5D 等距 canvas**（`docs/接口契约.md` **§54.10**）。
@@ -606,6 +621,158 @@ function backingRatioOf(cssW: number, cssH: number): number {
   return Math.max(1, Math.min(dpr, byArea))
 }
 
+// ---------- 第二层动效：常驻「活着」+ 悬浮过渡 ----------
+
+/** 最近一帧的时间戳（performance.now 口径）。 */
+let frameNow = 0
+/** 每个棋子的第二层动效状态（`campaignCharacterId` → 悬浮过渡 / 呼吸相位）。 */
+const tokenFx = new Map<string, TokenFx>()
+let hoveredTokenId: string | null = null
+/** 2D 常驻动效是否在排帧（避免每帧重复排）。 */
+let ambientRafId = 0
+
+/**
+ * 让 `tokenFx` 与当前棋子集合对齐：新增的棋子建中性状态（相位按 ID 确定性散开，
+ * 只有当前行动者 `ambient = true`），不在集合里的删掉；`isCurrent` 变化的同步 `ambient`。
+ * 悬浮态在重建 / 换章后归零（新棋子从 ×1 起步）。
+ */
+function syncTokenFx(): void {
+  const present = new Set<string>()
+  for (const token of props.tokens ?? []) {
+    present.add(token.campaignCharacterId)
+    const ambient = !!token.isCurrent
+    const fx = tokenFx.get(token.campaignCharacterId)
+    if (!fx) {
+      tokenFx.set(token.campaignCharacterId, neutralTokenFx(tokenPhaseOf(token.campaignCharacterId), ambient))
+    } else if (fx.ambient !== ambient) {
+      tokenFx.set(token.campaignCharacterId, { ...fx, ambient })
+    }
+  }
+  for (const id of [...tokenFx.keys()]) {
+    if (!present.has(id)) {
+      tokenFx.delete(id)
+    }
+  }
+  if (hoveredTokenId && !present.has(hoveredTokenId)) {
+    hoveredTokenId = null
+  }
+}
+
+/** 当前行动者 / 被指着棋子的动效值（像素换算在 2D 侧做）。 */
+function fxOf(token: BoardCanvasToken): TokenFx | null {
+  return tokenFx.get(token.campaignCharacterId) ?? null
+}
+
+/** 当前行动者的轻浮动抬高量（像素）：0.015 格 × 一格在屏幕上的竖向投影（≈ 2×halfH）。 */
+function floatPxOf(token: BoardCanvasToken): number {
+  if (moveAnimation) {
+    return 0
+  }
+  const fx = fxOf(token)
+  if (!fx) {
+    return 0
+  }
+  // 竖直方向的一格在等距投影里是 2×halfH；浮动 0.015 格 × halfW×2 与 3D 的 0.015 世界单位同量级
+  const cells = floatOffsetCells(frameNow, fx.phase, fx.ambient)
+  return cells / FLOAT_AMPLITUDE_CELLS * (halfW.value * 2)
+}
+
+/** 悬浮名字缩放（1 ~ 2）；名字区按它乘在字号上。 */
+function labelScaleFor(token: BoardCanvasToken): number {
+  const fx = fxOf(token)
+  return fx ? labelScaleOf(fx) : 1
+}
+
+/** 当前行动者光环的呼吸（半径倍数 / 不透明度）；非当前行动者返回原静态值。 */
+function ringBreathOf(token: BoardCanvasToken): { radiusScale: number; opacity: number } {
+  const fx = fxOf(token)
+  if (!token.isCurrent || !fx) {
+    return { radiusScale: 1, opacity: 1 }
+  }
+  return ringBreath(frameNow, fx.phase)
+}
+
+/**
+ * 2D 第二层动效的一帧：推进所有悬浮过渡，写只读标尺；仍需要动效时重画并再排一帧。
+ * 没有常驻动效（无当前行动者）且无悬浮过渡在途时自动停（与按需重绘同纪律）。
+ */
+function ambientTick(): void {
+  ambientRafId = 0
+  frameNow = nowMs()
+  for (const [id, fx] of tokenFx) {
+    const next = advanceHover(fx, frameNow)
+    if (next !== fx) {
+      tokenFx.set(id, next)
+    }
+  }
+  const hoverId = hoveredTokenId && tokenFx.has(hoveredTokenId) ? hoveredTokenId : null
+  const actorId = (props.tokens ?? []).find((t) => t.isCurrent)?.campaignCharacterId ?? null
+  const actorFx = actorId ? tokenFx.get(actorId) : null
+  const breath = actorFx ? ringBreath(frameNow, actorFx.phase) : { radiusScale: 1, opacity: 0.55 }
+  // 移动动画期间不叠加轻浮动（与 3D 同口径）：floatCells 公布 0，立绘由 floatPxOf 同样归 0
+  const floatCells = actorFx && !moveAnimation ? floatOffsetCells(frameNow, actorFx.phase, actorFx.ambient) : 0
+  const fxText = formatTokenFx({
+    hoveredId: hoverId,
+    hover: displayHover(tokenFx.entries(), hoverId),
+    ringRadiusScale: breath.radiusScale,
+    ringOpacity: breath.opacity,
+    floatCells
+  })
+  const cv = canvasRef.value
+  if (cv && cv.dataset.tokenFx !== fxText) {
+    cv.dataset.tokenFx = fxText
+  }
+  draw()
+  if (needsAmbientFrame(tokenFx.values())) {
+    ambientRafId = requestAnimationFrame(ambientTick)
+  }
+}
+
+/** 启动 2D 常驻动效循环（已在跑则不重复排）。 */
+function ensureAmbientLoop(): void {
+  if (ambientRafId !== 0) {
+    return
+  }
+  if (!needsAmbientFrame(tokenFx.values())) {
+    return
+  }
+  ambientRafId = requestAnimationFrame(ambientTick)
+}
+
+/** 鼠标在画布上移动：命中的棋子 → 悬浮目标（名字放大过渡 120ms）。 */
+function onCanvasMouseMove(ev: MouseEvent): void {
+  if (props.busy) {
+    return
+  }
+  const point = logicalPoint(ev)
+  if (!point) {
+    return
+  }
+  const token = tokenAt(point.x, point.y)
+  setHoveredToken(token ? token.campaignCharacterId : null)
+}
+
+function onCanvasMouseLeave(): void {
+  setHoveredToken(null)
+}
+
+/** 悬浮目标改变：只改过渡目标；同目标反复命中不重置起点。 */
+function setHoveredToken(id: string | null): void {
+  frameNow = nowMs()
+  syncTokenFx()
+  if (id !== hoveredTokenId) {
+    hoveredTokenId = id
+  }
+  for (const [tid, fx] of tokenFx) {
+    const next = retargetHover(fx, tid === id, frameNow)
+    if (next !== fx) {
+      tokenFx.set(tid, next)
+    }
+  }
+  ensureAmbientLoop()
+  scheduleDraw()
+}
+
 // ---------- 绘制 ----------
 
 let rafId = 0
@@ -1031,7 +1198,37 @@ function draw(): void {
   // ---- 8) 头顶对话气泡（批次 147 / 契约 §139）：单独一轮、按 y 排序，画在所有棋子之后 ----
   drawSpeechBubbles(ctx, tokens, visible)
 
+  // 第二层：写只读标尺 `data-token-fx`（悬浮 / 光环呼吸 / 轻浮动）；渲染只在这里统一写一次
+  publishTokenFx()
+
   ctx.setTransform(1, 0, 0, 1, 0, 0)
+}
+
+/**
+ * 把当前第二层动效状态写进 canvas.dataset.tokenFx（只读标尺）。
+ * 格式见 `tokenFx.ts#formatTokenFx`：`hoveredId,hover,ringRadiusScale,ringOpacity,floatCells`。
+ */
+function publishTokenFx(): void {
+  const cv = canvasRef.value
+  if (!cv) {
+    return
+  }
+  const actor = (props.tokens ?? []).find((t) => t.isCurrent)
+  const actorFx = actor ? tokenFx.get(actor.campaignCharacterId) : undefined
+  const breath = actorFx ? ringBreath(frameNow, actorFx.phase) : { radiusScale: 1, opacity: RING_OPACITY_MAX }
+  // 移动动画期间不叠加轻浮动（与 3D 同口径）
+  const floatCells = actorFx && !moveAnimation ? floatOffsetCells(frameNow, actorFx.phase, actorFx.ambient) : 0
+  const hovered = hoveredTokenId ? tokenFx.get(hoveredTokenId) : undefined
+  const fxText = formatTokenFx({
+    hoveredId: hovered ? hoveredTokenId : null,
+    hover: displayHover(tokenFx.entries(), hovered ? hoveredTokenId : null),
+    ringRadiusScale: breath.radiusScale,
+    ringOpacity: breath.opacity,
+    floatCells
+  })
+  if (cv.dataset.tokenFx !== fxText) {
+    cv.dataset.tokenFx = fxText
+  }
 }
 
 /** 一栋建筑的一格：顶面（抬高）+ 左右两块侧壁（做出体积感）。`name` = 这一格要不要写建筑名。 */
@@ -1221,9 +1418,14 @@ function drawToken(
   const hh = halfH.value
   const radius = Math.max(4, Math.round(hw * 0.5))
   // 批次 168 第 3 条：名字只给常驻集合（当前行动者 / 顺序选中）画；其余棋子默认不显示名字
-  const showName = props.nameVisibleIds.includes(token.campaignCharacterId)
+  // 第二层：被指着（悬浮过渡中）的棋子也显示名字，并按过渡进度放大到 ×2。
+  const fx = fxOf(token)
+  const hoverAmount = fx ? fx.hover : 0
+  const showName = props.nameVisibleIds.includes(token.campaignCharacterId) || hoverAmount > 0
   const baseY = cy - Math.round(hh * 0.2)
-  const tokenY = baseY - radius * 0.9 - motion.hopPx
+  // 第二层：只给当前行动者加一点轻浮动（0 ~ 0.015 格），影子不动
+  const floatPx = floatPxOf(token)
+  const tokenY = baseY - radius * 0.9 - motion.hopPx - floatPx
 
   // 地面影
   ctx.fillStyle = 'rgba(15, 23, 42, 0.18)'
@@ -1231,13 +1433,26 @@ function drawToken(
   ctx.ellipse(cx, baseY, radius * 1.05, Math.max(2, radius * 0.5), 0, 0, Math.PI * 2)
   ctx.fill()
 
-  // 当前行动者光环
+  // 当前行动者光环（第二层：呼吸——半径与不透明度随时间起伏）
   if (token.isCurrent) {
+    const breath = ringBreathOf(token)
+    ctx.save()
+    // 与 3D 同一口径：不透明度直接取呼吸值（0.30 ↔ 0.55），不是归一化后的倍数
+    ctx.globalAlpha = breath.opacity
     ctx.strokeStyle = CURRENT_RING
     ctx.lineWidth = Math.max(2, Math.round(radius / 3))
     ctx.beginPath()
-    ctx.ellipse(cx, baseY, radius * 1.35, Math.max(3, radius * 0.65), 0, 0, Math.PI * 2)
+    ctx.ellipse(
+      cx,
+      baseY,
+      radius * 1.35 * breath.radiusScale,
+      Math.max(3, radius * 0.65 * breath.radiusScale),
+      0,
+      0,
+      Math.PI * 2
+    )
     ctx.stroke()
+    ctx.restore()
   }
   // 目标角色环（选物品 / 技能 / 对话目标时）
   if (targetSet.value.has(token.campaignCharacterId)) {
@@ -1276,11 +1491,13 @@ function drawToken(
   // 名字：halfW 太小就不画（4 万格的小图标下名字只会糊成一片）；批次 168 第 3 条：仅常驻集合显示
   if (showName && halfW.value >= 8) {
     const name = token.characterName ?? token.characterId
-    const fontSize = Math.max(9, Math.min(13, Math.round(hw * 1.05)))
+    // 第二层：悬浮名字按 120ms 过渡进度放大（×1 → ×2）；常驻显示的名字也随被指着而放大
+    const baseFont = Math.max(9, Math.min(13, Math.round(hw * 1.05)))
+    const fontSize = Math.round(baseFont * labelScaleFor(token))
     ctx.font = `${token.isCurrent ? '600 ' : ''}${fontSize}px sans-serif`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'top'
-    // 名字跟着棋子一起上跳（用已含 hop 的 tokenY），但不随棋子压扁变形
+    // 名字跟着棋子上跳 / 轻浮动，但不随棋子压扁变形
     const labelY = tokenY + radius + 2
     ctx.lineWidth = 3
     ctx.strokeStyle = LABEL_HALO
@@ -1320,9 +1537,9 @@ function drawSpeechBubbles(
     if (raw === '') {
       continue
     }
-    // 气泡跟着棋子走：建筑抬高量与上跳动效都用与棋子本体同一份计算，小尾巴始终指向棋子
+    // 名字跟着棋子走：气泡挂在名字上方，第二层的轻浮动也随棋子上移
     const x = pos.x
-    const y = pos.y - tokenElevationForDraw(token) - tokenMotionForDraw(token).hopPx
+    const y = pos.y - tokenElevationForDraw(token) - tokenMotionForDraw(token).hopPx - floatPxOf(token)
     // 可视判据由调用方传进来：visible 是绘制函数里的局部闭包（绑定本帧的可视窗口），
     // 这里没有它的作用域，自己重算一份必然与地面 / 棋子对不上。
     if (!inside(x, y, elevation.value)) {
@@ -1688,6 +1905,11 @@ watch(
     if (moveAnimation?.done) {
       moveAnimation = null
     }
+    // 第二层：棋子集合变了 → 动效状态对齐（新增 / 移除 / 当前行动者变化），常驻循环按需续排
+    syncTokenFx()
+    if (ambientRafId === 0) {
+      ensureAmbientLoop()
+    }
     scheduleDraw()
   },
   { deep: true }
@@ -1718,11 +1940,19 @@ onMounted(() => {
   // 批次 134 / D158：格类型地面贴图（进页面拉一次；失败静默降级为字典色）
   void cellImages.load()
   observeViewport(viewportRef.value)
+  syncTokenFx()
   scheduleDraw()
+  ensureAmbientLoop()
 })
 
 onBeforeUnmount(() => {
   finishMoveAnimation()
+  if (ambientRafId !== 0) {
+    cancelAnimationFrame(ambientRafId)
+    ambientRafId = 0
+  }
+  tokenFx.clear()
+  hoveredTokenId = null
   if (animRafId !== 0) {
     cancelAnimationFrame(animRafId)
     animRafId = 0
@@ -1815,6 +2045,8 @@ defineExpose({
         :data-animating="animating ? '1' : '0'"
         :data-move-pose="movePoseText ?? undefined"
         @click="onClick"
+        @mousemove="onCanvasMouseMove"
+        @mouseleave="onCanvasMouseLeave"
         @contextmenu="onContextMenu"
       />
     </div>

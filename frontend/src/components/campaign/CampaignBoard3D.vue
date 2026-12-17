@@ -12,7 +12,22 @@ import { dict } from '../../stores/dict'
 import { wrapSpeechBubbleText } from './speechBubbleText'
 import { cellImages } from '../../stores/cellImages'
 import { decodeVision } from './visionFog'
+/** 移动动画（第一层）。 */
+/** 移动动画（第一层）。 */
 import { movePose, beatIndexAt, lerpPoint, formatMovePose, DEFAULT_STEP_MS } from './moveMotion'
+import {
+  advanceHover,
+  displayHover,
+  floatOffsetCells,
+  formatTokenFx,
+  labelScaleOf,
+  needsAmbientFrame,
+  neutralTokenFx,
+  retargetHover,
+  ringBreath,
+  tokenPhaseOf,
+  type TokenFx
+} from './tokenFx'
 
 /**
  * 战役桌面的 **3D 渲染层**（契约 §56.2）。
@@ -192,6 +207,25 @@ let pointer: import('three').Vector2 | null = null
 let resizeObserver: ResizeObserver | null = null
 let rafId = 0
 let needsRender = true
+
+/** 最近一帧的时间戳（performance.now 口径）；每帧更新，供第二层动效的缓动 / 呼吸取「现在」。 */
+let frameNow = 0
+
+/**
+ * 第二层动效（常驻「活着」+ 悬浮过渡）的逐帧状态。
+ *
+ * 什么时候排帧（渲染）：有当前行动者（光环呼吸 / 立绘轻浮动是常驻的）或悬浮过渡在途时，
+ * `tick()` 每帧把 `needsRender` 置真；两者都没有时循环空转不算不画（保持按需渲染的纪律）。
+ */
+let currentRing: import('three').Mesh | null = null
+let currentRingMaterial: import('three').MeshBasicMaterial | null = null
+/** 当前行动者的 `campaignCharacterId`（用于把轻浮动加在它的立绘上；重建时刷新）。 */
+let currentActorFxId: string | null = null
+let hoveredTokenId: string | null = null
+/** 每个棋子的动效状态：`campaignCharacterId` → 悬浮过渡 / 呼吸相位。 */
+const tokenFx = new Map<string, TokenFx>()
+/** 场景是否已建好（未建好时不接受 hover / 呼吸的排帧请求）。 */
+let sceneLive = false
 
 /** 场景里可被拾取的「格子平面」网格（每格一个不可见四边形，点击反算行列）。 */
 let cellPickers: import('three').Mesh[] = []
@@ -706,6 +740,13 @@ function rebuildScene(): void {
   cellPickers = []
   tokenMeshes.clear()
   portraitPlanes.clear()
+  tokenFx.clear()
+  currentRing = null
+  currentRingMaterial = null
+  currentActorFxId = null
+  hoveredTokenId = null
+  sceneLive = true
+  clearFxDataset()
   portraitPlaneCount.value = 0
   // 批次 134：这两个 Map 指向的是**旧场景**的材质 / 网格（下面 `disposeObject` 会释放它们），
   // 必须先清空，否则「贴图到货」的回调会往已释放的材质上写 map。贴图缓存本身不清（跨场景复用）。
@@ -1159,6 +1200,8 @@ function rebuildScene(): void {
     group.add(baseDisc)
 
     // 当前行动者光环（平放的圆环；放在底座外圈）
+    // 第二层动效：光环做呼吸（半径 / 不透明度随正弦缓慢起伏，周期 1.6s）。
+    // 单例引用存进 `currentRing` / `currentRingMaterial`，每帧由 `updateTokenFx` 改它；其余光环保持静态。
     if (token.isCurrent) {
       const ringMat = new THREE_.MeshBasicMaterial({
         color: COLOR_TOKEN_CURRENT,
@@ -1170,7 +1213,13 @@ function rebuildScene(): void {
       // 抬高一点点，避免与地面/底座共面闪烁
       ring.position.y = 0.06
       group.add(ring)
+      currentRing = ring
+      currentRingMaterial = ringMat
+      currentActorFxId = token.campaignCharacterId
     }
+
+    // 第二层动效：每个棋子一份状态（呼吸相位按 ID 确定性散开；只有当前行动者参与常驻动画）。
+    tokenFx.set(token.campaignCharacterId, neutralTokenFx(tokenPhaseOf(token.campaignCharacterId), !!token.isCurrent))
 
     // 目标高亮（虚线感用半透明环）
     if (props.targetCharacterIds.includes(token.campaignCharacterId)) {
@@ -1226,7 +1275,7 @@ function rebuildScene(): void {
 
   // 批次 171：新 Sprite 默认 visible = true，必须在重建后**立刻**按常驻集合收敛一次。
   // 否则会呈现「选中角色后所有名字都显示，直到鼠标移入才纠正」的错误状态。
-  applyLabelHover(null)
+  // 第二层：重建后悬浮态归零（新 Sprite 一律以 ×1 基础缩放起步；旧 hover 过渡不跨重建保留）。
   applyLabelHover(null)
   fitCamera()
   needsRender = true
@@ -1234,10 +1283,9 @@ function rebuildScene(): void {
 
 /**
  * 名字 Sprite 的基础缩放（调小：原先名字压住棋盘，且多名角色互相重叠）。
- * 世界坐标里 1 格 = 1 单位，约 0.005 → 四个汉字 ≈ 1 个格子宽；悬浮时再乘 2。
+ * 世界坐标里 1 格 = 1 单位，约 0.005 → 四个汉字 ≈ 1 个格子宽；悬浮时再乘 2（第二层起走 120ms 过渡）。
  */
 const LABEL_BASE_SCALE = 0.005
-const LABEL_HOVER_MULTIPLIER = 2
 
 /**
  * 给一个棋子挂立绘平面（契约 §6.3）。
@@ -1663,7 +1711,10 @@ function renderFrame(): void {
   publishCellCenters(canvas)
 }
 
-function tick(): void {
+function tick(now?: number): void {
+  frameNow = typeof now === 'number' ? now : nowMs()
+  // 第二层：常驻动效（当前行动者光环呼吸 / 立绘轻浮动）+ 悬浮名字过渡；需要时每帧置 needsRender
+  updateTokenFx(frameNow)
   // 移动动画按帧插值；渲染仍是按需（动画期间 updateMoveAnimation 会把 needsRender 置真）
   updateMoveAnimation()
   // 批次 170：重置视角的过渡（每帧插值并重算相机；结束时自动停止）
@@ -1794,50 +1845,58 @@ function updateTokenHover(event: PointerEvent): void {
     hoveredId = firstHit
   }
 
-  applyLabelHover(hoveredId)
+  // 第二层：悬浮目标变化时重定名字放大过渡（120ms）；同目标反复命中不重置
+  setHoveredToken(hoveredId)
   canvas.style.cursor = hoveredId ? 'pointer' : 'grab'
 }
 
+/** 清掉只读标尺 `data-token-fx`（场景销毁 / 重建期间旧值不再代表现状）。 */
+function clearFxDataset(): void {
+  const canvas = canvasRef.value
+  if (canvas && canvas.dataset.tokenFx !== undefined) {
+    delete canvas.dataset.tokenFx
+  }
+}
+
 /**
- * 把「哪个棋子被鼠标指着」应用到所有名字 Sprite：指着的放大 `LABEL_HOVER_MULTIPLIER` 倍，其余复原。
+ * 把「哪个棋子被鼠标指着」应用到所有名字 Sprite 的**可见性**，并给对应棋子挂上悬浮过渡目标。
  *
- * 放大倍数记在 group 的 userData 里（`labelHoverFactor`），**不读回 `scale`**：
- * three 的类型是本仓库自写的最小 shim，`scale` 只有 `set(...)` 方法，没有 `x` / `y` 成员。
+ * 缩放不再在这里直接跳变：第二层动效把「×1 ↔ ×2」做成 120ms 过渡（`tokenFx`），
+ * 这里只调 `retargetHover` 改目标；实际缩放由 `updateTokenFx` 每帧按缓动写入。
+ * 返回本帧是否真的改了可见性（调用方据此决定是否置 `needsRender`）。
  */
-function applyLabelHover(hoveredId: string | null): void {
+function applyLabelHover(hoveredId: string | null): boolean {
+  for (const [id, fx] of tokenFx) {
+    // 第二层：悬浮放大走 120ms 过渡——只改目标，不在这里直接改缩放
+    const next = retargetHover(fx, id === hoveredId, frameNow)
+    if (next !== fx) {
+      tokenFx.set(id, next)
+    }
+  }
+  return syncLabelVisibility()
+}
+
+/**
+ * 名字 Sprite 的可见性收敛（返回是否有变化）：
+ * 常驻集合（当前行动者 / 顺序选中）、被指着的棋子、以及悬浮过渡尚未归零的棋子才显示。
+ * 「过渡尚未归零」保证非当前行动者的名字在悬浮离开时也能看到缩回 ×1 的过程，缩完才隐藏。
+ */
+function syncLabelVisibility(): boolean {
   let changed = false
+  let visibleTotal = 0
   const always = new Set(props.nameVisibleIds)
   for (const [id, group] of tokenMeshes) {
     const label = group.userData.labelSprite as import('three').Sprite | undefined
     if (!label) {
       continue
     }
-    const baseX = group.userData.labelBaseScaleX
-    const baseY = group.userData.labelBaseScaleY
-    if (typeof baseX !== 'number' || typeof baseY !== 'number' || baseX <= 0 || baseY <= 0) {
-      continue
-    }
-    // 批次 168 第 3 条：默认隐藏；常驻集合（当前行动者 / 顺序选中）或悬浮时才显示。
-    const visible = always.has(id) || id === hoveredId
-    const wantVisible = label.visible !== visible
-    if (wantVisible) {
+    const fx = tokenFx.get(id)
+    const visible = always.has(id) || id === hoveredTokenId || (fx !== undefined && fx.hover > 0)
+    if (label.visible !== visible) {
       label.visible = visible
       changed = true
     }
-    const factor = id === hoveredId ? LABEL_HOVER_MULTIPLIER : 1
-    const applied = group.userData.labelHoverFactor
-    if (typeof applied === 'number' && applied === factor) {
-      continue
-    }
-    label.scale.set(baseX * factor, baseY * factor, 1)
-    group.userData.labelHoverFactor = factor
-    changed = true
-  }
-  // 同步只读标尺：可见名字数量（供冒烟断言「选中后只显示 1~2 个名字」）
-  let visibleTotal = 0
-  for (const [, group] of tokenMeshes) {
-    const label = group.userData.labelSprite as import('three').Sprite | undefined
-    if (label && label.visible) {
+    if (visible) {
       visibleTotal += 1
     }
   }
@@ -1847,11 +1906,29 @@ function applyLabelHover(hoveredId: string | null): void {
   if (changed) {
     needsRender = true
   }
+  return changed
 }
 
-/** 鼠标离开画布：把放大的名字复原（否则名字会一直停在被指着的状态）。 */
+/**
+ * 悬浮目标改变：`updateTokenHover` 每帧按射线命中的 `hoveredId` 调它。
+ * 只有「被指着的棋子」真的换了，才重定过渡目标；同一目标反复来不重置起点。
+ */
+function setHoveredToken(hoveredId: string | null): void {
+  if (frameNow === 0) {
+    frameNow = nowMs()
+  }
+  const changed = hoveredId !== hoveredTokenId
+  hoveredTokenId = hoveredId
+  // 名字可见性按 hoveredId 收敛（含常驻集合），并给各棋子重定过渡目标（进 / 出都走 120ms）
+  applyLabelHover(hoveredId)
+  if (changed) {
+    needsRender = true
+  }
+}
+
+/** 鼠标离开画布：把放大的名字复原（过渡 120ms，由 `updateTokenFx` 逐帧推进）。 */
 function onPointerLeave(): void {
-  applyLabelHover(null)
+  setHoveredToken(null)
   const canvas = canvasRef.value
   if (canvas) {
     canvas.style.cursor = ''
@@ -2054,6 +2131,105 @@ function nowMs(): number {
 }
 
 /**
+ * 第二层动效的逐帧推进（由 {@link tick} 每帧调用一次，`now` = rAF 时间戳）：
+ *
+ * 1. **光环呼吸**（当前行动者）：`ringBreath(now, phase)` 给半径倍数与不透明度，
+ *    直接改 `currentRing.scale`（x/z 方向）与 `currentRingMaterial.opacity`；
+ * 2. **立绘轻浮动**（只给当前行动者）：`floatOffsetCells` 给抬高量（格，0 ~ 0.015），
+ *    加到立绘平面的 `position.y` 上（其余棋子的立绘保持原位；棋子组本身不抬，
+ *    所以底座、光环、名字、气泡都不动）；
+ * 3. **悬浮名字过渡**：每个棋子的 `tokenFx.hover` 按 120ms easeOutCubic 推进，
+ *    名字 Sprite 的缩放 = `base × (1 + hover)`（基础 ×1 → 悬浮 ×2）；
+ * 4. 只要存在常驻动效或过渡在途 → `needsRender = true`（按需渲染：都没有就一帧不画）；
+ * 5. 把本帧状态写进只读标尺 `data-token-fx`。
+ *
+ * 移动动画期间（`moveAnimation` 非空）不叠加轻浮动：移动中的棋子组本身就带着上跳 / 屈伸，
+ * 再加立绘位移只会让「落点」看起来偏；光环呼吸 / 名字过渡照常。
+ */
+function updateTokenFx(now: number): void {
+  if (!sceneLive) {
+    return
+  }
+  let hoverId: string | null = null
+  for (const [id, group] of tokenMeshes) {
+    const fx = tokenFx.get(id)
+    if (!fx) {
+      continue
+    }
+    const next = advanceHover(fx, now)
+    if (next !== fx) {
+      tokenFx.set(id, next)
+    }
+    // 悬浮名字缩放：只在值真的变了时写（避免每帧无谓的矩阵更新）
+    const scale = labelScaleOf(next)
+    if (group.userData.labelHoverScale !== scale) {
+      const label = group.userData.labelSprite as import('three').Sprite | undefined
+      const baseX = group.userData.labelBaseScaleX
+      const baseY = group.userData.labelBaseScaleY
+      if (label && typeof baseX === 'number' && typeof baseY === 'number' && baseX > 0 && baseY > 0) {
+        label.scale.set(baseX * scale, baseY * scale, 1)
+      }
+      group.userData.labelHoverScale = scale
+    }
+    if (id === hoveredTokenId) {
+      hoverId = id
+    }
+  }
+
+  // 光环呼吸（当前行动者）
+  let radiusScale = 1
+  let ringOpacity = 0.55
+  if (currentRing && currentRingMaterial && currentActorFxId) {
+    const actorFx = tokenFx.get(currentActorFxId)
+    if (actorFx) {
+      const breath = ringBreath(now, actorFx.phase)
+      radiusScale = breath.radiusScale
+      ringOpacity = breath.opacity
+      // 光环是平放的圆环：放大 x/z（y 向的缩放对平放的环不影响视觉半径，但保持同一倍数最简单）
+      currentRing.scale.set(breath.radiusScale, breath.radiusScale, breath.radiusScale)
+      currentRingMaterial.opacity = breath.opacity
+    }
+  }
+
+  // 立绘轻浮动（只给当前行动者；移动动画期间不叠加——动画中把立绘放回基准高度）
+  let floatCells = 0
+  if (currentActorFxId && !moveAnimation) {
+    const actorFx = tokenFx.get(currentActorFxId)
+    if (actorFx) {
+      floatCells = floatOffsetCells(now, actorFx.phase, actorFx.ambient)
+    }
+  }
+  if (currentActorFxId) {
+    const plane = portraitPlanes.get(currentActorFxId)
+    if (plane) {
+      plane.position.y = PORTRAIT_CENTER_Y + floatCells
+    }
+  }
+
+  if (syncLabelVisibility()) {
+    needsRender = true
+  }
+  // 只读标尺 `data-token-fx`：直接写 canvas.dataset（不走 Vue 响应式——每帧一次 ref 更新会让
+  // 整个组件模板每帧重渲染；属性变更后 getAttribute 仍可读，判据照常读取）。
+  // 公布的 hover：有被指着的棋子 → 它的 hover；已离开 → 正在复原的棋子里最大的 hover（见 displayHover）。
+  const fxText = formatTokenFx({
+    hoveredId: hoverId,
+    hover: displayHover(tokenFx.entries(), hoverId),
+    ringRadiusScale: radiusScale,
+    ringOpacity,
+    floatCells
+  })
+  const fxCanvas = canvasRef.value
+  if (fxCanvas && fxCanvas.dataset.tokenFx !== fxText) {
+    fxCanvas.dataset.tokenFx = fxText
+  }
+
+  if (needsAmbientFrame(tokenFx.values())) {
+    needsRender = true
+  }
+}
+
+/**
  * 把动画推进到当前时刻（不渲染；由 {@link tick} 每帧调用）。
  *
  * 姿态来自共享纯函数 `movePose`（`moveMotion.ts`）：每格三段——原地蓄力 → 腾空跨格（水平
@@ -2151,6 +2327,13 @@ async function init(): Promise<void> {
 function teardown(): void {
   // 卸载时把未完成的动画兑现掉（否则页面 `await playMovePath(...)` 会永远挂住）
   finishMoveAnimation()
+  sceneLive = false
+  currentRing = null
+  currentRingMaterial = null
+  currentActorFxId = null
+  hoveredTokenId = null
+  tokenFx.clear()
+  clearFxDataset()
   cellCenters.value = []
   // ：作废所有在途的立绘贴图回调（回来时会自行 dispose 掉贴图）
   buildGeneration += 1

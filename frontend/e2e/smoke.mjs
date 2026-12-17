@@ -29088,6 +29088,336 @@ await check('2026-12-17 移动动效第一层（2D 回退）：同一份时间�
   must(errs.length === 0, 'B174 2D 动效链路不该有未捕获异常：' + errs.join(' | '))
 })
 
+// =====================================================================================
+// 战役桌面角色动效 · 第二层（常驻「活着」+ 悬浮过渡）+ 行动浮窗失焦不关闭（2026-12-17）
+//
+// 真浏览器判据（3D 与 2D 各一遍）：
+//   ① 有当前行动者 → canvas 上出现只读标尺 data-token-fx，光环半径 / 不透明度随时间变化
+//      （周期采样 >2 个不同值，且都在口径范围内）；没有当前行动者时环值为静态 1.000 / 0.550；
+//   ② 当前行动者轻浮动 floatCells 在 0 ~ 0.016 之间随时间变化；非行动者不动；
+//   ③ 鼠标悬浮某棋子 → hoveredId = 该棋子、hover 进度逐帧上升（中间值 ∈ (0,1)、不是瞬跳），
+//      离开后 hover 逐帧下降回 0；
+//   ④ 移动动画期间 floatCells 归 0（不与第一层上跳叠加）；
+//   ⑤ 新版桌面行动浮窗：打开后点空白遮罩、点别处、按 Esc 都不得关闭；只有点「关闭」才收起。
+// =====================================================================================
+async function b175TokenFxOnce(rendererTag) {
+  const suffix = Date.now().toString().slice(-6) + rendererTag
+  const rows = 3
+  const cols = 3
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: `B175动效剧本_${suffix}`,
+    chapterName: `B175动效章节_${suffix}`,
+    campaignName: `B175动效战役_${suffix}`,
+    mapName: `B175动效地图_${suffix}`,
+    rowCount: rows,
+    colCount: cols
+  })
+  must(!!fresh.campaignId && !!fresh.mapId, `B175 夹具 / 3×3 图应已建好：${JSON.stringify(fresh)}`)
+  const campaignId = fresh.campaignId
+  const numbers = { strength: 2, constitution: 2, spirit: 2, agility: 4, charm: 0 }
+  // 名字取单字：3D 悬浮名字放大到 ×2 时长名字会盖住邻格，点格子会被名字的 Sprite 抢走命中（判据自伤）
+  const actorNpcId = await b31CreateNpc('甲', numbers)
+  const actorCcId = await b31PlaceCard(page, campaignId, actorNpcId, 'B175 当前行动者')
+  const otherNpcId = await b31CreateNpc('乙', numbers)
+  const otherCcId = await b31PlaceCard(page, campaignId, otherNpcId, 'B175 旁观者')
+  for (const [npcId, rowNo, colNo] of [
+    [actorNpcId, 1, 1],
+    [otherNpcId, 1, 2]
+  ]) {
+    const placed = await apiProbe(page, `/api/characters/${npcId}/position`, 'PUT', {
+      mapId: fresh.mapId,
+      rowNo,
+      colNo
+    })
+    must(
+      placed.status === 200 && placed.body?.code === 0,
+      `B175：放位 (${rowNo},${colNo}) 应成功：` + placed.status + '/' + JSON.stringify(placed.body)
+    )
+  }
+  await b113MakeCurrent(campaignId, actorCcId, 'B175 当前行动者')
+
+  const q = rendererTag === '2d' ? '?renderer=2d' : ''
+  const sel = rendererTag === '2d' ? '[data-testid="campaign-board-canvas"]' : '[data-testid="campaign-board-3d"]'
+  await page.goto(`${BASE}/campaigns/${campaignId}${q}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  const canvasLoc = page.locator(sel)
+  await canvasLoc.waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(1800)
+  const readFx = async () => page.evaluate((s) => document.querySelector(s)?.getAttribute('data-token-fx') ?? null, sel)
+  const parseFx = (fx) => {
+    must(typeof fx === 'string' && fx !== '', 'B175：画布应公布 data-token-fx 只读标尺：实际 ' + fx)
+    const parts = fx.split(',')
+    must(parts.length === 5, 'B175：data-token-fx 应为 5 段（id,hover,ringRadius,ringOpacity,floatCells）：' + fx)
+    return {
+      hoveredId: parts[0],
+      hover: Number(parts[1]),
+      ringRadius: Number(parts[2]),
+      ringOpacity: Number(parts[3]),
+      floatCells: Number(parts[4])
+    }
+  }
+
+  // ① + ②：常驻动效随时间变化（采约 1.9 秒，覆盖一个多呼吸周期）
+  const breathing = []
+  for (let i = 0; i < 10; i++) {
+    breathing.push(parseFx(await readFx()))
+    await page.waitForTimeout(200)
+  }
+  for (const s of breathing) {
+    must(
+      s.ringRadius >= 1 && s.ringRadius <= 1.0451,
+      `B175：光环呼吸半径应在 [1, 1.045]：${JSON.stringify(s)}`
+    )
+    must(
+      s.ringOpacity >= 0.3 && s.ringOpacity <= 0.55 + 1e-9,
+      `B175：光环呼吸不透明度应在 [0.30, 0.55]：${JSON.stringify(s)}`
+    )
+    must(s.floatCells >= 0 && s.floatCells <= 0.0151, `B175：轻浮动幅度应在 [0, 0.015]：${JSON.stringify(s)}`)
+  }
+  const ringDistinct = new Set(breathing.map((s) => s.ringRadius)).size
+  must(ringDistinct >= 3, `B175：光环半径应随时间变化（≥3 个不同值）：${JSON.stringify(breathing.map((s) => s.ringRadius))}`)
+  const floatDistinct = new Set(breathing.map((s) => s.floatCells)).size
+  must(floatDistinct >= 3, `B175：当前行动者轻浮动应随时间变化：${JSON.stringify(breathing.map((s) => s.floatCells))}`)
+  must(
+    breathing.some((s) => s.ringOpacity < 0.54),
+    `B175：光环不透明度应有起伏（出现 < 0.54）：${JSON.stringify(breathing.map((s) => s.ringOpacity))}`
+  )
+  must(
+    breathing.some((s) => s.floatCells > 0.002),
+    `B175：轻浮动应真的抬起（出现 > 0.002）：${JSON.stringify(breathing.map((s) => s.floatCells))}`
+  )
+
+  // 负控：没有当前行动者（未结算的对照战役）→ 环值静态、无浮动
+  // 对照战役自带（不复用其它判据的夹具：E2E_ONLY 单跑时前面的判据会被跳过）
+  const idleFresh = await b26CreateScenarioCampaignMap({
+    scenarioName: `B175对照剧本_${suffix}`,
+    chapterName: `B175对照章节_${suffix}`,
+    campaignName: `B175对照战役_${suffix}`,
+    mapName: `B175对照地图_${suffix}`,
+    rowCount: rows,
+    colCount: cols
+  })
+  must(!!idleFresh.campaignId, 'B175：对照战役应已建好：' + JSON.stringify(idleFresh))
+  const idleBoard = await b64Board(idleFresh.campaignId)
+  must(
+    idleBoard.currentActorCampaignCharacterId == null || idleBoard.currentActorCampaignCharacterId === '',
+    'B175 负控前置：对照战役应无当前行动者：' + JSON.stringify(idleBoard.currentActorCampaignCharacterId)
+  )
+  await page.goto(`${BASE}/campaigns/${idleFresh.campaignId}${q}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  await canvasLoc.waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(1200)
+  for (let i = 0; i < 3; i++) {
+    const s = parseFx(await readFx())
+    must(
+      s.ringRadius === 1 && s.ringOpacity === 0.55 && s.floatCells === 0,
+      'B175 负控：没有当前行动者时不得有光环呼吸 / 轻浮动（应固定为 1,0.55,0）：' + JSON.stringify(s)
+    )
+    await page.waitForTimeout(200)
+  }
+
+  // ③ 回到有当前行动者的桌面，对「旁观者」（非当前行动者）做悬浮 / 离开采样
+  await page.goto(`${BASE}/campaigns/${campaignId}${q}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  await canvasLoc.waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(1800)
+  let pointOther
+  if (rendererTag === '2d') {
+    const geo = await b76Canvas2d(rows, cols, 2)
+    const radius = Math.max(4, Math.round(geo.halfW * 0.5))
+    const center = b76CellPoint(geo, 1, 2)
+    // tokenAt 的命中中心：格心上移 0.2×halfH + 0.9×半径
+    pointOther = { x: center.x, y: center.y - (Math.round(geo.halfH * 0.2) + radius * 0.9) * geo.scale }
+  } else {
+    const centers = await b79Wait3dCellCenters(canvasLoc, rows, cols)
+    pointOther = b79CellCenter(centers, cols, 1, 2)
+  }
+  // 确认点在画布内
+  const box = await canvasLoc.boundingBox()
+  must(!!box && pointOther.x > 0 && pointOther.y > 0 && pointOther.x < box.width && pointOther.y < box.height,
+    `B175：悬浮采样点应落在画布内：${JSON.stringify({ pointOther, box })}`)
+
+  // 用页面内 rAF 采样器逐帧记录 data-token-fx（Playwright 的轮询 ~100ms 粒度过粗，采不到 120ms 过渡的中间帧）
+  await page.evaluate((s) => {
+    const el = document.querySelector(s)
+    const rec = { samples: [], stop: false }
+    window.__b175Hover = rec
+    const tick = () => {
+      if (rec.stop || !el) return
+      const fx = el.getAttribute('data-token-fx')
+      if (fx) rec.samples.push({ t: performance.now(), fx })
+      requestAnimationFrame(tick)
+    }
+    tick()
+  }, sel)
+
+  await canvasLoc.hover({ position: { x: Math.round(pointOther.x), y: Math.round(pointOther.y) } })
+  await page.waitForTimeout(700)
+  // 移开鼠标（画布外左上角）→ hover 逐帧下降回 0
+  await page.mouse.move(5, 5)
+  await page.waitForTimeout(700)
+  const hoverRaw = await page.evaluate(() => {
+    if (window.__b175Hover) window.__b175Hover.stop = true
+    return window.__b175Hover ? window.__b175Hover.samples : []
+  })
+  must(hoverRaw.length >= 10, `B175：rAF 采样器应采到多帧：${hoverRaw.length}`)
+  const hoverSeries = hoverRaw.map((s) => ({ t: s.t, ...parseFx(s.fx) }))
+  const onSeries = hoverSeries.filter((s) => s.hoveredId === otherCcId)
+  must(onSeries.length >= 2, `B175：鼠标指到旁观者棋子时 hoveredId 应为它（${otherCcId}）：出现 ${onSeries.length} 帧`)
+  const hoversOn = onSeries.map((s) => s.hover)
+  must(
+    hoversOn.some((h) => h > 0.02 && h < 0.98),
+    `B175：悬浮放大必须走 120ms 过渡（逐帧应采到中间值 ∈ (0.02, 0.98)）：${JSON.stringify(hoversOn.slice(0, 16))}`
+  )
+  must(
+    hoversOn[hoversOn.length - 1] >= 0.999,
+    `B175：持续悬浮后 hover 应到 1（×2）：${JSON.stringify(hoversOn)}`
+  )
+  // 离开：hoveredId 回 '-'，但 hover 进度仍需逐帧衰减（中间帧 0 < h < 0.98），最后归 0
+  const firstLeave = hoverSeries.findIndex((s) => onSeries.length > 0 && s.t > onSeries[onSeries.length - 1].t)
+  const awaySeries = firstLeave >= 0 ? hoverSeries.slice(firstLeave) : []
+  const hoversAway = awaySeries.map((s) => s.hover)
+  must(
+    hoversAway.some((h) => h > 0.02 && h < 0.98),
+    `B175：离开后复原也必须走过渡（逐帧应采到中间值 ∈ (0.02, 0.98)）：${JSON.stringify(hoversAway.slice(0, 16))}`
+  )
+  must(
+    hoverSeries[hoverSeries.length - 1].hover === 0,
+    `B175：离开后最终 hover 应回 0：${JSON.stringify(hoverSeries.slice(-4))}`
+  )
+  must(
+    hoverSeries[hoverSeries.length - 1].hoveredId === '-',
+    'B175：离开后 hoveredId 应为 -：' + JSON.stringify(hoverSeries[hoverSeries.length - 1])
+  )
+
+  // ④ 移动动画期间 floatCells 归 0（不与第一层上跳叠加）
+  await page.locator('[data-testid="board-move-button"]').click()
+  await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  if (rendererTag === '2d') {
+    const geo = await b76Canvas2d(rows, cols, 2)
+    await geo.canvas.click({ position: b76CellPoint(geo, 1, 0) })
+  } else {
+    const centers = await b79Wait3dCellCenters(canvasLoc, rows, cols)
+    await canvasLoc.click({ position: b79CellCenter(centers, cols, 1, 0) })
+  }
+  await page.locator('[data-testid="board-path-confirm-bar"]').waitFor({ state: 'visible', timeout: 15000 })
+  // 在页面内装一个 rAF 采样器：只记录「动画在途」那几帧的 floatCells
+  await page.evaluate((s) => {
+    const el = document.querySelector(s)
+    const rec = { movingSeen: false, floatWhileMoving: [], stop: false }
+    window.__b175Rec = rec
+    const tick = () => {
+      if (rec.stop || !el) return
+      if (el.getAttribute('data-animating') === '1' && el.hasAttribute('data-move-pose')) {
+        rec.movingSeen = true
+        const fx = el.getAttribute('data-token-fx')
+        if (fx) rec.floatWhileMoving.push(Number(fx.split(',')[4]))
+      }
+      requestAnimationFrame(tick)
+    }
+    tick()
+  }, sel)
+  await page.locator('[data-testid="board-path-confirm"]').click()
+  await page.waitForFunction(
+    (s) => document.querySelector(s)?.getAttribute('data-animating') === '0',
+    sel,
+    { timeout: 10000 }
+  )
+  await page.waitForTimeout(500)
+  const rec = await page.evaluate(() => {
+    if (window.__b175Rec) window.__b175Rec.stop = true
+    return window.__b175Rec
+  })
+  must(rec.movingSeen, 'B175：应观察到移动动画在途')
+  must(
+    rec.floatWhileMoving.every((v) => v === 0),
+    `B175：移动动画期间 floatCells 必须为 0（不叠加轻浮动）：${JSON.stringify(rec.floatWhileMoving.slice(0, 12))}`
+  )
+  await page.screenshot({ path: path.join(OUT, `175-token-fx-${rendererTag}.png`) })
+}
+
+await check('2026-12-17 角色动效第二层（3D）：当前行动者光环呼吸 + 轻浮动、悬浮名字 120ms 过渡且移开复原', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+  await b175TokenFxOnce('3d')
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'B175 3D 动效链路不该有未捕获异常：' + errs.join(' | '))
+})
+
+await check('2026-12-17 角色动效第二层（2D 回退）：同一份时间轴，常驻呼吸 + 轻浮动 + 悬浮名字过渡', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+  await b175TokenFxOnce('2d')
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'B175 2D 动效链路不该有未捕获异常：' + errs.join(' | '))
+})
+
+await check('2026-12-17 行动浮窗失焦不关闭：点空白遮罩 / 点页面别处 / 按 Esc 都保持打开，仅「关闭」按钮可收起', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+  const campaignId = await b64AcceptanceCampaignId()
+  await page.goto(`${BASE}/campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(1200)
+
+  // 打开行动浮窗
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  const body = page.locator('[data-testid="v2-dock-body"]')
+  await body.waitFor({ state: 'visible', timeout: 15000 })
+  const stillOpen = async (why) => {
+    must(await body.isVisible(), `B175：${why} 后行动浮窗不得关闭`)
+    must(
+      (await page.locator('[data-testid="v2-dock-float-close"]').count()) === 1,
+      `B175：${why} 后应仍可见「关闭」按钮`
+    )
+  }
+
+  // ① 点空白遮罩（浮窗外的空白处）：不关闭
+  const backdrop = page.locator('[data-testid="v2-dock-backdrop"]')
+  must((await backdrop.count()) === 1, 'B175：浮窗打开时应保留透明遮罩（拦背后点击）')
+  const backdropBox = await backdrop.boundingBox()
+  must(!!backdropBox, 'B175：遮罩应有尺寸')
+  await page.mouse.click(Math.max(2, backdropBox.x + 8), Math.max(2, backdropBox.y + 8))
+  await page.waitForTimeout(350)
+  await stillOpen('点空白遮罩')
+  await page.screenshot({ path: path.join(OUT, '175-float-stays-after-backdrop-click.png') })
+
+  // ② 点页面别处（右侧空白区，不在浮窗内）：不关闭
+  await page.mouse.click(backdropBox.x + backdropBox.width - 12, backdropBox.y + Math.round(backdropBox.height / 2))
+  await page.waitForTimeout(350)
+  await stillOpen('点页面别处')
+
+  // ③ 点浮窗内标题栏空白：不关闭
+  const headBox = await page.locator('[data-testid="v2-dock-float-head"]').boundingBox()
+  must(!!headBox, 'B175：应能读到浮窗标题栏位置')
+  await page.mouse.click(headBox.x + Math.round(headBox.width / 2), headBox.y + Math.round(headBox.height / 2))
+  await page.waitForTimeout(350)
+  await stillOpen('点浮窗标题栏空白')
+
+  // ④ 按 Esc：不关闭浮窗
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(350)
+  await stillOpen('按 Esc')
+
+  // ⑤ 焦点移出（对当前焦点元素 blur）：不关闭
+  await page.evaluate(() => {
+    const el = document.activeElement
+    if (el && typeof el.blur === 'function') el.blur()
+  })
+  await page.waitForTimeout(350)
+  await stillOpen('焦点移出')
+
+  // ⑥ 唯一点「关闭」：关闭
+  await page.locator('[data-testid="v2-dock-float-close"]').click()
+  await page.waitForTimeout(350)
+  must(!(await body.isVisible()), 'B175：点「关闭」按钮后行动浮窗必须收起')
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'B175 行动浮窗失焦不关闭链路不该有未捕获异常：' + errs.join(' | '))
+})
+
 await aiStub.close()
 
 await browser.close()
