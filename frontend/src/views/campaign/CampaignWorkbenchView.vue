@@ -6200,11 +6200,12 @@ function exitV2Desktop(): void {
           @update:tab="onV2DockTab"
         />
         <!--
-          用户 2026-12-17：行动面板打开的子面板「失去焦点不关闭，仅能用关闭按钮关闭」。
-          遮罩只保留「拦住背后点击」（防止误点地图 / 顶部条），不再挂 `@click.self` 收起面板；
-          Esc 键、点击别处都不会关闭它，唯一出口是头部右侧的「关闭」（`v2-dock-float-close`）。
+          用户 2026-12-17：行动面板打开的子面板「失去焦点不关闭，仅能用关闭按钮关闭」；
+          随后追加「行动子面板打开时允许操作地图」。
+          浮窗只占它自己的矩形（z-index 26），**不再有全屏遮罩**：浮窗外的地图照常可点 / 悬停 /
+          右键 / 拖曳平移 / 旋转 / 滚轮缩放（选中格子、选目标、选释放点都在浮窗开着时完成）；
+          浮窗本身仍可用头部拖动让开地图。Esc、点击别处都不会关闭它，唯一出口是头部「关闭」。
         -->
-        <div v-if="isV2Desktop && v2DockFloatVisible" class="v2-dock-backdrop" data-testid="v2-dock-backdrop" />
         <div
           class="v2-dock-body"
           :class="{ 'is-floating': isV2Desktop && v2DockFloatVisible }"
@@ -8381,7 +8382,7 @@ function exitV2Desktop(): void {
    * 批次 170 用户反馈：原 118px 仍会压住行动顺序条，故下移到 186px。
    */
   top: 186px;
-  /* 压过浮窗遮罩（21）：短框是常驻的信息面板，浮窗开着时也要能点 */
+  /* 压过右侧两张短框（23）：短框是常驻的信息面板，浮窗开着时也要能点 */
   z-index: 23;
   width: 300px;
   max-height: calc(100vh - 80px);
@@ -8412,14 +8413,10 @@ function exitV2Desktop(): void {
 
 /*
  * 底部条点功能后浮在桌面正面的面板（图 9.PNG 口径）。
- * 遮罩只挡点击、不加深色底：地图还得看得见（这是「浮在正面」不是「模态对话框」）。
+ * 2026-12-17：全屏透明遮罩（.v2-dock-backdrop）已删除——它会拦掉浮窗外的一切点击，
+ * 让「移动 / 技能」等子面板打开时没法在地图上选格子。浮窗本身不放宽点击范围（只占自己的矩形），
+ * 也不拦截事件冒泡到 window。
  */
-.v2-dock-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 21;
-  background: transparent;
-}
 .v2-dock-body.is-floating {
   position: fixed;
   /* 批次 168：浮窗需盖住右侧日志短框（z-index 23）与恢复挂钮（25） */

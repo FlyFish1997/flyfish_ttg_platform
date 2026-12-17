@@ -28644,7 +28644,8 @@ await check('D183：主持人面板 16:9 半屏 + 发放物品入背包 + 行动
   })
   must(preGrant.status === 200 && preGrant.body?.code === 0,
     'D183 ④ 前置：给当前行动者发一件散放物品应成功：' + JSON.stringify(preGrant.body))
-  // 浮窗有透明遮罩（v2-dock-backdrop）挡点击：先点浮窗「关闭」收起，再点顶部刷新，让背包候选读到刚发的物品。
+  // 2026-12-17：全屏遮罩已删（用户：行动子面板打开时允许操作地图）——但浮窗仍盖在中间，
+  // 点顶部刷新等浮窗外控件可能被它挡住；先点浮窗「关闭」收起，再点顶部刷新，让背包候选读到刚发的物品。
   await page.locator('[data-testid="v2-dock-float-close"]').click()
   await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'hidden', timeout: 15000 })
   await page.locator('[data-testid="v2-board-refresh"]').click()
@@ -29354,7 +29355,7 @@ await check('2026-12-17 角色动效第二层（2D 回退）：同一份时间�
   must(errs.length === 0, 'B175 2D 动效链路不该有未捕获异常：' + errs.join(' | '))
 })
 
-await check('2026-12-17 行动浮窗失焦不关闭：点空白遮罩 / 点页面别处 / 按 Esc 都保持打开，仅「关闭」按钮可收起', async () => {
+await check('2026-12-17 行动浮窗失焦不关闭：无全屏遮罩，点页面别处 / 按 Esc 都保持打开，仅「关闭」按钮可收起', async () => {
   await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
   await ensureShopSession()
   const before = pageErrors.length
@@ -29375,34 +29376,31 @@ await check('2026-12-17 行动浮窗失焦不关闭：点空白遮罩 / 点页�
     )
   }
 
-  // ① 点空白遮罩（浮窗外的空白处）：不关闭
-  const backdrop = page.locator('[data-testid="v2-dock-backdrop"]')
-  must((await backdrop.count()) === 1, 'B175：浮窗打开时应保留透明遮罩（拦背后点击）')
-  const backdropBox = await backdrop.boundingBox()
-  must(!!backdropBox, 'B175：遮罩应有尺寸')
-  await page.mouse.click(Math.max(2, backdropBox.x + 8), Math.max(2, backdropBox.y + 8))
-  await page.waitForTimeout(350)
-  await stillOpen('点空白遮罩')
-  await page.screenshot({ path: path.join(OUT, '175-float-stays-after-backdrop-click.png') })
-
-  // ② 点页面别处（右侧空白区，不在浮窗内）：不关闭
-  await page.mouse.click(backdropBox.x + backdropBox.width - 12, backdropBox.y + Math.round(backdropBox.height / 2))
+  // ① 2026-12-17 追加「行动子面板打开时允许操作地图」：全屏透明遮罩（v2-dock-backdrop）已删除，
+  //    浮窗只占自己的矩形，浮窗外的一切点击直达下面的地图 / 页面。
+  const backdropCount = await page.locator('[data-testid="v2-dock-backdrop"]').count()
+  must(backdropCount === 0, 'B175：浮窗打开时不得再有全屏遮罩（它会拦掉地图点击）：实际 ' + backdropCount)
+  const floatBox = await body.boundingBox()
+  must(!!floatBox, 'B175：应能读到浮窗位置')
+  // 点浮窗外左上角的页面空白（原遮罩区域）：不关闭浮窗
+  await page.mouse.click(8, 8)
   await page.waitForTimeout(350)
   await stillOpen('点页面别处')
+  await page.screenshot({ path: path.join(OUT, '175-float-open-no-overlay.png') })
 
-  // ③ 点浮窗内标题栏空白：不关闭
+  // ② 点浮窗内标题栏空白：不关闭
   const headBox = await page.locator('[data-testid="v2-dock-float-head"]').boundingBox()
   must(!!headBox, 'B175：应能读到浮窗标题栏位置')
   await page.mouse.click(headBox.x + Math.round(headBox.width / 2), headBox.y + Math.round(headBox.height / 2))
   await page.waitForTimeout(350)
   await stillOpen('点浮窗标题栏空白')
 
-  // ④ 按 Esc：不关闭浮窗
+  // ③ 按 Esc：不关闭浮窗
   await page.keyboard.press('Escape')
   await page.waitForTimeout(350)
   await stillOpen('按 Esc')
 
-  // ⑤ 焦点移出（对当前焦点元素 blur）：不关闭
+  // ④ 焦点移出（对当前焦点元素 blur）：不关闭
   await page.evaluate(() => {
     const el = document.activeElement
     if (el && typeof el.blur === 'function') el.blur()
@@ -29410,12 +29408,203 @@ await check('2026-12-17 行动浮窗失焦不关闭：点空白遮罩 / 点页�
   await page.waitForTimeout(350)
   await stillOpen('焦点移出')
 
-  // ⑥ 唯一点「关闭」：关闭
+  // ⑤ 唯一点「关闭」：关闭
   await page.locator('[data-testid="v2-dock-float-close"]').click()
   await page.waitForTimeout(350)
   must(!(await body.isVisible()), 'B175：点「关闭」按钮后行动浮窗必须收起')
   const errs = pageErrors.slice(before)
   must(errs.length === 0, 'B175 行动浮窗失焦不关闭链路不该有未捕获异常：' + errs.join(' | '))
+})
+
+// =====================================================================================
+// 2026-12-17 追加（用户）：「行动子面板打开时允许操作地图」
+//
+// 旧行为：底部行动子面板（浮窗）打开时挂着一张全屏透明遮罩（v2-dock-backdrop），浮窗外的一切点击
+// 都被它吃掉 → 移动 / 技能等模式打开后点不到地图，没法选目标格 / 选目标 / 选释放点。
+// 新口径：去掉遮罩；浮窗只占自己的矩形，浮窗外的地图照常可点 / 悬停 / 右键 / 拖曳 / 缩放；
+// 浮窗保持打开（只有「关闭」按钮能收起），也仍可用头部拖到别处让开地图。
+//
+// 真浏览器判据（新版桌面 3D）：
+//   ① 打开「行动」浮窗 → 点「移动」→ 浮窗仍在，且页面上没有全屏遮罩（v2-dock-backdrop 为 0）。
+//   ② 浮窗外找一个可达格（elementFromPoint 命中地图 canvas 本身；被浮窗盖住的格不算）：
+//      鼠标移到该格 → 画布收到悬停（3D 画布 cursor 变 pointer / grab 之一且无遮挡）；
+//      点击该格 → 请求体 pathCells 上送、POST /actions 200（MOVE 成功）。
+//   ③ 整段过程浮窗一直可见（没有被这次地图操作关闭）。
+//   ④ 行动完成后 /board 真值：行动者落到目标格。
+//   ⑤ 零未捕获异常。
+// =====================================================================================
+await check('2026-12-17 行动子面板打开时允许操作地图：无全屏遮罩，浮窗外点可达格 → 路径确认 → 确认移动成功，浮窗全程保持打开', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+  const rows = 3
+  const cols = 3
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: `B177开图剧本_${suffix}`,
+    chapterName: `B177开图章节_${suffix}`,
+    campaignName: `B177开图战役_${suffix}`,
+    mapName: `B177开图地图_${suffix}`,
+    rowCount: rows,
+    colCount: cols
+  })
+  must(!!fresh.campaignId && !!fresh.mapId, `B177 夹具 / 3×3 图应已建好：${JSON.stringify(fresh)}`)
+  const campaignId = fresh.campaignId
+  const numbers = { strength: 2, constitution: 2, spirit: 2, agility: 4, charm: 0 }
+  const npcId = await b31CreateNpc('甲', numbers)
+  const ccId = await b31PlaceCard(page, campaignId, npcId, 'B177 行动者')
+  const placed = await apiProbe(page, `/api/characters/${npcId}/position`, 'PUT', {
+    mapId: fresh.mapId,
+    rowNo: 1,
+    colNo: 1
+  })
+  must(
+    placed.status === 200 && placed.body?.code === 0,
+    'B177：放位 (1,1) 应成功：' + placed.status + '/' + JSON.stringify(placed.body)
+  )
+  await b113MakeCurrent(campaignId, ccId, 'B177 行动者')
+
+  // 新版桌面（/desktop）：底部页签 + 浮窗
+  await page.goto(`${BASE}/campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  const canvas = page.locator('[data-testid="campaign-board-3d"]')
+  await canvas.waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(1800)
+  await b79Wait3dCellCenters(canvas, rows, cols)
+
+  // ① 打开「行动」浮窗 → 点「移动」
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  const body = page.locator('[data-testid="v2-dock-body"]')
+  await body.waitFor({ state: 'visible', timeout: 15000 })
+  must(!(await page.locator('[data-testid="board-move-button"]').isDisabled()), 'B177：行动者应可移动（移动按钮可用）')
+  await page.locator('[data-testid="board-move-button"]').click()
+  await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  must(
+    (await page.locator('[data-testid="v2-dock-backdrop"]').count()) === 0,
+    'B177：行动子面板打开时不得有全屏遮罩（否则点不到地图）'
+  )
+
+  // ② 在浮窗外找可达格：候选 = 行动者 (1,1) 的八邻（含斜向），
+  //    要求该格心处 elementFromPoint 命中的就是地图 canvas（没有被浮窗 / 其它浮层盖住）。
+  const pickPoint = async () => {
+    const centers = ((await canvas.getAttribute('data-cell-centers')) ?? '').split(',').map(Number)
+    return page.evaluate(
+      ({ centersArr, colsN }) => {
+        const el = document.querySelector('[data-testid="campaign-board-3d"]')
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        // 先把正邻再斜邻；优先离浮窗最远的格
+        const cands = [
+          [2, 1],
+          [1, 2],
+          [0, 1],
+          [1, 0],
+          [2, 0],
+          [2, 2],
+          [0, 2]
+        ]
+        for (const [rowNo, colNo] of cands) {
+          const i = (rowNo * colsN + colNo) * 2
+          const x = centersArr[i]
+          const y = centersArr[i + 1]
+          const px = r.left + x
+          const py = r.top + y
+          if (px < r.left + 2 || py < r.top + 2 || px > r.right - 2 || py > r.bottom - 2) continue
+          const hit = document.elementFromPoint(px, py)
+          if (hit === el) return { rowNo, colNo, pageX: px, pageY: py, x, y }
+        }
+        return null
+      },
+      { centersArr: centers, colsN: cols }
+    )
+  }
+  let target = await pickPoint()
+  if (!target) {
+    // 小地图居中时浮窗会把它整个盖住（浮窗 910×392 压在 3×3 图上）：
+    // 用头部把手把浮窗拖到左上角让开地图（浮窗本来就可拖动），再找一次。
+    const dragBox = await page.locator('[data-testid="v2-dock-drag"]').boundingBox()
+    must(!!dragBox, 'B177：应能读到浮窗拖拽把手位置')
+    const beforeBox = await body.boundingBox()
+    await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + dragBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(dragBox.x + dragBox.width / 2 - 600, dragBox.y + dragBox.height / 2 - 360, { steps: 10 })
+    await page.mouse.up()
+    await page.waitForTimeout(400)
+    const afterBox = await body.boundingBox()
+    must(
+      !!beforeBox && !!afterBox && Math.round(afterBox.x) < Math.round(beforeBox.x) - 100 &&
+        Math.round(afterBox.y) < Math.round(beforeBox.y) - 100,
+      `B177：浮窗应能拖动让开地图：${JSON.stringify({ beforeBox, afterBox })}`
+    )
+    target = await pickPoint()
+  }
+  must(
+    !!target,
+    'B177：浮窗外（或拖开浮窗后）应能找到至少一个未被遮挡的可达格——否则「子面板打开时操作地图」无从谈起'
+  )
+
+  // 鼠标移到该格：画布能收到悬停（cursor 由 grab 变 pointer 说明射线命中可达格；未被浮层吃掉）
+  await page.mouse.move(target.pageX, target.pageY)
+  await page.waitForTimeout(250)
+  const cursor = await canvas.evaluate((el) => el.style.cursor)
+  must(cursor === 'pointer' || cursor === 'grab', 'B177：鼠标移到浮窗外的可达格上，画布应收到悬停（cursor 为 pointer / grab）：实际「' + cursor + '」')
+
+  // ③ 点击该格 → 出现「本次移动」路径确认条（在浮窗面板内；浮窗仍开着）
+  await page.mouse.click(target.pageX, target.pageY)
+  const confirmBar = page.locator('[data-testid="board-path-confirm-bar"]')
+  await confirmBar.waitFor({ state: 'visible', timeout: 8000 })
+  const preview = ((await page.locator('[data-testid="board-path-preview"]').innerText()) ?? '').replace(/\s+/g, ' ').trim()
+  must(preview.includes('本次移动'), 'B177：浮窗外点可达格应给出路径预览：实际「' + preview + '」')
+  must(await body.isVisible(), 'B177：点地图选格后，行动浮窗不得被关闭')
+
+  // ④ 确认移动：请求 200、pathCells 上送终点；/board 真值落到目标格
+  const actionPath = `/api/campaigns/${campaignId}/actions`
+  const moveWait = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === actionPath,
+    { timeout: 25000 }
+  )
+  await page.locator('[data-testid="board-path-confirm"]').scrollIntoViewIfNeeded()
+  await page.locator('[data-testid="board-path-confirm"]').click()
+  const moveResp = await moveWait
+  const moveBody = await moveResp.json()
+  must(
+    moveResp.status() === 200 && moveBody?.code === 0,
+    'B177：浮窗开着时选格并确认的移动应成功：' + moveResp.status() + '/' + JSON.stringify(moveBody)
+  )
+  const payload = moveResp.request().postDataJSON() ?? {}
+  const pathCells = Array.isArray(payload.pathCells) ? payload.pathCells : []
+  must(
+    pathCells.length === 1 && pathCells[0].rowNo === target.rowNo && pathCells[0].colNo === target.colNo,
+    `B177：请求体 pathCells 应只含目标格 (${target.rowNo},${target.colNo})：实际 ${JSON.stringify(pathCells)}`
+  )
+  await page.waitForTimeout(900)
+  const after = await b64Board(campaignId)
+  const me = (after.characters ?? []).find((c) => c.campaignCharacterId === ccId)
+  must(
+    !!me && me.rowNo === target.rowNo && me.colNo === target.colNo,
+    `B177：移动后真值应落在 (${target.rowNo},${target.colNo})：实际 ${JSON.stringify({ rowNo: me?.rowNo, colNo: me?.colNo })}`
+  )
+  must(await body.isVisible(), 'B177：移动完成后行动浮窗应仍保持打开（只能由「关闭」按钮收起）')
+
+  // ⑤ 复位视角按钮等浮窗外控件也不被遮罩拦：点「重置视角」后浮窗仍在
+  const resetBtn = page.locator('[data-testid="board-view-reset"]')
+  if (await resetBtn.isVisible().catch(() => false)) {
+    const rb = await resetBtn.boundingBox()
+    if (rb) {
+      const topEl = await page.evaluate(({ x, y }) => {
+        const h = document.elementFromPoint(x, y)
+        return h ? (h.closest('[data-testid]')?.getAttribute('data-testid') ?? h.tagName) : 'none'
+      }, { x: rb.x + rb.width / 2, y: rb.y + rb.height / 2 })
+      must(
+        topEl === 'board-view-reset',
+        'B177：浮窗外「重置视角」按钮不得被任何浮层盖住（elementFromPoint 应命中按钮本身）：实际「' + topEl + '」'
+      )
+    }
+  }
+  await page.screenshot({ path: path.join(OUT, '177-move-with-float-open.png') })
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'B177 开图操作链路不该有未捕获异常：' + errs.join(' | '))
 })
 
 // =====================================================================================
