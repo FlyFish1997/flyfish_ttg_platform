@@ -29418,6 +29418,119 @@ await check('2026-12-17 行动浮窗失焦不关闭：点空白遮罩 / 点页�
   must(errs.length === 0, 'B175 行动浮窗失焦不关闭链路不该有未捕获异常：' + errs.join(' | '))
 })
 
+// =====================================================================================
+// 2026-12-17（用户拍板「本轮直接修」）：3D 桌面「悬浮放大的名字抢占相邻格点击」
+//
+// 缺陷：3D 棋子组里的名字 Sprite 也参与射线拾取；悬浮时名字放大到 ×2，长名字伸到相邻格上方，
+// 点那一格时射线先碰到名字 → 被当成点了这枚棋子（移动模式选目标格 / 技能选释放点 / 右键查格都被抢）。
+// 修复：名字与气泡 Sprite 打 `pickPassThrough` 标记，`firstTokenHit` 跳过展示物（见 `tokenPick.ts`）。
+//
+// 真浏览器判据（3D）：
+//   ① 夹具：行动者「甲」在 (1,1)，旁观者长名字「悬浮长名旁观者」在 (1,2)；进入移动模式。
+//   ② 悬停旁观者棋子本体 → data-token-fx 的 hoveredId = 旁观者，且 hover 走到 1（名字确实放大到 ×2，没被顺手关掉）。
+//   ③ 鼠标移到相邻空格 (1,0) 的格心（放大后的长名字正盖着它）：hoveredId 不得再是旁观者（名字不再拦截拾取）。
+//   ④ 在 (1,0) 格心点击 → 出现路径确认条（本次移动），说明这次点击落到了格子而不是被名字抢成「选了旁观者」。
+//   ⑤ 取消后无未捕获异常。
+// =====================================================================================
+await check('2026-12-17 3D 悬浮名字不抢占拾取：悬浮放大的长名字不再挡住相邻格点击与悬浮，点击落到格子（出现路径确认条）', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+  const suffix = Date.now().toString().slice(-6)
+  const rows = 3
+  const cols = 3
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: `B176拾取剧本_${suffix}`,
+    chapterName: `B176拾取章节_${suffix}`,
+    campaignName: `B176拾取战役_${suffix}`,
+    mapName: `B176拾取地图_${suffix}`,
+    rowCount: rows,
+    colCount: cols
+  })
+  must(!!fresh.campaignId && !!fresh.mapId, `B176 夹具 / 3×3 图应已建好：${JSON.stringify(fresh)}`)
+  const campaignId = fresh.campaignId
+  const numbers = { strength: 2, constitution: 2, spirit: 2, agility: 4, charm: 0 }
+  const actorNpcId = await b31CreateNpc('甲', numbers)
+  const actorCcId = await b31PlaceCard(page, campaignId, actorNpcId, 'B176 行动者')
+  // 长名字：悬浮放大到 ×2 后横向宽度足以盖到相邻格上方（缺陷复现时的名字量级）
+  const otherNpcId = await b31CreateNpc('悬浮长名旁观者乙', numbers)
+  const otherCcId = await b31PlaceCard(page, campaignId, otherNpcId, 'B176 旁观者')
+  for (const [npcId, rowNo, colNo] of [
+    [actorNpcId, 1, 1],
+    [otherNpcId, 1, 2]
+  ]) {
+    const placed = await apiProbe(page, `/api/characters/${npcId}/position`, 'PUT', {
+      mapId: fresh.mapId,
+      rowNo,
+      colNo
+    })
+    must(
+      placed.status === 200 && placed.body?.code === 0,
+      `B176：放位 (${rowNo},${colNo}) 应成功：` + placed.status + '/' + JSON.stringify(placed.body)
+    )
+  }
+  await b113MakeCurrent(campaignId, actorCcId, 'B176 行动者')
+
+  await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  const canvas = page.locator('[data-testid="campaign-board-3d"]')
+  await canvas.waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(1800)
+  const readFx = async () => {
+    const fx = await canvas.getAttribute('data-token-fx')
+    must(typeof fx === 'string' && fx !== '', 'B176：应有 data-token-fx 标尺：' + fx)
+    const p = fx.split(',')
+    return { hoveredId: p[0], hover: Number(p[1]) }
+  }
+
+  // 进入移动模式（行动者「甲」可移动）
+  await page.locator('[data-testid="board-move-button"]').click()
+  await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  const centers = await b79Wait3dCellCenters(canvas, rows, cols)
+
+  // ② 悬停旁观者棋子本体（(1,2) 格心）→ 过渡到 hover=1（名字放大到 ×2 仍然生效）
+  await canvas.hover({ position: b79CellCenter(centers, cols, 1, 2) })
+  await page.waitForFunction(
+    (id) => {
+      const fx = document.querySelector('[data-testid="campaign-board-3d"]')?.getAttribute('data-token-fx') ?? ''
+      const p = fx.split(',')
+      return p[0] === id && Number(p[1]) >= 0.999
+    },
+    otherCcId,
+    { timeout: 5000 }
+  )
+  const enlarged = await readFx()
+  must(enlarged.hoveredId === otherCcId && enlarged.hover >= 0.999, 'B176：悬浮应仍把旁观者名字放大到 ×2：' + JSON.stringify(enlarged))
+
+  // ③ 鼠标移到相邻空格 (1,0) 的格心——放大后的长名字盖着这里：hoveredId 不得再是旁观者
+  const neighbor = b79CellCenter(centers, cols, 1, 0)
+  await canvas.hover({ position: neighbor })
+  await page.waitForTimeout(400)
+  const onNeighbor = await readFx()
+  must(
+    onNeighbor.hoveredId !== otherCcId,
+    `B176：名字放大后盖住邻格，不得再把邻格上方的悬浮判成旁观者棋子（应先 step 到棋子本体/底座才命中）：${JSON.stringify(onNeighbor)}`
+  )
+
+  // ④ 在 (1,0) 格心点击：应落到格子 → 出现路径确认条（缺陷时这次点击被名字抢成「点了旁观者」，只有占用提示、无确认条）
+  await canvas.click({ position: neighbor })
+  const confirmBar = page.locator('[data-testid="board-path-confirm-bar"]')
+  await confirmBar.waitFor({ state: 'visible', timeout: 5000 })
+  const preview = ((await page.locator('[data-testid="board-path-preview"]').innerText()) ?? '').replace(/\s+/g, ' ').trim()
+  must(preview.includes('本次移动'), 'B176：邻格点击应给出移动路径预览：实际「' + preview + '」')
+  await page.screenshot({ path: path.join(OUT, '176-long-name-pick-fixed.png') })
+  await page.locator('[data-testid="board-path-cancel"]').click()
+
+  // 离开画布：hover 复原（名字照常缩回）
+  await page.mouse.move(5, 5)
+  await page.waitForTimeout(500)
+  const away = await readFx()
+  must(away.hoveredId === '-' && away.hover === 0, 'B176：离开后悬浮态应复原：' + JSON.stringify(away))
+
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'B176 拾取链路不该有未捕获异常：' + errs.join(' | '))
+})
+
 await aiStub.close()
 
 await browser.close()

@@ -12,6 +12,7 @@ import { dict } from '../../stores/dict'
 import { wrapSpeechBubbleText } from './speechBubbleText'
 import { cellImages } from '../../stores/cellImages'
 import { decodeVision } from './visionFog'
+import { firstTokenHit, PICK_PASS_THROUGH } from './tokenPick'
 /** 移动动画（第一层）。 */
 /** 移动动画（第一层）。 */
 import { movePose, beatIndexAt, lerpPoint, formatMovePose, DEFAULT_STEP_MS } from './moveMotion'
@@ -1234,7 +1235,8 @@ function rebuildScene(): void {
       group.add(tRing)
     }
 
-    // 名字（Canvas 贴图 → Sprite；不引字体加载器）
+    // 名字（Canvas 贴图 → Sprite；不引字体加载器）。2026-12-17：`pickPassThrough` 已由
+    // `buildLabelSprite` 打上（展示物不参与射线拾取，见 `tokenPick.ts#firstTokenHit`）。
     const label = buildLabelSprite(THREE_, token.characterName ?? token.characterId)
     label.position.y = LABEL_CENTER_Y
     group.add(label)
@@ -1258,6 +1260,7 @@ function rebuildScene(): void {
     if (bubbleText !== '') {
       const bubble = buildSpeechBubbleSprite(THREE_, bubbleText)
       bubble.position.y = LABEL_CENTER_Y + SPEECH_BUBBLE_LIFT
+      // 2026-12-17：气泡同样不参与拾取（`buildSpeechBubbleSprite` 已打 `pickPassThrough`）
       group.add(bubble)
     }
 
@@ -1438,6 +1441,8 @@ function buildLabelSprite(
   sprite.scale.set(baseX, baseY, 1)
   sprite.userData.baseScaleX = baseX
   sprite.userData.baseScaleY = baseY
+  // 2026-12-17：名字是展示物，不参与射线拾取（悬浮放大到 ×2 时不得抢邻格的点击；见 tokenPick.ts）
+  sprite.userData[PICK_PASS_THROUGH] = true
   return sprite
 }
 
@@ -1528,6 +1533,8 @@ function buildSpeechBubbleSprite(
     canvas.height * SPEECH_BUBBLE_BASE_SCALE,
     1
   )
+  // 2026-12-17：气泡同样是展示物，不参与射线拾取（见 tokenPick.ts）
+  sprite.userData[PICK_PASS_THROUGH] = true
   return sprite
 }
 
@@ -1802,21 +1809,7 @@ function onPointerMove(event: PointerEvent): void {
  * 返工（用户 2026-11-01）：角色模型删掉之后，**立绘平面与脚下底座都是棋子本体的一部分**，
  * 它们都挂了 `campaignCharacterId`，所以这里**不再过滤任何命中**，沿父链向上找即可。
  */
-function firstTokenHit(
-  hits: Array<{ object: import('three').Object3D; distance: number }>
-): string | null {
-  for (const hit of hits) {
-    let node: import('three').Object3D | null = hit.object
-    while (node && !node.userData.campaignCharacterId) {
-      node = node.parent
-    }
-    const id = node?.userData.campaignCharacterId
-    if (typeof id === 'string') {
-      return id
-    }
-  }
-  return null
-}
+
 
 /**
  * 鼠标悬浮棋子时把它的名字放大：默认字号调小避免压住棋盘，
