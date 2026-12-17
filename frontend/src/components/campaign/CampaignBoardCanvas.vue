@@ -12,6 +12,7 @@ import type {
 import type { PathStep } from '../../views/campaign/boardLogic'
 import { wrapSpeechBubbleText } from './speechBubbleText'
 import { decodeVision } from './visionFog'
+import { movePose, beatIndexAt, lerpPoint, formatMovePose, DEFAULT_STEP_MS } from './moveMotion'
 
 /**
  * 战役桌面的 **2.5D 等距 canvas**（`docs/接口契约.md` **§54.10**）。
@@ -1018,13 +1019,13 @@ function draw(): void {
     .filter((token) => fog.isVisible(token.rowNo, token.colNo))
     .sort((a, b) => a.rowNo + a.colNo - (b.rowNo + b.colNo))
   for (const token of tokens) {
-    // 移动动画中的棋子按插值坐标画（；其余棋子仍在自己的格心）
+    // 移动动画中的棋子按插值坐标与姿态画（；其余棋子仍在自己的格心）
     const { x, y } = tokenCenterForDraw(token)
     if (!visible(x, y, elevation.value)) {
       continue
     }
-    const onBuilding = buildingIndex.value.has(token.rowNo + ':' + token.colNo)
-    drawToken(ctx, token, x, y - (onBuilding ? elevation.value : 0))
+    const lift = tokenElevationForDraw(token)
+    drawToken(ctx, token, x, y - lift, tokenMotionForDraw(token))
   }
 
   // ---- 8) 头顶对话气泡（批次 147 / 契约 §139）：单独一轮、按 y 排序，画在所有棋子之后 ----
@@ -1153,12 +1154,68 @@ function drawEntranceMark(ctx: CanvasRenderingContext2D, cx: number, cy: number)
   }
 }
 
-/** 一枚棋子：地面影 + 圆形棋子 + 名字（当前行动者加光环，目标角色加紫色环）。 */
+/**
+ * 一枚棋子的移动姿态（第一层动效：上跳 + 起落屈伸）。不在动画中 → 返回中性姿态。
+ *
+ * `hopPx` 把共享时间轴里的「格」换算成屏幕像素：2D 没有透视，一格在水平方向的投影像素
+ * ≈ `2 × halfW`，所以竖向抬高也按这个比例（与 3D 里「0.12 格世界单位」同一量级）。
+ */
+interface TokenMotion {
+  hopPx: number
+  scaleX: number
+  scaleY: number
+}
+
+const NEUTRAL_MOTION: TokenMotion = { hopPx: 0, scaleX: 1, scaleY: 1 }
+
+function tokenMotionForDraw(token: BoardCanvasToken): TokenMotion {
+  const anim = moveAnimation
+  if (!anim || anim.campaignCharacterId !== token.campaignCharacterId) {
+    return NEUTRAL_MOTION
+  }
+  const total = anim.path.length
+  if (total === 0) {
+    return NEUTRAL_MOTION
+  }
+  const pose = movePose(nowMs() - anim.startedAt, total, moveMsPerCell)
+  return {
+    hopPx: pose.hopCells * halfW.value * 2,
+    scaleX: pose.liftScaleX,
+    scaleY: pose.liftScaleY
+  }
+}
+
+/**
+ * 动画中的棋子当前「脚下抬高量」（像素）：从起点格的建筑抬高量线性过渡到终点格的。
+ * 站在建筑格上时整组抬到顶面（与 3D 版 `tokenBaseY` 同口径），经过建筑格的格子也不穿模。
+ */
+function tokenElevationForDraw(token: BoardCanvasToken): number {
+  const anim = moveAnimation
+  if (!anim || anim.campaignCharacterId !== token.campaignCharacterId || anim.path.length === 0) {
+    return buildingIndex.value.has(token.rowNo + ':' + token.colNo) ? elevation.value : 0
+  }
+  const pose = movePose(nowMs() - anim.startedAt, anim.path.length, moveMsPerCell)
+  const index = beatIndexAt(pose.beats, anim.path.length)
+  const step = anim.path[index]
+  const prevRow = index === 0 ? anim.fromRow : anim.path[index - 1].rowNo
+  const prevCol = index === 0 ? anim.fromCol : anim.path[index - 1].colNo
+  const fromLift = buildingIndex.value.has(prevRow + ':' + prevCol) ? elevation.value : 0
+  const toLift = buildingIndex.value.has(step.rowNo + ':' + step.colNo) ? elevation.value : 0
+  return fromLift + (toLift - fromLift) * pose.travel
+}
+
+/**
+ * 一枚棋子：地面影 + 圆形棋子 + 名字（当前行动者加光环，目标角色加紫色环）。
+ *
+ * `motion` 是第一层移动动效的姿态：`hopPx` 让棋子与名字整体上移，`scaleX/Y` 以棋子
+ * 底边中点为轴做压扁 / 回弹（地面影不跟着缩放，这样「离地」才看得出来）。
+ */
 function drawToken(
   ctx: CanvasRenderingContext2D,
   token: BoardCanvasToken,
   cx: number,
-  cy: number
+  cy: number,
+  motion: TokenMotion = NEUTRAL_MOTION
 ): void {
   const hw = halfW.value
   const hh = halfH.value
@@ -1166,7 +1223,7 @@ function drawToken(
   // 批次 168 第 3 条：名字只给常驻集合（当前行动者 / 顺序选中）画；其余棋子默认不显示名字
   const showName = props.nameVisibleIds.includes(token.campaignCharacterId)
   const baseY = cy - Math.round(hh * 0.2)
-  const tokenY = baseY - radius * 0.9
+  const tokenY = baseY - radius * 0.9 - motion.hopPx
 
   // 地面影
   ctx.fillStyle = 'rgba(15, 23, 42, 0.18)'
@@ -1194,6 +1251,12 @@ function drawToken(
   }
 
   // 棋子本体（玩家角色方形、NPC 圆形：不只靠颜色区分）
+  // 屈伸以「棋子底边中点」为轴：压扁时底边贴地、上沿下沉，不会浮在半空。
+  const footY = tokenY + radius
+  ctx.save()
+  ctx.translate(cx, footY)
+  ctx.scale(motion.scaleX, motion.scaleY)
+  ctx.translate(-cx, -footY)
   ctx.fillStyle = tokenColor(token)
   ctx.globalAlpha = token.isMine || token.isCurrent ? 1 : 0.82
   ctx.beginPath()
@@ -1208,6 +1271,7 @@ function drawToken(
   ctx.strokeStyle = token.isCurrent ? '#b45309' : 'rgba(15, 23, 42, 0.75)'
   ctx.lineWidth = Math.max(1, Math.round(radius / 5))
   ctx.stroke()
+  ctx.restore()
 
   // 名字：halfW 太小就不画（4 万格的小图标下名字只会糊成一片）；批次 168 第 3 条：仅常驻集合显示
   if (showName && halfW.value >= 8) {
@@ -1216,6 +1280,7 @@ function drawToken(
     ctx.font = `${token.isCurrent ? '600 ' : ''}${fontSize}px sans-serif`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'top'
+    // 名字跟着棋子一起上跳（用已含 hop 的 tokenY），但不随棋子压扁变形
     const labelY = tokenY + radius + 2
     ctx.lineWidth = 3
     ctx.strokeStyle = LABEL_HALO
@@ -1255,9 +1320,9 @@ function drawSpeechBubbles(
     if (raw === '') {
       continue
     }
-    const onBuilding = buildingIndex.value.has(token.rowNo + ':' + token.colNo)
+    // 气泡跟着棋子走：建筑抬高量与上跳动效都用与棋子本体同一份计算，小尾巴始终指向棋子
     const x = pos.x
-    const y = pos.y - (onBuilding ? elevation.value : 0)
+    const y = pos.y - tokenElevationForDraw(token) - tokenMotionForDraw(token).hopPx
     // 可视判据由调用方传进来：visible 是绘制函数里的局部闭包（绑定本帧的可视窗口），
     // 这里没有它的作用域，自己重算一份必然与地面 / 棋子对不上。
     if (!inside(x, y, elevation.value)) {
@@ -1325,8 +1390,8 @@ function drawSpeechBubbles(
 
 // ---------- 移动动画（契约 §59.1 第 4 条）----------
 
-/** 每格约 150ms（用户口径 120~180ms/格）。 */
-const MOVE_MS_PER_CELL = 150
+/** 每格约 150ms（用户口径 120~180ms/格；与 3D 版共用 `DEFAULT_STEP_MS`）。 */
+const MOVE_MS_PER_CELL = DEFAULT_STEP_MS
 
 interface MoveAnimation {
   campaignCharacterId: string
@@ -1347,12 +1412,22 @@ let animRafId = 0
 /** 是否正在播移动动画（模板上的 `data-animating`：验证脚本 / 冒烟据此判「动画真的在跑」）。 */
 const animating = ref(false)
 
+/**
+ * 当前帧的移动姿态（模板上的 `data-move-pose`：`fraction,travel,hopCells,liftScaleY`）；
+ * 不在动画中为 `null`（属性消失）。与 3D 版同一格式，给真浏览器判据一条可判读据。
+ */
+const movePoseText = ref<string | null>(null)
+
 function nowMs(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now()
 }
 
 /**
- * 动画中的棋子当前位置：沿路径线性插值（每格 `moveMsPerCell`）。
+ * 动画中的棋子当前位置：沿路径插值（每格 `moveMsPerCell`）。
+ *
+ * 水平进度与 3D 共用 `moveMotion.ts` 的 `movePose`：每格蓄力时原地不动，腾空段 smoothstep
+ * 缓入缓出，落地时已停在格心。垂直的「上跳 / 压扁」由 `tokenMotionForDraw` 另给，因为那是
+ * 像素量，要按 `halfW` 换算。
  *
  * 为什么在 draw 里算而不是缓存坐标：2D 版是按需重绘（滚动 / 缩放都会重画），
  * 坐标一旦缓存就会在重绘后错位；每一帧用「已过时间」反算，重绘多少次都是同一位置。
@@ -1366,16 +1441,14 @@ function tokenCenterForDraw(token: BoardCanvasToken): { x: number; y: number } {
   if (total === 0) {
     return centerOf(token.rowNo, token.colNo)
   }
-  const elapsed = nowMs() - anim.startedAt
-  const progress = Math.min(total, elapsed / Math.max(1, moveMsPerCell))
-  const index = Math.min(total - 1, Math.max(0, Math.floor(progress)))
-  const fraction = progress >= total ? 1 : Math.min(1, progress - index)
+  const pose = movePose(nowMs() - anim.startedAt, total, moveMsPerCell)
+  const index = beatIndexAt(pose.beats, total)
   const step = anim.path[index]
   const fromRow = index === 0 ? anim.fromRow : anim.path[index - 1].rowNo
   const fromCol = index === 0 ? anim.fromCol : anim.path[index - 1].colNo
   const from = centerOf(fromRow, fromCol)
   const to = centerOf(step.rowNo, step.colNo)
-  return { x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction }
+  return lerpPoint(from.x, from.y, to.x, to.y, pose.travel)
 }
 
 /**
@@ -1396,6 +1469,7 @@ function playMovePath(
   finishMoveAnimation()
   moveMsPerCell = Math.max(1, msPerCell)
   animating.value = true
+  movePoseText.value = formatMovePose(movePose(0, path.length, moveMsPerCell))
   return new Promise<void>((resolve) => {
     moveAnimation = {
       campaignCharacterId,
@@ -1412,6 +1486,16 @@ function playMovePath(
   })
 }
 
+/** 把 `elapsed` 时刻的姿态写进画布标尺（动画中才有值）。 */
+function publishMovePose(elapsedMs: number): void {
+  const anim = moveAnimation
+  if (!anim || anim.done) {
+    movePoseText.value = null
+    return
+  }
+  movePoseText.value = formatMovePose(movePose(elapsedMs, anim.path.length, moveMsPerCell))
+}
+
 /** 动画帧：重画 + 判结束；结束时兑现 Promise 但**保留终帧**（等 props 真值到位再清）。 */
 function animTick(): void {
   animRafId = 0
@@ -1421,12 +1505,15 @@ function animTick(): void {
   }
   draw()
   const total = anim.path.length
-  if (nowMs() - anim.startedAt >= total * Math.max(1, moveMsPerCell)) {
+  const elapsed = nowMs() - anim.startedAt
+  if (elapsed >= total * Math.max(1, moveMsPerCell)) {
     anim.done = true
     animating.value = false
+    movePoseText.value = null
     anim.resolve()
     return
   }
+  publishMovePose(elapsed)
   animRafId = requestAnimationFrame(animTick)
 }
 
@@ -1438,6 +1525,7 @@ function finishMoveAnimation(): void {
   const anim = moveAnimation
   moveAnimation = null
   animating.value = false
+  movePoseText.value = null
   anim.resolve()
 }
 
@@ -1725,6 +1813,7 @@ defineExpose({
         :data-scale="Math.round(layoutScale * 1e6) / 1e6"
         :data-busy="busy ? '1' : '0'"
         :data-animating="animating ? '1' : '0'"
+        :data-move-pose="movePoseText ?? undefined"
         @click="onClick"
         @contextmenu="onContextMenu"
       />

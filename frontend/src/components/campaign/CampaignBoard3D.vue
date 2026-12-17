@@ -12,6 +12,7 @@ import { dict } from '../../stores/dict'
 import { wrapSpeechBubbleText } from './speechBubbleText'
 import { cellImages } from '../../stores/cellImages'
 import { decodeVision } from './visionFog'
+import { movePose, beatIndexAt, lerpPoint, formatMovePose, DEFAULT_STEP_MS } from './moveMotion'
 
 /**
  * 战役桌面的 **3D 渲染层**（契约 §56.2）。
@@ -196,6 +197,19 @@ let needsRender = true
 let cellPickers: import('three').Mesh[] = []
 /** 角色网格：`campaignCharacterId` → 网格（点击时反查）。 */
 const tokenMeshes = new Map<string, import('three').Object3D>()
+
+/**
+ * 当前场景里「是建筑格」的集合（`row:col`）。
+ *
+ * `rebuildScene` 里填、移动动画里读：棋子站在建筑顶面时落点要抬高（`tokenBaseY`），
+ * 逐格移动经过建筑格时同样按目标格的高度走，不能写死一个地面高度。
+ */
+let buildingCellKeys = new Set<string>()
+
+/** 棋子脚下底座的落点高度：地面上是底座厚度一半，建筑格上再加建筑顶面高度。 */
+function tokenBaseY(rowNo: number, colNo: number): number {
+  return BASE_DISC_THICKNESS / 2 + (buildingCellKeys.has(rowNo + ':' + colNo) ? BUILDING_TOP_Y : 0)
+}
 
 /**
  * 立绘平面：`campaignCharacterId` → 平面网格。
@@ -1026,7 +1040,7 @@ function rebuildScene(): void {
   }
 
   // 建筑格集合（批次 123）：棋子站在这些格上时要抬到建筑顶面，否则会被方块挡住。
-  const buildingCellKeys = new Set<string>()
+  buildingCellKeys = new Set<string>()
   for (const building of props.buildings ?? []) {
     for (const cell of building.cells ?? []) {
       buildingCellKeys.add(cell.rowNo + ':' + cell.colNo)
@@ -1954,8 +1968,8 @@ function onContextMenu(event: MouseEvent): void {
 
 // ---------- 移动动画（契约 §59.1 第 4 条）----------
 
-/** 每格约 150ms：用户要求「120~180ms/格」，取中值。 */
-const MOVE_MS_PER_CELL = 150
+/** 每格约 150ms：用户要求「120~180ms/格」，取中值（与 2D 版共用 `DEFAULT_STEP_MS`）。 */
+const MOVE_MS_PER_CELL = DEFAULT_STEP_MS
 
 interface MoveAnimation {
   campaignCharacterId: string
@@ -1965,6 +1979,8 @@ interface MoveAnimation {
   /** 目标路径（不含起点；最后一项 = 终点）。 */
   path: PathStep[]
   startedAt: number
+  /** 每格时长（毫秒，调用方给的第三参数或默认值）。 */
+  msPerCell: number
   resolve: () => void
 }
 
@@ -1972,6 +1988,12 @@ let moveAnimation: MoveAnimation | null = null
 
 /** 是否正在播移动动画（模板上的 `data-animating`：验证脚本 / 冒烟据此判「动画真的在跑」）。 */
 const animating = ref(false)
+
+/**
+ * 当前帧的移动姿态（模板上的 `data-move-pose`：`fraction,travel,hopCells,liftScaleY`）。
+ * 动画中每帧更新、结束时清空（属性随之消失）。只给验证脚本一条可判读据，不参与渲染。
+ */
+const movePoseText = ref<string | null>(null)
 
 /**
  * 已挂上的立绘平面数量（：模板上的 `data-portrait-count`，给冒烟一条**可判的读据**）。
@@ -2019,23 +2041,27 @@ function playMovePath(
       fromCol: token.colNo,
       path: path.map((step) => ({ rowNo: step.rowNo, colNo: step.colNo })),
       startedAt: nowMs(),
+      msPerCell: Math.max(1, msPerCell),
       resolve
     }
-    // 让每格的时长跟随调用方（默认 150ms）
-    moveAnimationMsPerCell = Math.max(1, msPerCell)
     animating.value = true
     needsRender = true
   })
 }
 
-/** 当前动画的每格时长（`playMovePath` 的第三个参数；默认 `MOVE_MS_PER_CELL`）。 */
-let moveAnimationMsPerCell = MOVE_MS_PER_CELL
-
 function nowMs(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now()
 }
 
-/** 把动画推进到当前时刻（不渲染；由 {@link tick} 每帧调用）。 */
+/**
+ * 把动画推进到当前时刻（不渲染；由 {@link tick} 每帧调用）。
+ *
+ * 姿态来自共享纯函数 `movePose`（`moveMotion.ts`）：每格三段——原地蓄力 → 腾空跨格（水平
+ * 缓入缓出 + 向上抛物线）→ 落地压扁回弹。这里只把姿态画到棋子上：
+ * - 位置：`x/z` 沿路径插值；`y` = 该格的落点高度 + 上跳高度（经过建筑格不穿模）；
+ * - 缩放：棋子组的竖向 / 横向缩放（底座与立绘一起动；名字与气泡因为挂在组上跟着走）；
+ * - 水平：棋子不旋转，避免立绘平面被歪着看。
+ */
 function updateMoveAnimation(): void {
   if (!moveAnimation) {
     return
@@ -2047,24 +2073,24 @@ function updateMoveAnimation(): void {
     return
   }
   const elapsed = nowMs() - anim.startedAt
-  const segmentMs = Math.max(1, moveAnimationMsPerCell)
-  const totalSegments = anim.path.length
-  const progress = Math.min(totalSegments, elapsed / segmentMs)
-  const index = Math.min(totalSegments - 1, Math.max(0, Math.floor(progress)))
-  const frac = progress >= totalSegments ? 1 : Math.min(1, progress - index)
-  const step = anim.path[index]
-  const fromRow = index === 0 ? anim.fromRow : anim.path[index - 1].rowNo
-  const fromCol = index === 0 ? anim.fromCol : anim.path[index - 1].colNo
-  const x = worldX(fromCol) + (worldX(step.colNo) - worldX(fromCol)) * frac
-  const z = worldZ(fromRow) + (worldZ(step.rowNo) - worldZ(fromRow)) * frac
-  group.position.set(x, 0.16, z)
-  needsRender = true
-  if (progress >= totalSegments) {
+  const pose = movePose(elapsed, anim.path.length, anim.msPerCell)
+  if (pose.beats >= anim.path.length) {
     finishMoveAnimation()
+    return
   }
+  const index = beatIndexAt(pose.beats, anim.path.length)
+  const step = anim.path[index]
+  const prevRow = index === 0 ? anim.fromRow : anim.path[index - 1].rowNo
+  const prevCol = index === 0 ? anim.fromCol : anim.path[index - 1].colNo
+  const from = lerpPoint(worldX(prevCol), worldZ(prevRow), worldX(step.colNo), worldZ(step.rowNo), pose.travel)
+  const baseY = tokenBaseY(prevRow, prevCol) + (tokenBaseY(step.rowNo, step.colNo) - tokenBaseY(prevRow, prevCol)) * pose.travel
+  group.position.set(from.x, baseY + pose.hopCells, from.y)
+  group.scale.set(pose.liftScaleX, pose.liftScaleY, pose.liftScaleX)
+  movePoseText.value = formatMovePose(pose)
+  needsRender = true
 }
 
-/** 收尾：棋子落到终点、兑现 Promise。 */
+/** 收尾：棋子落到终点、清掉动画缩放、兑现 Promise。 */
 function finishMoveAnimation(): void {
   if (!moveAnimation) {
     return
@@ -2074,9 +2100,11 @@ function finishMoveAnimation(): void {
   const group = tokenMeshes.get(anim.campaignCharacterId)
   const last = anim.path[anim.path.length - 1]
   if (group && last) {
-    group.position.set(worldX(last.colNo), 0.16, worldZ(last.rowNo))
+    group.position.set(worldX(last.colNo), tokenBaseY(last.rowNo, last.colNo), worldZ(last.rowNo))
+    group.scale.set(1, 1, 1)
   }
   animating.value = false
+  movePoseText.value = null
   needsRender = true
   anim.resolve()
 }
@@ -2268,6 +2296,7 @@ defineExpose({
       :data-effect-count="(effectCells ?? []).length"
       :data-path-count="path.length"
       :data-animating="animating ? '1' : '0'"
+      :data-move-pose="movePoseText ?? undefined"
       :data-portrait-count="portraitPlaneCount"
       :data-visible-label-count="visibleLabelCount"
       :data-entrance-count="entranceCount"

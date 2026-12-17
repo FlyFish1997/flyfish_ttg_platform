@@ -28899,6 +28899,195 @@ await check('2026-12-15 掷骰动画：攻击后弹出复古 d20，数字与回�
   await page.locator('[data-testid="dice-overlay"]').waitFor({ state: 'hidden', timeout: 10000 })
 })
 
+// =====================================================================================
+// 战役桌面角色移动动效 · 第一层（缓入缓出 + 上跳 + 起落屈伸）
+//
+// 真浏览器判据（3D 与 2D 各一遍）：
+//   ① 确认移动后画布公布 data-animating=1，且 data-move-pose 在动画期间被多次刷新；
+//   ② 姿态采样里出现「上跳 > 0」「压扁 < 1」「拉伸 > 1」——三种动效真的在跑，不是匀速滑行；
+//   ③ 缓入缓出：腾空早段 travel 落后于拍内进度 fraction，晚段反超（匀速时两者恒等）；
+//   ④ 动画结束后 data-animating 回到 0、data-move-pose 被移除；棋子真值落到请求的终点格；
+//   ⑤ 全程零未捕获异常。
+//
+// 用自带的 3×3 战役与两张 NPC（不动验收库）；先在 3D 默认渲染器跑，再用 ?renderer=2d 跑回退版。
+// =====================================================================================
+async function b174MoveMotionOnce(rendererTag) {
+  const suffix = Date.now().toString().slice(-6) + rendererTag
+  const rows = 3
+  const cols = 3
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: `B174动效剧本_${suffix}`,
+    chapterName: `B174动效章节_${suffix}`,
+    campaignName: `B174动效战役_${suffix}`,
+    mapName: `B174动效地图_${suffix}`,
+    rowCount: rows,
+    colCount: cols
+  })
+  must(!!fresh.campaignId && !!fresh.mapId, `B174 夹具 / 3×3 图应已建好：${JSON.stringify(fresh)}`)
+  const campaignId = fresh.campaignId
+  // 五项合计 10 = 等级 0 的建卡额度（多于 10 会 40010）；体力上限 = 等级×2 + 敏捷 = 4，够走 2 格
+  const numbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+  const npcId = await b31CreateNpc(`B174动效NPC_${suffix}`, numbers)
+  const ccId = await b31PlaceCard(page, campaignId, npcId, 'B174 动效棋子')
+  const positioned = await apiProbe(page, `/api/characters/${npcId}/position`, 'PUT', {
+    mapId: fresh.mapId,
+    rowNo: 0,
+    colNo: 0
+  })
+  must(
+    positioned.status === 200 && positioned.body?.code === 0,
+    'B174：把 NPC 放到 (0,0) 应成功：' + positioned.status + '/' + JSON.stringify(positioned.body)
+  )
+  await b113MakeCurrent(campaignId, ccId, 'B174 动效棋子')
+
+  const q = rendererTag === '2d' ? '?renderer=2d' : ''
+  await page.goto(`${BASE}/campaigns/${campaignId}${q}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  const canvasLoc = page.locator(
+    rendererTag === '2d' ? '[data-testid="campaign-board-canvas"]' : '[data-testid="campaign-board-3d"]'
+  )
+  await canvasLoc.waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(1500)
+
+  await page.locator('[data-testid="board-move-button"]').click()
+  await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  // 目的格 (0,2)：沿顶边走两格（(0,0)→(0,1)→(0,2)），90ms/格 放慢以便在同一帧循环里采到姿态
+  if (rendererTag === '2d') {
+    const geo = await b76Canvas2d(rows, cols, 1)
+    await geo.canvas.click({ position: b76CellPoint(geo, 0, 2) })
+  } else {
+    const centers = await b79Wait3dCellCenters(canvasLoc, rows, cols)
+    await canvasLoc.click({ position: b79CellCenter(centers, cols, 0, 2) })
+  }
+  await page.locator('[data-testid="board-path-confirm-bar"]').waitFor({ state: 'visible', timeout: 15000 })
+
+  // 在页面内装一个 rAF 采样器：每次读到 data-animating / data-move-pose 都记一笔（带 hrtime）
+  await page.evaluate(() => {
+    const el = document.querySelector(
+      '[data-testid="campaign-board-3d"], [data-testid="campaign-board-canvas"]'
+    )
+    const samples = []
+    const rec = {
+      samples,
+      stop: false,
+      tick: () => {
+        if (rec.stop || !el) return
+        const pose = el.getAttribute('data-move-pose')
+        const anim = el.getAttribute('data-animating')
+        samples.push({ t: performance.now(), anim, pose })
+        requestAnimationFrame(rec.tick)
+      }
+    }
+    window.__b174Rec = rec
+    rec.tick()
+  })
+
+  const actionPath = `/api/campaigns/${campaignId}/actions`
+  const moveRespPromise = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === actionPath,
+    { timeout: 25000 }
+  )
+  await page.locator('[data-testid="board-path-confirm"]').click()
+  const moveResp = await moveRespPromise
+  const moveBody = await moveResp.json()
+  must(
+    moveResp.status() === 200 && moveBody?.code === 0,
+    'B174：确认移动应成功：' + moveResp.status() + '/' + JSON.stringify(moveBody)
+  )
+  const payload = moveResp.request().postDataJSON() ?? {}
+  must(
+    Array.isArray(payload.pathCells) && payload.pathCells.length === 2,
+    'B174：本次路径应为 2 格：' + JSON.stringify(payload.pathCells)
+  )
+
+  // 等动画真正开播（data-animating=1），再等它收尾（回到 0 且 pose 属性被移除）
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector(
+        '[data-testid="campaign-board-3d"], [data-testid="campaign-board-canvas"]'
+      )
+      return !!el && el.getAttribute('data-animating') === '1' && el.hasAttribute('data-move-pose')
+    },
+    undefined,
+    { timeout: 8000 }
+  )
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector(
+        '[data-testid="campaign-board-3d"], [data-testid="campaign-board-canvas"]'
+      )
+      return !!el && el.getAttribute('data-animating') === '0' && !el.hasAttribute('data-move-pose')
+    },
+    undefined,
+    { timeout: 8000 }
+  )
+  await page.evaluate(() => {
+    if (window.__b174Rec) window.__b174Rec.stop = true
+  })
+  const samples = await page.evaluate(() => (window.__b174Rec ? window.__b174Rec.samples : []))
+  must(Array.isArray(samples) && samples.length >= 4, 'B174：采样器应采到多帧：' + JSON.stringify(samples?.length))
+
+  const parsed = samples
+    .filter((s) => s.anim === '1' && typeof s.pose === 'string')
+    .map((s) => {
+      const [fraction, travel, hopCells, liftScaleY] = s.pose.split(',').map(Number)
+      return { fraction, travel, hopCells, liftScaleY }
+    })
+    .filter((p) => [p.fraction, p.travel, p.hopCells, p.liftScaleY].every(Number.isFinite))
+  must(parsed.length >= 4, `B174：动画期间应采到 ≥4 个有效姿态：实际 ${parsed.length}（全部样本 ${JSON.stringify(samples)}）`)
+
+  const distinct = new Set(parsed.map((p) => `${p.travel}|${p.hopCells}|${p.liftScaleY}`)).size
+  must(distinct >= 3, `B174：姿态应逐帧变化（不是静止一帧）：不同姿态仅 ${distinct} 种：${JSON.stringify(parsed)}`)
+  must(
+    parsed.some((p) => p.hopCells > 0.01),
+    `B174：腾空段必须有上跳（hopCells > 0）：采样 ${JSON.stringify(parsed)}`
+  )
+  must(
+    parsed.some((p) => p.liftScaleY < 0.96),
+    `B174：蓄力或落地必须出现压扁（liftScaleY < 0.96）：采样 ${JSON.stringify(parsed)}`
+  )
+  must(
+    parsed.some((p) => p.liftScaleY > 1.01),
+    `B174：腾空段应出现轻微拉伸（liftScaleY > 1.01）：采样 ${JSON.stringify(parsed)}`
+  )
+  // 缓入缓出：只看上跳中的帧（腾空段）。早段（fraction 在蓄力后不久）travel 落后于同一时间比例；
+  // 晚段 travel 反超。匀速插值时 travel 恒等于一组随拍重置的 fraction，不会有这两种偏差。
+  const airborne = parsed.filter((p) => p.hopCells > 0)
+  const late = airborne.filter((p) => p.travel > p.fraction + 0.005)
+  must(
+    late.length >= 1,
+    'B174：腾空晚段 travel 应反超拍内进度（缓出的证据）：采样 ' + JSON.stringify(airborne)
+  )
+
+  // 终态：真值落点 = 请求终点 (0,2)
+  const after = await b64Board(campaignId)
+  const me = (after.characters ?? []).find((c) => c.campaignCharacterId === ccId)
+  must(
+    !!me && me.rowNo === 0 && me.colNo === 2,
+    'B174：动画播完、真值刷新后棋子应落在 (0,2)：实际 ' + JSON.stringify(me)
+  )
+  await page.screenshot({ path: path.join(OUT, `174-move-motion-${rendererTag}.png`) })
+  return campaignId
+}
+
+await check('2026-12-17 移动动效第一层（3D）：缓入缓出 + 上跳 + 起落屈伸，终态落到终点格', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+  await b174MoveMotionOnce('3d')
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'B174 3D 动效链路不该有未捕获异常：' + errs.join(' | '))
+})
+
+await check('2026-12-17 移动动效第一层（2D 回退）：同一份时间轴，缓入缓出 + 上跳 + 起落屈伸，终态落到终点格', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+  await b174MoveMotionOnce('2d')
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'B174 2D 动效链路不该有未捕获异常：' + errs.join(' | '))
+})
+
 await aiStub.close()
 
 await browser.close()
