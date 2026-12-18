@@ -18,9 +18,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 保护三件事，缺一条前端就会看到碎图或错图：
  *
  * 1. **码值集合与顺序 = 字典 `MAP_CELL_TYPE`**：响应 `data` 的键按字典 `sortNo` 升序，
- *    八个码值与种子逐字一致。这条防的是「Java 常量表与字典种子各改一半」——那种漂移下
+ *    九个码值与种子逐字一致（含 2026-12-18 追加的 SNOW 雪地）。这条防的是「Java 常量表与字典种子各改一半」——那种漂移下
  *    接口照常 200、图片照常 404，页面上只是少一格或错一格。
- * 2. **八个 URL 都能匿名读出真图**：连着白名单（`DefaultAssets.DEFAULT_FILE_NAMES`）与
+ * 2. **九个 URL 都能匿名读出真图**：连着白名单（`DefaultAssets.DEFAULT_FILE_NAMES`）与
  *    打包资源一起钉住。失败形态与其它默认图完全一样——`iconUrl` 对、库对、响应对，就是碎图。
  * 3. **端点匿名**：`<img src>` 带不上 `Authorization` 头（默认素材通用规则 §25 R6）。
  *
@@ -29,17 +29,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class CellTypeImageFlowTest extends AbstractApiTest {
 
-    /** 八个码值，顺序 = 字典 `MAP_CELL_TYPE` 的 sortNo 1..8（废止 FLOOR / WALL）。 */
+    /** 九个码值，顺序 = 字典 `MAP_CELL_TYPE` 的 sortNo 1..9（废止 FLOOR / WALL；第 9 个 SNOW 雪地）。 */
     private static final List<String> CELL_TYPES = List.of(
-            "GRASS", "SOIL", "STONE", "WOOD", "SWAMP", "WATER", "RUINS", "OBSTACLE");
+            "GRASS", "SOIL", "STONE", "WOOD", "SWAMP", "WATER", "RUINS", "OBSTACLE", "SNOW");
 
-    /** 八张默认底图的文件名（白名单 + 打包资源是否齐全的兜底判据）。 */
+    /** 九张默认底图的文件名（白名单 + 打包资源是否齐全的兜底判据）。 */
     private static final List<String> CELL_TYPE_FILES = List.of(
             "cell-grass.png", "cell-soil.png", "cell-stone.png", "cell-wood.png",
-            "cell-swamp.png", "cell-water.png", "cell-ruins.png", "cell-obstacle.png");
+            "cell-swamp.png", "cell-water.png", "cell-ruins.png", "cell-obstacle.png", "cell-snow.png");
 
     /**
-     * 匿名 `GET /api/assets/defaults/cell-types` → 八个码值到 URL 的映射，顺序 = 字典 sortNo。
+     * 匿名 `GET /api/assets/defaults/cell-types` → 九个码值到 URL 的映射，顺序 = 字典 sortNo。
      *
      * 顺序用 `containsExactly` 的键序列断言，而不是「大小是 8」：前端要靠这个顺序渲染
      * 字典页与调色板，顺序漂了界面就跟着漂，而集合相同会让「大小是 8」蒙混过关。
@@ -77,7 +77,7 @@ class CellTypeImageFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 八张底图**匿名**可读、`image/png`、body 是真图。
+     * 九张底图**匿名**可读、`image/png`、body 是真图。
      *
      * 走真实读路径而不是直接调 `DefaultAssets`：要证明的是「声明的 URL 真的能取到」，
      * 白名单漏加或资源没打包都只有这条路能抓到（`404`）。

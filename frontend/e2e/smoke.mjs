@@ -4654,7 +4654,7 @@ await check(
 // 批次 134 / D158：地图格按类型显示图片（第 134 条）
 //
 // 两层判据，缺一不可：
-//   ① **接口**：`GET /api/assets/defaults/cell-types` 返回 8 个码值（顺序 = 字典 sortNo），
+//   ① **接口**：`GET /api/assets/defaults/cell-types` 返回 9 个码值（顺序 = 字典 sortNo；2026-12-18 追加 SNOW 雪地），
 //      且每张图匿名可取、Content-Type 是 image/png（白名单没漏名字的证据）；
 //   ② **像素**：地图编辑器里一格的平均色必须**落在草地纹理的色域**里，而不是字典色
 //      （字典 GRASS = #67C23A = 103/194/58 是纯色；草地图 32×32 均值 ≈ 67/127/8）。
@@ -4662,22 +4662,22 @@ await check(
 //      ——只断言「有像素」不行：改前的纯色实现同样有像素（批次 130 那条教训）。
 // =====================================================================================
 await check(
-  '批次134+158：地图格按类型显示图片——/api/assets/defaults/cell-types 给 8 个码值且图可匿名取，3D 地图编辑器（WebGL2）载入 8 种格类型贴图并公布格心投影标尺（D158）',
+  '批次134+158：地图格按类型显示图片——/api/assets/defaults/cell-types 给 9 个码值（含雪地）且图可匿名取，3D 地图编辑器（WebGL2）载入 9 种格类型贴图并公布格心投影标尺（D158）',
   async () => {
     await ensureShopSession()
     const before = pageErrors.length
 
-    // ---------- ① 接口：8 个码值 + 顺序 + 图片可匿名取 ----------
+    // ---------- ① 接口：9 个码值 + 顺序 + 图片可匿名取 ----------
     const urlMapProbe = await apiProbe(page, '/api/assets/defaults/cell-types', 'GET')
     must(
       urlMapProbe.status === 200 && urlMapProbe.body?.code === 0,
       `格类型图片地址表应 200/0：实际 ${urlMapProbe.status}/${JSON.stringify(urlMapProbe.body?.code)}`
     )
     const urlMap = urlMapProbe.body.data ?? {}
-    const wantCodes = ['GRASS', 'SOIL', 'STONE', 'WOOD', 'SWAMP', 'WATER', 'RUINS', 'OBSTACLE']
+    const wantCodes = ['GRASS', 'SOIL', 'STONE', 'WOOD', 'SWAMP', 'WATER', 'RUINS', 'OBSTACLE', 'SNOW']
     must(
       JSON.stringify(Object.keys(urlMap)) === JSON.stringify(wantCodes),
-      `地址表的键与顺序应 = 字典 MAP_CELL_TYPE 的 sortNo 1..8：期望 ${JSON.stringify(wantCodes)}，实际 ${JSON.stringify(
+      `地址表的键与顺序应 = 字典 MAP_CELL_TYPE 的 sortNo 1..9：期望 ${JSON.stringify(wantCodes)}，实际 ${JSON.stringify(
         Object.keys(urlMap)
       )}`
     )
@@ -4726,19 +4726,19 @@ await check(
     must(isWebgl2, '3D 地图编辑器应是 WebGL2 canvas（不许退化到 2D 平面）')
 
     // 贴图是异步到货的（store 拉一次 + 解码 + 纹理上传），所以轮询而不是取一次。
-    // 判据 = 字典 8 种格类型全部有贴图（批次 134：8 码值各一张）；缺一张就会在这里跌破 8。
+    // 判据 = 字典 9 种格类型全部有贴图（批次 134：前 8 码值各一张；2026-12-18 追加 SNOW 雪地第 9 张）；缺一张就会在这里跌破 9。
     let textureReady = -1
     const deadline134 = Date.now() + 20000
     while (Date.now() < deadline134) {
       textureReady = (await b158MapEditorStats(page))?.textureReady ?? -1
-      if (textureReady >= 8) {
+      if (textureReady >= 9) {
         break
       }
       await page.waitForTimeout(150)
     }
     must(
-      textureReady >= 8,
-      `3D 地面应按格类型贴图：data-cell-texture-ready 期望 ≥ 8（字典 8 种格类型），实际 ${textureReady}`
+      textureReady >= 9,
+      `3D 地面应按格类型贴图：data-cell-texture-ready 期望 ≥ 9（字典 9 种格类型），实际 ${textureReady}`
     )
     console.log('      [第134条 3D 贴图] ready=' + textureReady)
     await page.screenshot({ path: path.join(OUT, '134-cell-type-image.png') })
@@ -29718,6 +29718,400 @@ await check('2026-12-17 3D 悬浮名字不抢占拾取：悬浮放大的长名�
 
   const errs = pageErrors.slice(before)
   must(errs.length === 0, 'B176 拾取链路不该有未捕获异常：' + errs.join(' | '))
+})
+
+// =====================================================================================
+// D184（契约 §162 / 业务规则 §187）：战役桌面动作反馈 + 队列编排与节流（真浏览器判据）
+//
+// 真浏览器覆盖（自包含夹具：两个 NPC + 行动者装备的武器，全部走真实 HTTP / 界面）：
+//   ① 3D 近战（武器攻击距离 1）：攻击 → 骰子（跳过）→ 动作反馈：
+//      标尺 data-action-fx = `SINGLE_DAMAGE,DASH,...`，文字 `-伤害`；进度逐帧推进（≥3 个不同值）；
+//      播完标尺移除、控制条隐藏、/board 真值扣血与回执一致；零未捕获异常。
+//   ② 3D 远程（武器攻击距离 3）：标尺 motion = BOLT（光弹飞行）；点「加速」按钮切到 ×2；
+//      点「跳过」立即收尾（标尺 / 控制条消失），/board 真值仍已扣血（跳过不影响服务端结果）。
+//   ③ 2D 回退（?renderer=2d）：同一套表演（DASH）；随后点【探索地图】→ 标尺 `EXPLORE,PULSE`、文字「探索」。
+//   ④ prefers-reduced-motion（emulateMedia reducedMotion: reduce）：标尺 reduced=1、motion=NONE、
+//      效果类型 / 结果文字仍在（只跳过位移动画、保留结果提示）。
+// =====================================================================================
+let b184Seq = 0
+
+function b184ActiveCanvasSelector(rendererTag) {
+  return rendererTag === '2d' ? '[data-testid="campaign-board-canvas"]' : '[data-testid="campaign-board-3d"]'
+}
+
+function b184ParseMarker(marker) {
+  must(typeof marker === 'string' && marker !== '', 'D184：画布应公布 data-action-fx 标尺：实际 ' + marker)
+  const p = marker.split(',')
+  must(p.length === 8, 'D184：data-action-fx 应为 8 段（kind,motion,progress,cueIndex,cueCount,text,targetId,reduced）：' + marker)
+  return {
+    kind: p[0],
+    motion: p[1],
+    progress: Number(p[2]),
+    cueIndex: Number(p[3]),
+    cueCount: Number(p[4]),
+    text: p[5],
+    targetId: p[6],
+    reduced: p[7] === '1'
+  }
+}
+
+/** 自包含夹具：两名 NPC（同五项 2/2/2/2/2，命中值 0 恒命中、伤害 = 武器伤害 5），行动者已装备指定攻击距离的武器。 */
+async function b184SetupFixture(rendererTag, opts = {}) {
+  b184Seq += 1
+  const suffix = Date.now().toString().slice(-6) + rendererTag + b184Seq
+  const rows = opts.rows ?? 3
+  const cols = opts.cols ?? 3
+  const fresh = await b26CreateScenarioCampaignMap({
+    scenarioName: `B184动效剧本_${suffix}`,
+    chapterName: `B184动效章节_${suffix}`,
+    campaignName: `B184动效战役_${suffix}`,
+    mapName: `B184动效地图_${suffix}`,
+    rowCount: rows,
+    colCount: cols
+  })
+  must(!!fresh.campaignId && !!fresh.mapId, `D184：夹具战役 / 地图应已建好：${JSON.stringify(fresh)}`)
+  const numbers = { strength: 2, constitution: 2, spirit: 2, agility: 2, charm: 2 }
+  const actorNpcId = await b31CreateNpc('攻', numbers)
+  // 武器必须在加入战役之前发给 NPC 并装备（NPC 进战役时建立镜像快照）；散放物品前须先装备背包（40013）
+  const backpackId = await b75CreateItem({
+    itemName: `B184背包_${suffix}`,
+    itemType: 'BACKPACK',
+    armorPart: null,
+    volume: 0,
+    capacity: 50,
+    itemDesc: null,
+    effectDesc: null,
+    healAmount: 0,
+    weaponDamage: 0,
+    handHoldMode: null,
+    stackable: 0,
+    isCurrency: 0,
+    effects: []
+  })
+  await b32EquipBackpack(actorNpcId, backpackId)
+  const weaponName = `B184武器_${suffix}`
+  const weaponId = await b75CreateItem({
+    itemName: weaponName,
+    itemType: 'WEAPON',
+    armorPart: null,
+    volume: 0,
+    capacity: null,
+    itemDesc: null,
+    effectDesc: null,
+    healAmount: 0,
+    weaponDamage: 5,
+    handHoldMode: 'ONE_HAND',
+    attackRange: opts.attackRange ?? 1,
+    useRange: null,
+    effectRange: 0,
+    stackable: 0,
+    isCurrency: 0,
+    reviveEffect: 0,
+    effects: []
+  })
+  const weaponRow = await b32AddItem(actorNpcId, weaponId, 1)
+  await b31Ok(
+    page,
+    `/api/characters/${actorNpcId}/items/${weaponRow.characterItemId}/equip`,
+    'POST',
+    { equipSlot: 'RIGHT_HAND' },
+    'D184：装备武器到右手'
+  )
+  const targetNpcId = await b31CreateNpc('受', numbers)
+  const actorCcId = await b31PlaceCard(page, fresh.campaignId, actorNpcId, 'D184 行动者')
+  const targetCcId = await b31PlaceCard(page, fresh.campaignId, targetNpcId, 'D184 目标')
+  const actorCell = opts.actorCell ?? { rowNo: 1, colNo: 1 }
+  const targetCell = opts.targetCell ?? { rowNo: 1, colNo: 2 }
+  for (const [npcId, cell] of [
+    [actorNpcId, actorCell],
+    [targetNpcId, targetCell]
+  ]) {
+    const placed = await apiProbe(page, `/api/characters/${npcId}/position`, 'PUT', {
+      mapId: fresh.mapId,
+      rowNo: cell.rowNo,
+      colNo: cell.colNo
+    })
+    must(
+      placed.status === 200 && placed.body?.code === 0,
+      `D184：放位 (${cell.rowNo},${cell.colNo}) 应成功：` + placed.status + '/' + JSON.stringify(placed.body)
+    )
+  }
+  await b113MakeCurrent(fresh.campaignId, actorCcId, 'D184 行动者')
+  return {
+    campaignId: fresh.campaignId,
+    mapId: fresh.mapId,
+    actorCcId,
+    targetCcId,
+    weaponName,
+    rows,
+    cols
+  }
+}
+
+/** 打开新版桌面并展开「行动」浮窗（必要时切到店家代打，与既有骰子 / D183 判据同一路径）。 */
+async function b184OpenActionDock(campaignId, rendererTag) {
+  const q = rendererTag === '2d' ? '?renderer=2d' : ''
+  await page.goto(`${BASE}/campaigns/${campaignId}/desktop${q}`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(1200)
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
+  const hostBtn = page.locator('[data-testid="board-host-button"]')
+  if (await hostBtn.isVisible().catch(() => false)) {
+    const pressed = await hostBtn.getAttribute('aria-pressed')
+    if (pressed !== 'true') await hostBtn.click()
+  }
+}
+
+/** 页面内 rAF 采样器：每帧记录 data-action-fx 标尺与动作控制条是否可见。 */
+async function b184InstallSampler(sel) {
+  await page.evaluate((selector) => {
+    const el = document.querySelector(selector)
+    const samples = []
+    const rec = {
+      samples,
+      stop: false,
+      tick: () => {
+        if (rec.stop || !el) return
+        samples.push({
+          t: performance.now(),
+          marker: el.getAttribute('data-action-fx'),
+          controls: !!document.querySelector('[data-testid="action-fx-controls"]')
+        })
+        requestAnimationFrame(rec.tick)
+      }
+    }
+    window.__b184Rec = rec
+    rec.tick()
+  }, sel)
+}
+
+async function b184StopSampler() {
+  await page.evaluate(() => {
+    if (window.__b184Rec) window.__b184Rec.stop = true
+  })
+  return page.evaluate(() => (window.__b184Rec ? window.__b184Rec.samples : []))
+}
+
+/** 发一次【攻击】（选第一个 / 指定文本的目标）并等回执；若出骰子覆盖层则点「跳过动画」。 */
+async function b184AttackOnce(campaignId, targetNamePart, opts = {}) {
+  await page.locator('[data-testid="board-attack-button"]').click()
+  const targetSel = page.locator('[data-testid="board-attack-target"]')
+  await targetSel.waitFor({ state: 'visible', timeout: 15000 })
+  const texts = await selectOptionTexts(page, targetSel)
+  must(texts.length > 0, 'D184：攻击下拉必须至少有一个可见目标')
+  const picked = texts.find((t) => t.includes(targetNamePart)) ?? texts[0]
+  await pickSelectByText(page, targetSel, picked)
+  const attackWait = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/campaigns/${campaignId}/actions`,
+    { timeout: 20000 }
+  )
+  await page.locator('[data-testid="board-attack-confirm"]').click()
+  const resp = await attackWait
+  const body = await resp.json()
+  must(resp.status() === 200 && body?.code === 0, 'D184：攻击应成功：' + resp.status() + '/' + JSON.stringify(body))
+  const result = body.data
+  // 有多枚骰子（单目标 1 枚）时先等覆盖层，再跳过旋转动画（骰子动画既有判据已单独覆盖）
+  if (!opts.skipDice) {
+    await page.locator('[data-testid="dice-overlay"]').waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="dice-skip"]').click()
+    if (!opts.waitDiceHidden) {
+      await page.locator('[data-testid="dice-overlay"]').waitFor({ state: 'hidden', timeout: 10000 })
+    }
+  }
+  return result
+}
+
+/** 等本次动作反馈完整走完：采样器已采到至少一帧标尺，且当前画布已移除标尺、控制条已隐藏。 */
+async function b184WaitForFxCycle(sel) {
+  await page.waitForFunction(
+    (s) => {
+      const el = document.querySelector(s)
+      const smp = window.__b184Rec?.samples ?? []
+      const seen = smp.some((x) => typeof x.marker === 'string' && x.marker !== '')
+      return seen && !!el && !el.hasAttribute('data-action-fx') && !document.querySelector('[data-testid="action-fx-controls"]')
+    },
+    sel,
+    { timeout: 8000 }
+  )
+}
+
+await check('D184 动作反馈（3D 近战）：骰子后播前冲 DASH + 飘字 -伤害，进度逐帧推进，播完标尺移除、真值扣血一致', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+  const fx = await b184SetupFixture('3d', { rows: 3, cols: 3, attackRange: 1, actorCell: { rowNo: 1, colNo: 1 }, targetCell: { rowNo: 1, colNo: 2 } })
+  const beforeBoard = await b64Board(fx.campaignId)
+  const beforeRow = (beforeBoard.characters ?? []).find((c) => c.campaignCharacterId === fx.targetCcId)
+  must(!!beforeRow, 'D184：夹具目标应在 /board 上')
+  const beforeHp = beforeRow.healthPoint
+  must(typeof beforeHp === 'number', 'D184：/board 目标行应带 healthPoint：' + JSON.stringify(beforeRow))
+
+  await b184OpenActionDock(fx.campaignId, '3d')
+  const sel = b184ActiveCanvasSelector('3d')
+  await page.locator(sel).waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(600)
+  await b184InstallSampler(sel)
+  const result = await b184AttackOnce(fx.campaignId, '受')
+  must(Array.isArray(result.targetResults) && result.targetResults.length === 1, 'D184：武器攻击即时回执应带 targetResults[1]：' + JSON.stringify(result))
+  const tr = result.targetResults[0]
+  must(tr.isHit === 1 && typeof tr.damageValue === 'number', 'D184：夹具应命中并带伤害：' + JSON.stringify(tr))
+  must(tr.damageValue === 5, `D184：武器 5 + 力量 2 + 精神 2 − 体质 2 − 力量 2 = 5，实际 ${tr.damageValue}`)
+  must(result.healthAfter === beforeHp - 5 || tr.healthAfter === beforeHp - 5, `D184：回执 healthAfter 应为 ${beforeHp - 5}：${JSON.stringify(tr)}`)
+
+  // 等动作反馈自然播完（rAF 采样器在攻击前已装好，逐帧记录标尺；结束时标尺移除、控制条隐藏）
+  await b184WaitForFxCycle(sel)
+  const samples = await b184StopSampler()
+  const active = samples.filter((s) => typeof s.marker === 'string' && s.marker !== '').map((s) => ({ t: s.t, controls: s.controls, ...b184ParseMarker(s.marker) }))
+  must(active.length >= 4, `D184：动作反馈期间 rAF 应采到 ≥4 帧标尺：实际 ${active.length}（全部样本 ${active.length}/${samples.length}）`)
+  must(active.every((s) => s.kind === 'SINGLE_DAMAGE'), 'D184：近战命中应播单体伤害 SINGLE_DAMAGE：' + JSON.stringify(active.filter((s) => s.kind !== 'SINGLE_DAMAGE')))
+  must(active.every((s) => s.motion === 'DASH'), 'D184：攻击距离 1 应播前冲 DASH（不是光弹）：' + JSON.stringify(active.map((s) => s.motion)))
+  must(active.every((s) => s.reduced === false), 'D184：未开启减少动态效果时 reduced 应为 0')
+  must(active.every((s) => s.text === '-5'), 'D184：飘字应为 -5：' + JSON.stringify(active.map((s) => s.text)))
+  must(active.every((s) => s.targetId === fx.targetCcId), 'D184：标尺 targetId 应为被攻击目标：' + JSON.stringify(active.map((s) => s.targetId)))
+  must(active.every((s) => s.cueIndex === 0 && s.cueCount === 1), 'D184：单目标应只有 1 段表演')
+  const progresses = active.map((s) => s.progress)
+  must(new Set(progresses).size >= 3, 'D184：进度应逐帧推进（≥3 个不同值）：' + JSON.stringify(progresses))
+  for (let i = 1; i < progresses.length; i++) {
+    must(progresses[i] >= progresses[i - 1] - 1e-9, 'D184：进度不得倒退：' + JSON.stringify(progresses))
+  }
+  must(progresses[progresses.length - 1] > 0.8, 'D184：应采到接近尾声的进度（>0.8）：' + JSON.stringify(progresses))
+  must(active.some((s) => s.controls), 'D184：动作反馈播放中应显示「加速 / 跳过」控制条')
+  must(samples.some((s) => s.marker === null && s.controls === false), 'D184：骰子 / 表演之外不应显示动作标尺或控制条')
+
+  const afterBoard = await b64Board(fx.campaignId)
+  const afterRow = (afterBoard.characters ?? []).find((c) => c.campaignCharacterId === fx.targetCcId)
+  must(afterRow.healthPoint === beforeHp - 5, `D184：/board 真值应扣血 5（${beforeHp} → ${beforeHp - 5}）：实际 ${JSON.stringify(afterRow.healthPoint)}`)
+  await page.screenshot({ path: path.join(OUT, '184-action-fx-3d-dash.png') })
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'D184 3D 近战动作反馈不该有未捕获异常：' + errs.join(' | '))
+})
+
+await check('D184 动作反馈（3D 远程）：攻击距离 3 → 光弹 BOLT；可加速 ×2、可立即跳过，跳过不影响已结算伤害', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+  const fx = await b184SetupFixture('3d', { rows: 3, cols: 4, attackRange: 3, actorCell: { rowNo: 1, colNo: 0 }, targetCell: { rowNo: 1, colNo: 3 } })
+  const beforeBoard = await b64Board(fx.campaignId)
+  const beforeHp = (beforeBoard.characters ?? []).find((c) => c.campaignCharacterId === fx.targetCcId).healthPoint
+  await b184OpenActionDock(fx.campaignId, '3d')
+  const sel = b184ActiveCanvasSelector('3d')
+  await page.locator(sel).waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(600)
+  await b184InstallSampler(sel)
+  // 不停下来等骰子覆盖层退场（轮询会耗掉表演时长）：点了「跳过动画」后直接抢控制条
+  const result = await b184AttackOnce(fx.campaignId, '受', { waitDiceHidden: true })
+  const tr = result.targetResults?.[0]
+  must(tr && tr.isHit === 1 && tr.damageValue === 5, 'D184：远程夹具应命中并造成 5 点伤害：' + JSON.stringify(tr))
+  // 控制条出现时页面已把 actionFxActive 置真（Vue 下一拍渲染），画布标尺要到紧随其后的第一个 rAF 才写入；
+  // 所以先抢着点「加速」，再等标尺出现后读它（仍在 690ms 的 BOLT 表演时长内）。
+  const speedBtn = page.locator('[data-testid="action-fx-speed"]')
+  await speedBtn.waitFor({ state: 'visible', timeout: 3000 })
+  await speedBtn.click()
+  const speedText = ((await speedBtn.innerText()) ?? '').replace(/\s+/g, '')
+  must(speedText.includes('恢复') && speedText.includes('1'), 'D184：点加速后按钮应切到恢复 ×1：实际「' + speedText + '」')
+  await page.waitForFunction((s) => !!document.querySelector(s)?.getAttribute('data-action-fx'), sel, { timeout: 2000 })
+  const firstMarker = await page.evaluate((s) => document.querySelector(s)?.getAttribute('data-action-fx') ?? null, sel)
+  const first = b184ParseMarker(firstMarker)
+  must(first.kind === 'SINGLE_DAMAGE' && first.motion === 'BOLT', 'D184：攻击距离 3 应发光弹 BOLT：' + firstMarker)
+  must(first.text === '-5' && first.targetId === fx.targetCcId, 'D184：光弹飘字 / 目标应为 -5 / 目标：' + firstMarker)
+
+  // 跳过：立即收尾（不等待自然时长），标尺 / 控制条消失
+  const tSkip = Date.now()
+  await page.locator('[data-testid="action-fx-skip"]').click()
+  await page.waitForFunction(
+    (s) => {
+      const el = document.querySelector(s)
+      return !!el && !el.hasAttribute('data-action-fx') && !document.querySelector('[data-testid="action-fx-controls"]')
+    },
+    sel,
+    { timeout: 2500 }
+  )
+  const skipCost = Date.now() - tSkip
+  must(skipCost < 500, `D184：点跳过应立即收尾（<500ms）：实际 ${skipCost}ms`)
+  const samples = await b184StopSampler()
+  const active = samples.filter((s) => typeof s.marker === 'string' && s.marker !== '').map((s) => b184ParseMarker(s.marker))
+  must(active.length >= 1 && active.every((s) => s.motion === 'BOLT' && s.kind === 'SINGLE_DAMAGE'), 'D184：远程表演全程应保持 BOLT / SINGLE_DAMAGE：' + JSON.stringify(active))
+
+  const afterBoard = await b64Board(fx.campaignId)
+  const afterHp = (afterBoard.characters ?? []).find((c) => c.campaignCharacterId === fx.targetCcId).healthPoint
+  must(afterHp === beforeHp - 5, `D184：跳过动画不影响已结算伤害：期望 ${beforeHp - 5}，实际 ${afterHp}`)
+  await page.screenshot({ path: path.join(OUT, '184-action-fx-3d-bolt.png') })
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'D184 3D 远程动作反馈不该有未捕获异常：' + errs.join(' | '))
+})
+
+await check('D184 动作反馈（2D 回退）：同一套表演 DASH；随后【探索地图】播 EXPLORE / PULSE + 文字「探索」', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+  const fx = await b184SetupFixture('2d', { rows: 3, cols: 3, attackRange: 1, actorCell: { rowNo: 1, colNo: 1 }, targetCell: { rowNo: 1, colNo: 2 } })
+  await b184OpenActionDock(fx.campaignId, '2d')
+  const sel = b184ActiveCanvasSelector('2d')
+  await page.locator(sel).waitFor({ state: 'visible', timeout: 25000 })
+  await page.waitForTimeout(600)
+  await b184InstallSampler(sel)
+  const result = await b184AttackOnce(fx.campaignId, '受')
+  must(result.targetResults?.[0]?.isHit === 1, 'D184 2D：夹具攻击应命中：' + JSON.stringify(result.targetResults))
+  await b184WaitForFxCycle(sel)
+  let samples = await b184StopSampler()
+  let active = samples.filter((s) => typeof s.marker === 'string' && s.marker !== '').map((s) => b184ParseMarker(s.marker))
+  must(active.length >= 4, `D184 2D：应采到 ≥4 帧标尺：实际 ${active.length}`)
+  must(active.every((s) => s.kind === 'SINGLE_DAMAGE' && s.motion === 'DASH' && s.text === '-5'), 'D184 2D：应播 SINGLE_DAMAGE / DASH / -5：' + JSON.stringify(active.slice(0, 3)))
+  must(new Set(active.map((s) => s.progress)).size >= 3, 'D184 2D：进度应逐帧推进：' + JSON.stringify(active.map((s) => s.progress)))
+
+  // 紧接着点【探索地图】（D183 按钮；当前行动者本回合未探索）→ EXPLORE / PULSE / 探索
+  // 重新装采样器（上一段 Stop 了）
+  await b184InstallSampler(sel)
+  const exploreBtn = page.locator('[data-testid="board-explore-button"]')
+  await exploreBtn.waitFor({ state: 'visible', timeout: 8000 })
+  must(await exploreBtn.isEnabled(), 'D184 2D：当前行动者的【探索地图】应可点')
+  const exploreWait = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/campaigns/${fx.campaignId}/actions`,
+    { timeout: 20000 }
+  )
+  await exploreBtn.click()
+  const exploreResp = await exploreWait
+  must(exploreResp.status() === 200, 'D184 2D：探索地图应返回 200：实际 ' + exploreResp.status())
+  await b184WaitForFxCycle(sel)
+  samples = await b184StopSampler()
+  active = samples.filter((s) => typeof s.marker === 'string' && s.marker !== '').map((s) => b184ParseMarker(s.marker))
+  must(active.length >= 3, `D184 2D 探索：应采到 ≥3 帧标尺：实际 ${active.length}`)
+  must(active.every((s) => s.kind === 'EXPLORE'), 'D184 2D 探索：效果类型应为 EXPLORE：' + JSON.stringify(active.slice(0, 3)))
+  must(active.every((s) => s.motion === 'PULSE' && s.text === '探索'), 'D184 2D 探索：应播 PULSE + 文字「探索」：' + JSON.stringify(active.slice(0, 3)))
+  await page.screenshot({ path: path.join(OUT, '184-action-fx-2d-explore.png') })
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'D184 2D 动作反馈不该有未捕获异常：' + errs.join(' | '))
+})
+
+await check('D184 减少动态效果（prefers-reduced-motion）：跳过位移动画（motion=NONE、reduced=1），只保留结果提示文字', async () => {
+  await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+  const fx = await b184SetupFixture('3d', { rows: 3, cols: 3, attackRange: 1, actorCell: { rowNo: 1, colNo: 1 }, targetCell: { rowNo: 1, colNo: 2 } })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  try {
+    await b184OpenActionDock(fx.campaignId, '3d')
+    const sel = b184ActiveCanvasSelector('3d')
+    await page.locator(sel).waitFor({ state: 'visible', timeout: 25000 })
+    await page.waitForTimeout(600)
+    await b184InstallSampler(sel)
+    const result = await b184AttackOnce(fx.campaignId, '受')
+    must(result.targetResults?.[0]?.isHit === 1, 'D184 reduced：夹具攻击应命中：' + JSON.stringify(result.targetResults))
+    await b184WaitForFxCycle(sel)
+    const samples = await b184StopSampler()
+    const active = samples.filter((s) => typeof s.marker === 'string' && s.marker !== '').map((s) => b184ParseMarker(s.marker))
+    must(active.length >= 3, `D184 reduced：应采到 ≥3 帧标尺：实际 ${active.length}`)
+    must(active.every((s) => s.reduced === true), 'D184 reduced：标尺 reduced 必须为 1：' + JSON.stringify(active.map((s) => s.reduced)))
+    must(active.every((s) => s.motion === 'NONE'), 'D184 reduced：开启动画减少时不得播前冲 / 光弹（motion 应为 NONE）：' + JSON.stringify(active.map((s) => s.motion)))
+    must(active.every((s) => s.kind === 'SINGLE_DAMAGE' && s.text === '-5'), 'D184 reduced：效果类型与结果提示文字仍保留：' + JSON.stringify(active.slice(0, 3)))
+    must(new Set(active.map((s) => s.progress)).size >= 2, 'D184 reduced：结果提示仍按时间轴淡出：' + JSON.stringify(active.map((s) => s.progress)))
+    await page.screenshot({ path: path.join(OUT, '184-action-fx-reduced.png') })
+  } finally {
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+  }
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, 'D184 reduced-motion 链路不该有未捕获异常：' + errs.join(' | '))
 })
 
 await aiStub.close()

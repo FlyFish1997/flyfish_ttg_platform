@@ -2189,6 +2189,8 @@ public class BattleService {
         LocalDateTime now = LocalDateTime.now();
         BattleDtos.BattleActionView firstView = null;
         List<BattleDtos.BattleActionView.HitRollView> hitRolls = new ArrayList<>(targets.size());
+        // D184 / 契约 §162：即时回执逐目标结果（每目标伤害 / 生命变化；未命中伤害与生命留 null）。
+        List<BattleDtos.BattleActionView.TargetResultView> targetResults = new ArrayList<>(targets.size());
         for (int index = 0; index < targets.size(); index++) {
             EffectTarget target = targets.get(index);
             // 目标角色卡缺失 → 40400（与战斗内同判据）；行本身留给下面算「未命中」时的生命值
@@ -2219,8 +2221,12 @@ public class BattleService {
             // （D150 口径④）与战斗内同一条记录口径（ACTOR + AFFECTED）。
             recordDamageEvents(action, "发起技能伤害", hit.hit(), action.getDamageValue(),
                     action.getHealthBefore(), action.getHealthAfter(), targetStats.healthPoint());
+            targetResults.add(new BattleDtos.BattleActionView.TargetResultView(
+                    target.campaignCharacterId(), hit.hit() ? 1 : 0, hit.hitValue(), hit.hitRoll(),
+                    hit.hitRoll() == BattleDice.DICE_FACES,
+                    action.getDamageValue(), null, action.getHealthBefore(), action.getHealthAfter()));
             if (firstView == null) {
-                firstView = BattleDtos.BattleActionView.of(action, null, null, null, hitRolls);
+                firstView = BattleDtos.BattleActionView.of(action, null, null, null, hitRolls, targetResults);
             }
         }
         campaignSkillCooldownService.startCooldown(context.campaignId(),
@@ -2276,12 +2282,14 @@ public class BattleService {
         action.setHitRoll(hit.hitRoll());
         action.setIsHit(hit.hit() ? 1 : 0);
         if (hit.hit()) {
-            int damageValue = modifiers.talentModifier()
+            // 2026-12-18 用户口径：伤害算出负值时按 0 结算（与技能伤害同一纪律，不得记录负数伤害）。
+            int rawDamageValue = modifiers.talentModifier()
                     + weapon.damage()
                     + attacker.strength() + attacker.spirit()
                     - defender.constitution() - defender.strength()
                     - modifiers.targetDamageReduction()
                     + attackerCell.damage() - defenderCell.targetReduction();
+            int damageValue = Math.max(0, rawDamageValue);
             applyCampaignDamage(action, target.campaignCharacterId(), damageValue,
                     com.flyfish.prd.damage.DamageSource.WEAPON, now);
         }
@@ -2289,7 +2297,12 @@ public class BattleService {
         // （D150 口径④）战役层武器伤害：与战斗内同一条记录口径。
         recordDamageEvents(action, "发起武器攻击", hit.hit(), action.getDamageValue(),
                 action.getHealthBefore(), action.getHealthAfter(), targetStats.healthPoint());
-        return BattleDtos.BattleActionView.of(action, null, null, null, hitRolls);
+        List<BattleDtos.BattleActionView.TargetResultView> targetResults = List.of(
+                new BattleDtos.BattleActionView.TargetResultView(
+                        target.campaignCharacterId(), hit.hit() ? 1 : 0, hit.hitValue(), hit.hitRoll(),
+                        hit.hitRoll() == BattleDice.DICE_FACES,
+                        action.getDamageValue(), null, action.getHealthBefore(), action.getHealthAfter()));
+        return BattleDtos.BattleActionView.of(action, null, null, null, hitRolls, targetResults);
     }
 
     /** 命中后的扣血与「不可战斗」（与战斗内两条公式共用同一段写库口径）。 */
@@ -2470,6 +2483,8 @@ public class BattleService {
 
         LocalDateTime now = LocalDateTime.now();
         BattleDtos.BattleActionView firstView = null;
+        // D184 / 契约 §162：逐目标治疗结果（healValue = max(0, 治疗后 − 治疗前)）。
+        List<BattleDtos.BattleActionView.TargetResultView> targetResults = new ArrayList<>(targets.size());
         for (int index = 0; index < targets.size(); index++) {
             EffectTarget target = targets.get(index);
             ItemUseService.AppliedUse applied = outcomes.get(index);
@@ -2483,8 +2498,13 @@ public class BattleService {
             actionRepository.save(action);
             // （D150 口径④）与战斗内 itemUse 同一条记录口径（ACTOR 一次 + 逐目标 AFFECTED）。
             recordItemUseEvents(action, action.getHealthBefore(), action.getHealthAfter(), index == 0);
+            int healed = Math.max(0, applied.healthAfter() - applied.healthBefore());
+            targetResults.add(new BattleDtos.BattleActionView.TargetResultView(
+                    target.campaignCharacterId(), null, null, null, null,
+                    null, healed, applied.healthBefore(), applied.healthAfter()));
             if (firstView == null) {
-                firstView = BattleDtos.BattleActionView.of(action);     // 契约 §76.2：回执 = 排序第一条
+                // 契约 §76.2：回执 = 排序第一条；D184 起同时带全量逐目标结果
+                firstView = BattleDtos.BattleActionView.of(action, null, null, null, null, targetResults);
             }
         }
         return firstView;
@@ -2584,6 +2604,8 @@ public class BattleService {
         LocalDateTime now = LocalDateTime.now();
         BattleDtos.BattleActionView firstView = null;
         List<BattleDtos.BattleActionView.HitRollView> hitRolls = new ArrayList<>(targets.size());
+        // D184 / 契约 §162：即时回执逐目标结果（带伤害给命中 / 伤害 / 生命；纯增益只给目标 ID）。
+        List<BattleDtos.BattleActionView.TargetResultView> targetResults = new ArrayList<>(targets.size());
         for (int index = 0; index < targets.size(); index++) {
             EffectTarget target = targets.get(index);
             CampaignActionEntity action = newCampaignAction(
@@ -2610,12 +2632,20 @@ public class BattleService {
                     applyCampaignDamage(action, target.campaignCharacterId(), damageValue,
                             com.flyfish.prd.damage.DamageSource.SKILL, now);
                 }
+                targetResults.add(new BattleDtos.BattleActionView.TargetResultView(
+                        target.campaignCharacterId(), hit.hit() ? 1 : 0, hit.hitValue(), hit.hitRoll(),
+                        hit.hitRoll() == BattleDice.DICE_FACES,
+                        action.getDamageValue(), null, action.getHealthBefore(), action.getHealthAfter()));
+            } else {
+                targetResults.add(new BattleDtos.BattleActionView.TargetResultView(
+                        target.campaignCharacterId(), null, null, null, null,
+                        null, null, null, null));
             }
             actionRepository.save(action);
             // （D150 口径④）与战斗内 skillCast 同一条记录口径。
             recordSkillCastEvents(action, index == 0);
             if (firstView == null) {
-                firstView = BattleDtos.BattleActionView.of(action, null, null, null, hitRolls);
+                firstView = BattleDtos.BattleActionView.of(action, null, null, null, hitRolls, targetResults);
             }
         }
         return firstView;

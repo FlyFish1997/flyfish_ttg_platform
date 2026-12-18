@@ -2,7 +2,14 @@
 
 前后端分离系统。后端 Spring Boot + Maven + H2（文件模式）；前端 Vue 3 + Vite。
 
-> **当前状态：2026-12-17 行动子面板打开时允许操作地图（用户追加）+ 第二层动效 + 行动浮窗失焦不关闭 + 3D 名字不抢拾取**：契约 §161 / 业务规则 §186，纯前端改动，零后端 / 零接口 / 零表。第一层已提交 `e9fb084`、第二层 `925a03c`、3D 拾取补修 `f3637c8`；本次改动待提交。
+> **当前状态：2026-12-18 雪地格类型 SNOW（用户追加）+ D184 动作反馈 / 队列编排与节流（第三、四层合并）**：契约 §162 / §163、业务规则 §187 / §188。改动在工作区（未提交）。
+> ① **雪地格类型**：字典 `MAP_CELL_TYPE` 8 → **9**（第 9 个 `SNOW` 雪地，sortNo 9，#DCEEF8）；`MapCellTypes.SNOW` / `DefaultAssets` 白名单 + 新素材 [cell-snow.png](./backend/src/main/resources/assets/defaults/cell-snow.png)（512×512，本机 Qwen-Image-2.1 Turbo 8 步 seed 2026 生成）；`GET /api/assets/defaults/cell-types` 9 键按 sortNo；默认可通行、格类型体力默认 1；字典种子 222 → 223；零表 / 零列 / 零错误码；**旧库需 `-Reset`**。
+> ② **D184 后端**：即时回执新增 `targetResults[]`（每目标 `isHit / hitValue / hitRoll / critical / damageValue / healValue / healthBefore / healthAfter`），适用 `SKILL_DAMAGE` / `WEAPON_DAMAGE` / `SKILL_CAST` / `ITEM_USE`；历史读口与其它行动为 `null`；`hitRolls[]` 与顶层字段不变。
+> ③ **D184 第三层（动作反馈）**：纯函数 [actionFx.ts](./frontend/src/components/campaign/actionFx.ts) 按**效果类型**选固定表演库 10 种（单体伤害 / 范围伤害 / 治疗 / 复活 / 增益 / 未命中 / 对话 / 赠予 / 探索 / 兜底）；近战 / 远程按定义距离字段 `attackRange` / `useRange`：**> 1 光弹 `BOLT`、≤ 1 前冲 `DASH`**、对自己 `PULSE`；3D（Sprite + CanvasTexture：飘字 / 光弹 / 扩散环 / 受击抖动）与 2D 回退同步接入；临时精灵不参与射线拾取。
+> ④ **D184 第四层（编排与节流）**：页面层 FIFO 队列串行播放（骰子之后、`loadBoard()` 之前）；同动作多目标并行 + ≤ 45 ms 错峰；整段封顶 **1000 ms**；控制条「加速 ×2 / 恢复 ×1」「跳过」；`prefers-reduced-motion` 跳过位移、只留结果提示；只读标尺 `data-action-fx`（8 段 `kind,motion,progress,cueIndex,cueCount,text,targetId,reduced`），结束 / 跳过即移除并回到按需渲染。
+> 读数：`mvn clean test` **1335 / 0 失败** BUILD SUCCESS（1330 → +5 `Batch184ActionFxReceiptFlowTest`）；纯函数 44/44（`actionFx` 15/15）；`vue-tsc --noEmit` / `vite build` 退出码 0；真浏览器冒烟（干净冒烟库）**共 149 条、失败 0 条**（145 → +4；AI 中心 2 条照旧屏蔽）。日志 `.probe/b184-full-mvn.log` / `.probe/b184-smoke-full.log`。见 [验收单](./docs/验收单.md) 增量验收节。
+>
+> **历史基线：2026-12-17 行动子面板打开时允许操作地图（用户追加）+ 第二层动效 + 行动浮窗失焦不关闭 + 3D 名字不抢拾取**：契约 §161 / 业务规则 §186，纯前端改动，零后端 / 零接口 / 零表。第一层已提交 `e9fb084`、第二层 `925a03c`、3D 拾取补修 `f3637c8`；当时改动待提交。
 > ⓪ **行动子面板打开时可操作地图**：删掉底部行动浮窗的全屏透明遮罩（`v2-dock-backdrop`）——浮窗只占自己的矩形，浮窗外的地图照常可点 / 悬停 / 右键 / 拖曳 / 缩放；移动 / 技能等子面板打开时直接在地图上选格、选目标并确认行动，浮窗保持打开、仍可拖到别处让开地图。
 > ① **常驻「活着」只给当前行动者**：头顶脚下光环呼吸（周期 1.6 s，半径 ×[1, 1.045]，不透明度 0.30 ↔ 0.55）+ 立绘/棋子轻浮动（周期 2.4 s，0 ~ 0.015 格）；没有当前行动者时静止；移动动画期间不叠加轻浮动。3D 与 2D 回退共用 [tokenFx.ts](./frontend/src/components/campaign/tokenFx.ts)。
 > ② **悬浮名字过渡**：鼠标指着的棋子名字 120 ms easeOutCubic ×1 → ×2，移开同过渡复原，不再瞬跳；3D 的 `applyLabelHover` 瞬跳与 `LABEL_HOVER_MULTIPLIER` 删除。

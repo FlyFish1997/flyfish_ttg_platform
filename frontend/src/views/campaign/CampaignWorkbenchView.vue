@@ -24,7 +24,8 @@ import type {
   CharacterItemView,
   CharacterSkillView,
   ItemView,
-  SkillCostView
+  SkillCostView,
+  SkillView
 } from '../../api/types'
 import { dict } from '../../stores/dict'
 import { auth } from '../../stores/auth'
@@ -48,6 +49,19 @@ import CampaignCharacterRoster from '../../components/campaign/CampaignCharacter
 // 2026-12-15：复古 d20 投掷动画（命中判定改版）；骰值来自后端即时回执。
 import DiceRollOverlay from '../../components/campaign/DiceRollOverlay.vue'
 import type { DiceRollItem } from '../../components/campaign/DiceRollOverlay.vue'
+// D184（契约 §162）：动作反馈的选型 / 时间轴纯函数（第三层表演库 + 第四层队列采样）。
+import {
+  applyReducedMotion,
+  displayDamageValue,
+  fxKindLabel,
+  planActionFx,
+  positionsOfCharacters,
+  sampleActionFx,
+  type ActionFxDefinition,
+  type ActionFxPlan,
+  type ActionFxReceipt,
+  type ActionFxSample
+} from '../../components/campaign/actionFx'
 // 批次 99 第二部分（D122 / 契约 §91.9）：战役桌面里的两个管理入口——
 // 「物品 / 装备」用与「我的角色卡」同一个面板（写接口带 campaignId 上下文），
 // 「技能 / 天赋」用同一个天赋/技能面板（同样带上下文）。
@@ -2086,6 +2100,12 @@ const itemRanges = ref<Record<string, ItemRange>>({})
 const itemRangesLoading = ref(false)
 const skillRanges = ref<Record<string, SkillRange>>({})
 const skillRangesLoading = ref(false)
+/**
+ * D184：动作反馈选表演要读的定义字段（`healAmount` / `reviveEffect` / `buffDurationRounds` 等）。
+ * 与距离缓存同一批 `itemApi.get` / `skillApi.get` 请求顺带存入（普通 Map，不进模板、不增请求）。
+ */
+const itemFxDefs = new Map<string, ItemView>()
+const skillFxDefs = new Map<string, SkillView>()
 
 /**
  * **攻击距离**归一：非数值 / 越界一律按 1（后端「空 = 1、1~99」）。
@@ -2136,6 +2156,9 @@ async function ensureItemRanges(rows: CharacterItemView[]): Promise<void> {
   const next: Record<string, ItemRange> = { ...itemRanges.value }
   results.forEach((result, index) => {
     const definition = result.status === 'fulfilled' ? result.value : null
+    if (definition) {
+      itemFxDefs.set(missing[index], definition)
+    }
     next[missing[index]] = {
       // §77.2：使用距离下界 0（0 = 只可以作用于自身），不能用攻击距离那套 1 起步的归一
       useRange: clampUseRange(definition?.useRange),
@@ -2161,6 +2184,9 @@ async function ensureSkillRanges(rows: CharacterSkillView[]): Promise<void> {
   const next: Record<string, SkillRange> = { ...skillRanges.value }
   results.forEach((result, index) => {
     const definition = result.status === 'fulfilled' ? result.value : null
+    if (definition) {
+      skillFxDefs.set(missing[index], definition)
+    }
     next[missing[index]] = {
       // §77.2：释放距离下界 0（0 = 只可以作用于自身）
       useRange: clampUseRange(definition?.useRange),
@@ -2988,7 +3014,7 @@ function hitDetailOf(action: CampaignActionView): string {
       ? `骰 ${action.hitRoll} ${action.isHit === 1 ? '≥' : '<'} 命中值 ${nz(action.hitValue)}`
       : ''
   if (action.isHit === 1) {
-    return `${hitWord}${dice ? `（${dice}）` : ''}：伤害 ${nz(action.damageValue)}（生命 ${nz(action.healthBefore)} → ${nz(action.healthAfter)}）`
+    return `${hitWord}${dice ? `（${dice}）` : ''}：伤害 ${displayDamageValue(action.damageValue)}（生命 ${nz(action.healthBefore)} → ${nz(action.healthAfter)}）`
   }
   if (action.isHit === 0) {
     return `${hitWord}${dice ? `（${dice}）` : ''}：不扣生命`
@@ -3994,6 +4020,285 @@ function activeRendererHandle(): MovePlayable | null {
   return raw as MovePlayable
 }
 
+// ---------- D184：动作反馈队列编排与节流（页面层统一驱动；骰子之后、loadBoard 之前） ----------
+
+/** 渲染器上的动作反馈接口（3D / 2D 同一契约）。 */
+interface ActionFxBoardHandle {
+  applyActionFxFrame?: (sample: ActionFxSample, plan?: ActionFxPlan) => void
+  clearActionFx?: () => void
+}
+
+interface ActionFxJob {
+  /** 原始完整计划（未按 reduced-motion 降级）。 */
+  plan: ActionFxPlan
+  label: string
+  resolve: () => void
+}
+
+/**
+ * 多个演出同时到达时**排队串行播放**：队列与时间轴都在页面层（各渲染器只按采样帧画，不抢播）。
+ * 每个 job 播完（或跳过）才启动下一个；整段时长由 `planActionFx` 封顶在 1 秒量级。
+ */
+const actionFxQueue: ActionFxJob[] = []
+/** 当前是否有动作表演在播（决定跳过 / 加速控制条是否显示）。 */
+const actionFxActive = ref(false)
+/** 播放速度倍率：1 = 原速，2 = 加速（玩家点「加速」切换）。 */
+const actionFxSpeed = ref(1)
+/** 当前表演的中文名（控制条文案）。 */
+const actionFxKindText = ref('')
+let actionFxRafId = 0
+let actionFxJob: ActionFxJob | null = null
+let actionFxPlayPlan: ActionFxPlan | null = null
+/** 已消耗的有效时间（毫秒；已乘速度倍率、跳过时直接作废）。 */
+let actionFxElapsed = 0
+let actionFxLastNow = 0
+let actionFxSkipFlag = false
+let actionFxReducedQuery: MediaQueryList | null = null
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  actionFxReducedQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+}
+
+function fxNow(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+/** 当前系统是否开启「减少动态效果」。 */
+function prefersReducedMotion(): boolean {
+  return !!actionFxReducedQuery?.matches
+}
+
+/** 当前生效的渲染器句柄（带动作反馈方法）。 */
+function fxBoardHandle(): ActionFxBoardHandle | null {
+  return activeRendererHandle() as unknown as ActionFxBoardHandle | null
+}
+
+/** 入队一段表演；返回的 Promise 在它播完 / 被跳过 / 被清理时兑现。 */
+function enqueueActionFx(plan: ActionFxPlan, label: string): Promise<void> {
+  if (!plan || plan.cues.length === 0 || plan.durationMs <= 0) {
+    return Promise.resolve()
+  }
+  return new Promise<void>((resolve) => {
+    actionFxQueue.push({ plan, label, resolve })
+    pumpActionFxQueue()
+  })
+}
+
+function pumpActionFxQueue(): void {
+  if (actionFxJob) {
+    return
+  }
+  const next = actionFxQueue.shift()
+  if (!next) {
+    actionFxActive.value = false
+    actionFxPlayPlan = null
+    return
+  }
+  actionFxJob = next
+  actionFxSpeed.value = 1
+  actionFxSkipFlag = false
+  // prefers-reduced-motion：当前 job 跳过一切位移动画，只保留结果提示文字
+  const reduced = prefersReducedMotion()
+  actionFxPlayPlan = reduced ? applyReducedMotion(next.plan) : next.plan
+  actionFxElapsed = 0
+  actionFxLastNow = fxNow()
+  actionFxKindText.value = next.label
+  actionFxActive.value = true
+  if (actionFxRafId) {
+    cancelAnimationFrame(actionFxRafId)
+  }
+  actionFxRafId = requestAnimationFrame(stepActionFx)
+}
+
+function stepActionFx(now: number): void {
+  actionFxRafId = 0
+  const job = actionFxJob
+  const plan = actionFxPlayPlan
+  if (!job || !plan) {
+    return
+  }
+  const delta = Math.max(0, now - actionFxLastNow)
+  actionFxLastNow = now
+  actionFxElapsed += delta * actionFxSpeed.value
+  const sample = sampleActionFx(plan, actionFxElapsed)
+  if (actionFxSkipFlag || sample.done) {
+    finishActionFxJob(true)
+    return
+  }
+  const handle = fxBoardHandle()
+  if (handle && typeof handle.applyActionFxFrame === 'function') {
+    try {
+      handle.applyActionFxFrame(sample, plan)
+    } catch {
+      // 表演是纯视觉：渲染异常不得影响已成功的行动；直接收尾播下一项
+      finishActionFxJob(true)
+      return
+    }
+  }
+  actionFxRafId = requestAnimationFrame(stepActionFx)
+}
+
+/** 收尾当前 job：清渲染器临时对象与标尺 → 兑现 Promise → 启动队列下一项。 */
+function finishActionFxJob(clearRenderer: boolean): void {
+  const job = actionFxJob
+  if (!job) {
+    return
+  }
+  if (actionFxRafId) {
+    cancelAnimationFrame(actionFxRafId)
+    actionFxRafId = 0
+  }
+  if (clearRenderer) {
+    const handle = fxBoardHandle()
+    if (handle && typeof handle.clearActionFx === 'function') {
+      try {
+        handle.clearActionFx()
+      } catch {
+        // 同上：只读视觉清理失败不阻断队列
+      }
+    }
+  }
+  actionFxJob = null
+  actionFxPlayPlan = null
+  job.resolve()
+  pumpActionFxQueue()
+}
+
+/** 玩家点「跳过」：立即结束当前表演并开始队列里的下一项。 */
+function skipActionFx(): void {
+  if (!actionFxJob) {
+    return
+  }
+  actionFxSkipFlag = true
+  finishActionFxJob(true)
+}
+
+/** 玩家点「加速」：在当前表演中切换 1× ↔ 2×。 */
+function toggleActionFxSpeed(): void {
+  if (!actionFxJob) {
+    return
+  }
+  actionFxSpeed.value = actionFxSpeed.value === 1 ? 2 : 1
+  // 已累计的有效时间不变；下一帧按新倍率累计 delta（不重算历史）
+}
+
+/** 离开页面 / 切战役时收尾：取消循环、清渲染、兑现所有等待中的 Promise（不留悬空 await）。 */
+function clearActionFxQueue(): void {
+  if (actionFxRafId) {
+    cancelAnimationFrame(actionFxRafId)
+    actionFxRafId = 0
+  }
+  for (const job of actionFxQueue.splice(0)) {
+    job.resolve()
+  }
+  const job = actionFxJob
+  actionFxJob = null
+  actionFxPlayPlan = null
+  if (job) {
+    const handle = fxBoardHandle()
+    if (handle && typeof handle.clearActionFx === 'function') {
+      try {
+        handle.clearActionFx()
+      } catch {
+        // 忽略：只读视觉清理
+      }
+    }
+    job.resolve()
+  }
+  actionFxActive.value = false
+  actionFxKindText.value = ''
+}
+
+function fxDefinitionOfSkill(def: SkillView | null | undefined): ActionFxDefinition | null {
+  if (!def) {
+    return null
+  }
+  return {
+    damageValue: def.damageValue ?? 0,
+    effectRange: def.effectRange ?? 0,
+    useRange: def.useRange ?? 1,
+    reviveEffect: def.reviveEffect ?? 0,
+    buffDurationRounds: def.buffDurationRounds ?? 0,
+    rangeType: def.rangeType ?? null
+  }
+}
+
+function fxDefinitionOfItem(def: ItemView | null | undefined): ActionFxDefinition | null {
+  if (!def) {
+    return null
+  }
+  return {
+    healAmount: def.healAmount ?? 0,
+    effectRange: def.effectRange ?? 0,
+    attackRange: def.attackRange ?? null,
+    useRange: def.useRange ?? null,
+    reviveEffect: def.reviveEffect ?? 0,
+    buffDurationRounds: null,
+    itemType: def.itemType ?? null
+  }
+}
+
+/** 按即时回执里的 `skillId` / `itemId` 取定义字段（先查缓存，缺失再读一次只读端点；失败返回 null 走默认）。 */
+async function resolveFxDefinition(result: CampaignActionView): Promise<ActionFxDefinition | null> {
+  if (result.skillId) {
+    let def = skillFxDefs.get(result.skillId) ?? null
+    if (!def) {
+      try {
+        const fetched = await skillApi.get(result.skillId)
+        if (fetched) {
+          def = fetched as SkillView
+          skillFxDefs.set(result.skillId, def)
+        }
+      } catch {
+        def = null
+      }
+    }
+    return fxDefinitionOfSkill(def)
+  }
+  if (result.itemId) {
+    let def = itemFxDefs.get(result.itemId) ?? null
+    if (!def) {
+      try {
+        const fetched = await itemApi.get(result.itemId)
+        if (fetched) {
+          def = fetched as ItemView
+          itemFxDefs.set(result.itemId, def)
+        }
+      } catch {
+        def = null
+      }
+    }
+    return fxDefinitionOfItem(def)
+  }
+  return null
+}
+
+/**
+ * 播一次动作反馈（第三层选表演 → 入页面队列 → 播完 / 跳过才继续）。
+ * 调用时机：即时回执已拿到、骰子动画之后、`loadBoard()` 之前；只读回执与棋盘位置，不改数据、不发请求
+ * （定义字段缺失时的只读 GET 除外，失败静默降级）。
+ */
+async function playActionFxAnimation(result: CampaignActionView): Promise<void> {
+  try {
+    if (!result || !result.actionType) {
+      return
+    }
+    const definition = await resolveFxDefinition(result)
+    const positions = positionsOfCharacters(board.value?.characters ?? [])
+    const plan = planActionFx({
+      receipt: result as unknown as ActionFxReceipt,
+      definition,
+      actorId: result.actorCampaignCharacterId,
+      positions
+    })
+    if (plan.cues.length === 0 || plan.durationMs <= 0) {
+      return
+    }
+    await enqueueActionFx(plan, fxKindLabel(plan.cues[0].kind))
+  } catch {
+    // 表演是纯视觉：任何失败都不得把服务端已成功的行动报成错误
+  }
+}
+
 /**
  * 画布点格子 → **设为释放点**（物品 / 技能模式；契约 §76.5）。
  *
@@ -4498,6 +4803,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  // D184：离开页面时收尾动作反馈队列（清渲染器临时精灵 / 标尺，兑现等待中的 Promise）
+  clearActionFxQueue()
   window.removeEventListener('click', onWindowClick)
   window.removeEventListener('keydown', onWindowKeydown)
   window.removeEventListener('resize', onWindowResize)
@@ -4548,6 +4855,8 @@ async function doItemUse(): Promise<void> {
     // 批次 119：使用物品同样会改持有数量——背包 / 装备面板即时重读，不等手动刷新。
     panelReloadKey.value += 1
     void loadActorItems()
+    // D184：物品使用 / 范围治疗的表演（骰子不适用 → 直接播），播完再拉真值
+    await playActionFxAnimation(result)
     await loadBoard()
   })
 }
@@ -4620,6 +4929,8 @@ async function doSkillCast(): Promise<void> {
     })
     // 2026-12-15：技能若带伤害，先播骰子动画（纯增益技能无骰值，直接跳过）。
     await playDiceAnimation(result)
+    // D184：骰子之后、loadBoard 之前播动作反馈（伤害 / 未命中 / 治疗 / 复活 / 增益 / 兜底）
+    await playActionFxAnimation(result)
     // 批次 118：SKILL_CAST 已是「扣消耗 + 增益 + 伤害」一次动作
     panelHint.value = `已施放「${skill?.skillName ?? skill?.skillId ?? ''}」（一次动作结算：扣消耗 + 增益 + 伤害）`
     ElMessage.success(panelHint.value)
@@ -4668,7 +4979,9 @@ async function doWeaponDamage(): Promise<void> {
       hosting: hostingOnce.value || undefined
     })
     await playDiceAnimation(result)
-    panelHint.value = `已攻击：命中值 ${nz(result.hitValue)}（骰 ${nz(result.hitRoll)}）、伤害 ${nz(result.damageValue)}`
+    // D184：骰子之后、loadBoard 之前播动作反馈（单体伤害 / 未命中；近战前冲 vs 远程光弹）
+    await playActionFxAnimation(result)
+    panelHint.value = `已攻击：命中值 ${nz(result.hitValue)}（骰 ${nz(result.hitRoll)}）、伤害 ${displayDamageValue(result.damageValue)}`
     ElMessage.success(panelHint.value)
     resetPanel()
     await loadBoard()
@@ -4697,7 +5010,7 @@ async function doSay(): Promise<void> {
     return
   }
   await runAction(async () => {
-    await submitAction({
+    const result = await submitAction({
       actionType: 'SAY',
       actorCampaignCharacterId: actorId,
       targetCampaignCharacterId: selectedTargetId.value || undefined,
@@ -4705,6 +5018,7 @@ async function doSay(): Promise<void> {
       // 代打（§55.5）：店家对玩家的卡发 SAY 同样要显式声明，否则 40302。
       hosting: hostingOnce.value || undefined
     })
+    await playActionFxAnimation(result)
     panelHint.value = '已发出对话（本回合该角色不能再说话；下一次行动后头顶气泡消失）'
     ElMessage.success(panelHint.value)
     resetPanel()
@@ -4746,7 +5060,7 @@ async function doGiveItem(): Promise<void> {
     return
   }
   await runAction(async () => {
-    await submitAction({
+    const result = await submitAction({
       actionType: 'GIVE_ITEM',
       actorCampaignCharacterId: actorId,
       targetCampaignCharacterId: giveTargetId.value,
@@ -4754,6 +5068,7 @@ async function doGiveItem(): Promise<void> {
       quantity: giveQuantity.value,
       hosting: hostingOnce.value || undefined
     })
+    await playActionFxAnimation(result)
     panelHint.value = '已赠予物品（本回合该角色不能再赠予；后端校验邻格 / 视野 / 建筑内外 / 容量）'
     ElMessage.success(panelHint.value)
     resetPanel()
@@ -4777,11 +5092,12 @@ async function doExplore(): Promise<void> {
     return
   }
   await runAction(async () => {
-    await submitAction({
+    const result = await submitAction({
       actionType: 'EXPLORE',
       actorCampaignCharacterId: actorId,
       hosting: hostingOnce.value || undefined
     })
+    await playActionFxAnimation(result)
     panelHint.value = '已记录本回合探索（每回合一次，只写行动记录，不改变视野）'
     ElMessage.success('已记录本回合探索')
     resetPanel()
@@ -5949,6 +6265,17 @@ function exitV2Desktop(): void {
           @token-click="onTokenClick"
           @context-menu="onBoardContextMenu"
         />
+
+        <!-- D184：动作反馈播放中的控制条——玩家可点「加速」或「跳过」（纯视觉，不影响服务端已结算的结果） -->
+        <div v-if="actionFxActive" class="action-fx-bar" data-testid="action-fx-controls">
+          <span class="action-fx-label" data-testid="action-fx-label">动作演出：{{ actionFxKindText }}</span>
+          <el-button size="small" plain data-testid="action-fx-speed" @click="toggleActionFxSpeed">
+            {{ actionFxSpeed === 1 ? '加速 ×2' : '恢复 ×1' }}
+          </el-button>
+          <el-button size="small" type="primary" plain data-testid="action-fx-skip" @click="skipActionFx">
+            跳过
+          </el-button>
+        </div>
 
         <!-- 批次 55：右键命中说明（3D / 2D 都支持；数据来自现有 /board 聚合，不新增接口） -->
         <el-text size="small" type="info" class="board-context-hint" data-testid="board-context-hint">
@@ -7578,6 +7905,21 @@ function exitV2Desktop(): void {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+.action-fx-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(37, 99, 235, 0.08);
+}
+.action-fx-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1d4ed8;
+  margin-right: auto;
 }
 .head {
   display: flex;

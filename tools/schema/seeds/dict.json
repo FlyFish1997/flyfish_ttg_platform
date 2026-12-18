@@ -665,7 +665,7 @@
     },
     {
       "_typeName": "地图格子类型",
-      "_typeName注意": "格子的「类型」是给人和规则看的**显示标签**：它决定地图上这一格显示哪张底图（默认图按码值挑，见 `DefaultAssets#cellTypeImageUrl` 与 `GET /api/assets/defaults/cell-types`），也是「格类型体力」基础数据（T_CELL_TYPE_STAMINA）的键。**这 8 个码值已是正式清单**（D158 / 批次 134 拍板：GRASS 草地 / SOIL 泥土地 / STONE 石头地 / WOOD 木板地 / SWAMP 沼泽 / WATER 水域 / RUINS 废墟 / OBSTACLE 障碍物；**废止 FLOOR / WALL**，旧库必须 -Reset 重建）。「可不可到达」仍由同一行的 `passable` 单独表达，默认值见 `MapCellTypes#defaultPassable`（WATER / OBSTACLE 不可通行，其余可通行）——但那是**默认值**，不是类型本身的性质（水域可能可涉水、也可能不可，逐格可覆盖）。",
+      "_typeName注意": "格子的「类型」是给人和规则看的**显示标签**：它决定地图上这一格显示哪张底图（默认图按码值挑，见 `DefaultAssets#cellTypeImageUrl` 与 `GET /api/assets/defaults/cell-types`），也是「格类型体力」基础数据（T_CELL_TYPE_STAMINA）的键。**这 9 个码值已是正式清单**（D158 / 批次 134 拍板前 8 个：GRASS 草地 / SOIL 泥土地 / STONE 石头地 / WOOD 木板地 / SWAMP 沼泽 / WATER 水域 / RUINS 废墟 / OBSTACLE 障碍物；2026-12-18 用户追加第 9 个 **SNOW 雪地**；**废止 FLOOR / WALL**，旧库必须 -Reset 重建）。「可不可到达」仍由同一行的 `passable` 单独表达，默认值见 `MapCellTypes#defaultPassable`（WATER / OBSTACLE 不可通行，其余含 SNOW 可通行）——但那是**默认值**，不是类型本身的性质（水域可能可涉水、也可能不可，逐格可覆盖）。",
       "dictType": "MAP_CELL_TYPE",
       "items": [
         {
@@ -715,6 +715,12 @@
           "itemLabel": "障碍物",
           "sortNo": 8,
           "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "SNOW",
+          "itemLabel": "雪地",
+          "sortNo": 9,
+          "colorValue": "#DCEEF8"
         }
       ]
     },

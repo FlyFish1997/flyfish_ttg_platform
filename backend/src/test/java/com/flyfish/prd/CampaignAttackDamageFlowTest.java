@@ -146,6 +146,52 @@ class CampaignAttackDamageFlowTest extends AbstractCampaignActionTest {
     }
 
     @Test
+    @DisplayName("伤害下限 0：空手 6/4 打高防御固定物 33/7，公式 -30 按 0 落库且生命 337→337（2026-12-18 用户口径）")
+    void weaponDamageFloorsAtZeroAgainstHighDefense() {
+        World world = newWorld();
+        startCampaign(world);
+        String actorCard = newNpc(world.token(), "弱攻打方");
+        String targetCard = newNpc(world.token(), "高防铁门");
+        readyForAction(actorCard);
+        readyForAction(targetCard);
+        makeAlwaysHit(actorCard, targetCard);   // 攻方敏捷/魅力 30、守方三项 0 → 命中值 0（必中）
+        setChar(actorCard, "strength", 6);
+        setChar(actorCard, "spirit", 4);
+        setChar(targetCard, "constitution", 33);
+        setChar(targetCard, "strength", 7);
+        setChar(targetCard, "health_point", 337);
+        setChar(targetCard, "max_health_point", 337);
+        String actorCc = campaignCharacter(world, actorCard);
+        String targetCc = campaignCharacter(world, targetCard);
+        place(actorCard, world.mapId(), 0, 0);
+        place(targetCard, world.mapId(), 0, 1);
+        setCampaignSeed(world, 1234);
+
+        Map<String, Object> action = actOk(world, body(
+                "actionType", "WEAPON_DAMAGE",
+                "actorCampaignCharacterId", actorCc,
+                "targetCampaignCharacterId", targetCc));
+
+        // 空手 0 + 力量 6 + 精神 4 − 体质 33 − 力量 7 = -30 → 按 0 结算
+        assertThat(intOf(action, "isHit")).as("命中值 0，必中").isEqualTo(1);
+        assertThat(intOf(action, "damageValue")).as("负伤害必须按 0 落库").isZero();
+        assertThat(intOf(action, "healthBefore")).isEqualTo(337);
+        assertThat(intOf(action, "healthAfter")).as("伤害 0，生命不变").isEqualTo(337);
+        assertThat(healthOf(targetCard)).as("扣血落库 0，生命仍 337").isEqualTo(337);
+        List<?> targetResults = (List<?>) action.get("targetResults");
+        assertThat(targetResults).hasSize(1);
+        Map<?, ?> row = (Map<?, ?>) targetResults.get(0);
+        assertThat(row.get("isHit")).isEqualTo(1);
+        assertThat(row.get("damageValue")).as("逐目标结果同样为 0，不得带 -30").isEqualTo(0);
+        assertThat(row.get("healthBefore")).isEqualTo(337);
+        assertThat(row.get("healthAfter")).isEqualTo(337);
+        assertThat(actionsOf(world, "WEAPON_DAMAGE").get(0).get("damageValue"))
+                .as("历史读口的 damage_value 也必须是 0").isEqualTo(0);
+        assertThat(jdbc.queryForObject("select damage_value from public.t_campaign_action where action_id = ?",
+                Integer.class, action.get("actionId"))).as("库里落 0，不是 -30").isZero();
+    }
+
+    @Test
     @DisplayName("攻击距离：空手 = 1，武器 attack_range 读定义（契约 §59）")
     void weaponAttackRangeComesFromDefinition() {
         World world = newWorld();

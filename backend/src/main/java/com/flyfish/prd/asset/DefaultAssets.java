@@ -127,7 +127,8 @@ public final class DefaultAssets {
 
     // ---------- 地图格类型默认底图（D158 / 批次 134）----------
     //
-    // 八张一一对应字典 {@code MAP_CELL_TYPE} 的八个码值（真源 tools/schema/seeds/dict.json）。
+    // 九张一一对应字典 {@code MAP_CELL_TYPE} 的九个码值（真源 tools/schema/seeds/dict.json；
+    // 前八张 D158 / 批次 134，第九张 SNOW 雪地 2026-12-18 用户追加）。
     // 地图编辑器 / 桌面按格子类型挑底图时只调 {@link #cellTypeImageUrl(String)}，不自己拼文件名——
     // 与技能 / 物品图标同一条纪律：换默认图只改这个类。
     //
@@ -157,6 +158,9 @@ public final class DefaultAssets {
 
     /** 障碍物默认底图。 */
     public static final String CELL_OBSTACLE_FILE = "cell-obstacle.png";
+
+    /** 雪地默认底图（2026-12-18 用户追加的 SNOW 格类型；512×512 无缝纹理）。 */
+    public static final String CELL_SNOW_FILE = "cell-snow.png";
 
     /**
      * 默认图**文件名白名单**（接口契约 §63.3：读端点只认白名单里的名字）。
@@ -192,7 +196,7 @@ public final class DefaultAssets {
             ITEM_CONSUMABLE_ICON_FILE,
             ITEM_MATERIAL_ICON_FILE,
             ITEM_CURRENCY_ICON_FILE,
-            // 地图格类型底图（D158 / 批次 134）：八张一次加齐。漏一个的表现与其它默认图一样——
+            // 地图格类型底图（D158 / 批次 134 八张 + 2026-12-18 SNOW 雪地第九张）。漏一个的表现与其它默认图一样——
             // 读端点对它回 404、地图上那一格是碎图，而接口响应里的 URL 完全正确。
             CELL_GRASS_FILE,
             CELL_SOIL_FILE,
@@ -201,7 +205,8 @@ public final class DefaultAssets {
             CELL_SWAMP_FILE,
             CELL_WATER_FILE,
             CELL_RUINS_FILE,
-            CELL_OBSTACLE_FILE);
+            CELL_OBSTACLE_FILE,
+            CELL_SNOW_FILE);
 
     /**
      * 物品类型码值 → 默认图标文件名（默认素材通用规则 §25 R3 的选图规则）。
@@ -421,7 +426,7 @@ public final class DefaultAssets {
     }
 
     /**
-     * 地图格类型码值 → 默认底图文件名的**规范顺序**（= 字典 {@code MAP_CELL_TYPE} 的 sortNo 1..8）。
+     * 地图格类型码值 → 默认底图文件名的**规范顺序**（= 字典 {@code MAP_CELL_TYPE} 的 sortNo 1..9）。
      *
      * 用 `LinkedHashMap` 而不是 `Map.of`：{@link #cellTypeImageUrls()} 与
      * `GET /api/assets/defaults/cell-types` 的**响应顺序就是这个顺序**，
@@ -442,6 +447,7 @@ public final class DefaultAssets {
         byType.put("WATER", CELL_WATER_FILE);
         byType.put("RUINS", CELL_RUINS_FILE);
         byType.put("OBSTACLE", CELL_OBSTACLE_FILE);
+        byType.put("SNOW", CELL_SNOW_FILE);
         return java.util.Collections.unmodifiableMap(byType);
     }
 
@@ -451,7 +457,7 @@ public final class DefaultAssets {
      * 为什么这里允许 `null`（其它默认图都保证非 null）：格类型是**管理员可扩的字典**，
      * 新增一个码值时程序里还没有对应图片，编不出一个"正确"的 URL。返回 `null` 让调用方
      * 回落到字典里那一项的 `colorValue` 纯色填充，比给一张**错误的**图（比如一律给草地）诚实。
-     * 八个内置码值恒有图——它们与 {@link #DEFAULT_FILE_NAMES} 一一对应。
+     * 九个内置码值恒有图——它们与 {@link #DEFAULT_FILE_NAMES} 一一对应。
      */
     public static String cellTypeImageUrl(String cellType) {
         if (cellType == null) {
@@ -462,7 +468,7 @@ public final class DefaultAssets {
     }
 
     /**
-     * 八个格类型码值 → 默认底图 URL，**顺序 = 字典 sortNo 升序**（见 {@link #CELL_TYPE_IMAGE_FILES}）。
+     * 九个格类型码值 → 默认底图 URL，**顺序 = 字典 sortNo 升序**（见 {@link #CELL_TYPE_IMAGE_FILES}）。
      *
      * 返回不可变的有序 Map：`GET /api/assets/defaults/cell-types` 直接把它放进响应 `data`，
      * 前端拿到就能按顺序渲染字典页 / 调色板，不必再取一次字典。

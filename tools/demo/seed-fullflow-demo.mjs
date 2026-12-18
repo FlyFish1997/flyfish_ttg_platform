@@ -1,7 +1,7 @@
 /**
  * 「全流程演示数据」造数脚本（走真实 HTTP 接口，不改产品代码）。
  *
- * 故事线（一个从世界观到战斗的完整闭环）：
+ * 故事线（一个从世界观到战役行动流水的完整闭环；战斗台已由 D168 移除，脚本不再造战斗）：
  *   世界观「全流程·雾港纪元」
  *     → 剧本「全流程·雾港三夜」（4 章全部发布）
  *     → 书架「全流程·雾港书架」上架
@@ -11,7 +11,7 @@
  *     → 战役「全流程·雾港三夜团」（2 个玩家 + 4 张卡）
  *     → 2 场次（1 场已结束带进度章节 / 1 场计划中）+ 出勤 + 推进到第二章
  *     → 行动顺序结算 + 8 条行动流水（SAY / END_TURN × 4 人，回合推到第 2 回合）
- *     → 1 场进行中战斗（4 名参战者 + 先手）+ 4 张卡落在第二章地图上
+ *     → 4 张卡落在第二章地图上（先落位再结算行动顺序）
  *
  * 前置：
  *   .\start.ps1 -Demo -Reset
@@ -21,7 +21,7 @@
  * 幂等口径（可重复执行）：
  *   - 账号 / 分组：存在就登录复用；
  *   - 世界观 / 剧本 / 章节 / 书架 / 地图 / 建筑 / 物品 / 天赋 / 技能 / 角色卡 / 战役：按**名称**复用；
- *   - 场次 / 出勤 / 推进章节 / 行动顺序 / 行动流水 / 战斗 / 站位：按「是否已有」跳过；
+ *   - 场次 / 出勤 / 推进章节 / 行动顺序 / 行动流水 / 站位：按「是否已有」跳过；
  *   - 末尾只读重读并打印核对表，任何一项不达标 → 退出码 1。
  */
 
@@ -596,7 +596,7 @@ log('六张卡已配齐：每张 6 件物品（4 个装备槽 + 背包 + 消耗�
 
 step('战役：2 个玩家 + 4 张战役角色卡')
 const campaign = await ensureCampaign(shop.token, CAMPAIGN_NAME, scenario.scenarioId, {
-  summary: '全流程演示：两个玩家在雾港第一夜集合，推进到第二章地图，回合与战斗都在进行中。',
+  summary: '全流程演示：两个玩家在雾港第一夜集合，推进到第二章地图，回合与行动流水都在进行中。',
   playerLimit: 4,
   startDate: '2026-11-10',
 })
@@ -629,21 +629,24 @@ if (Number(chapterNow.currentChapterNo ?? 1) < 2) {
   log('战役进度已在第 ' + chapterNow.currentChapterNo + ' 章')
 }
 
-step('进行中战斗：4 名参战者 + 先手')
-let battleList = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/battles', null, shop.token), '读战役战斗')
-let battle = (battleList ?? [])[0] ?? null
-if (!battle) {
-  battle = must(await call('POST', '/api/campaigns/' + campaign.campaignId + '/battles', { mapId: maps[1].mapId }, shop.token), '建战斗')
-  for (const cc of [ccKeeper, ccInn, ccFerry, ccScribe]) {
-    const r = await call('POST', '/api/battles/' + battle.battleId + '/participants', { campaignCharacterId: cc.campaignCharacterId }, shop.token)
-    if (!(r.status === 200 && r.json?.code === 0)) log('  加参战者：' + r.status + '/' + JSON.stringify(r.json))
-  }
-  const ini = await call('POST', '/api/battles/' + battle.battleId + '/initiative', null, shop.token)
-  if (ini.status === 200 && ini.json?.code === 0) log('战斗先手已结算（4 名参战者）')
-  else log('  战斗先手：' + ini.status + '/' + JSON.stringify(ini.json))
-} else {
-  log('战斗已存在，跳过')
+step('战斗台已移除（D168）：跳过旧版战斗造数，保留战役层行动流水')
+
+step('四张卡落在第二章地图上')
+const map2 = maps[1]
+const campCharsFinal = await campaignCharacters(shop.token, campaign.campaignId)
+const byName = new Map((campCharsFinal ?? []).map((c) => [c.characterName, c]))
+const spots = [
+  { name: npcKeeper.characterName, token: shop.token, row: 5, col: 2 },
+  { name: npcInn.characterName, token: shop.token, row: 6, col: 2 },
+  { name: pcFerry.characterName, token: p1.token, row: 5, col: 6 },
+  { name: pcScribe.characterName, token: p2.token, row: 6, col: 6 },
+]
+for (const spot of spots) {
+  const cc = byName.get(spot.name)
+  if (!cc) { log('  战役里找不到卡 ' + spot.name); continue }
+  await placePosition(spot.token, cc.characterId, map2.mapId, spot.row, spot.col)
 }
+log('落位：老周(5,2) / 白姨(6,2) / 船工(5,6) / 抄经人(6,6)')
 
 step('行动顺序结算 + 4 回合行动流水')
 const existingActions = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/actions', null, shop.token), '读行动流水')
@@ -670,23 +673,6 @@ if ((existingActions ?? []).length === 0) {
   log('行动流水已存在（' + existingActions.length + ' 条），跳过')
 }
 
-step('四张卡落在第二章地图上')
-const map2 = maps[1]
-const campCharsFinal = await campaignCharacters(shop.token, campaign.campaignId)
-const byName = new Map((campCharsFinal ?? []).map((c) => [c.characterName, c]))
-const spots = [
-  { name: npcKeeper.characterName, token: shop.token, row: 5, col: 2 },
-  { name: npcInn.characterName, token: shop.token, row: 6, col: 2 },
-  { name: pcFerry.characterName, token: p1.token, row: 5, col: 6 },
-  { name: pcScribe.characterName, token: p2.token, row: 6, col: 6 },
-]
-for (const spot of spots) {
-  const cc = byName.get(spot.name)
-  if (!cc) { log('  战役里找不到卡 ' + spot.name); continue }
-  await placePosition(spot.token, cc.characterId, map2.mapId, spot.row, spot.col)
-}
-log('落位：老周(5,2) / 白姨(6,2) / 船工(5,6) / 抄经人(6,6)')
-
 step('核对：只读重读')
 const myMaps = must(await call('GET', '/api/maps/mine', null, shop.token), '读地图')
 const myBuildings = must(await call('GET', '/api/buildings/mine', null, shop.token), '读建筑')
@@ -696,7 +682,6 @@ const finalMembers = must(await call('GET', '/api/campaigns/' + campaign.campaig
 const finalChars = await campaignCharacters(shop.token, campaign.campaignId)
 const finalSessions = await sessionsOf(shop.token, campaign.campaignId)
 const finalActions = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/actions', null, shop.token), '读行动')
-const finalBattles = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/battles', null, shop.token), '读战斗')
 const finalBoard = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/board', null, shop.token), '读桌面')
 const placements1 = must(await call('GET', '/api/maps/' + maps[0].mapId + '/buildings', null, shop.token), '读落位1')
 const placements2 = must(await call('GET', '/api/maps/' + maps[1].mapId + '/buildings', null, shop.token), '读落位2')
@@ -745,7 +730,6 @@ const checks = {
   '场次 2 场': (finalSessions ?? []).length >= 2,
   '已推进到第 2 章': Number(finalCampaign.currentChapterNo ?? 1) >= 2,
   '行动流水 ≥ 8 条': (finalActions ?? []).length >= 8,
-  '战斗 1 场': (finalBattles ?? []).length >= 1,
   '桌面有当前行动者': Boolean(finalBoard?.currentActorCampaignCharacterId),
   '回合号 ≥ 2': Number(finalBoard?.roundNo ?? 1) >= 2,
 }

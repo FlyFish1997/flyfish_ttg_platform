@@ -14,6 +14,14 @@ import { wrapSpeechBubbleText } from './speechBubbleText'
 import { decodeVision } from './visionFog'
 import { movePose, beatIndexAt, lerpPoint, formatMovePose, DEFAULT_STEP_MS } from './moveMotion'
 import {
+  FX_DASH_FRACTION,
+  FX_SHAKE_CELLS,
+  FX_TEXT_RISE_CELLS,
+  type ActionFxPlan,
+  type ActionFxSample,
+  type FxCell
+} from './actionFx'
+import {
   advanceHover,
   displayHover,
   floatOffsetCells,
@@ -1192,11 +1200,16 @@ function draw(): void {
       continue
     }
     const lift = tokenElevationForDraw(token)
-    drawToken(ctx, token, x, y - lift, tokenMotionForDraw(token))
+    // D184：动作反馈的前冲 / 受击抖动只偏移绘制坐标，不改棋子真值与命中
+    const fxOff = tokenActionFxOffset(token)
+    drawToken(ctx, token, x + fxOff.dx, y - lift + fxOff.dy, tokenMotionForDraw(token))
   }
 
   // ---- 8) 头顶对话气泡（批次 147 / 契约 §139）：单独一轮、按 y 排序，画在所有棋子之后 ----
   drawSpeechBubbles(ctx, tokens, visible)
+
+  // ---- 9) D184 动作反馈表演（飘字 / 光弹 / 扩散环；只读页面层给出的采样结果） ----
+  drawActionFx(ctx, visible)
 
   // 第二层：写只读标尺 `data-token-fx`（悬浮 / 光环呼吸 / 轻浮动）；渲染只在这里统一写一次
   publishTokenFx()
@@ -1746,6 +1759,169 @@ function finishMoveAnimation(): void {
   anim.resolve()
 }
 
+// ---------- D184：动作反馈表演（第三层 2D 渲染；时间轴 / 队列由页面层驱动） ----------
+
+/**
+ * 当前帧的动作反馈采样（null = 无表演）。页面层每帧调用 `applyActionFxFrame(sample)` 写入并重画；
+ * 表演结束 / 跳过调用 `clearActionFx()` 清空并移除只读标尺 `data-action-fx`。
+ * 2D 侧与 3D 画同一套东西：飘字（描边彩色粗字）、光弹（发光圆点）、扩散环（椭圆环）、
+ * 前冲 / 受击抖动（`tokenActionFxOffset` 只改绘制坐标，不改棋子真值）。
+ */
+let actionFxSample: ActionFxSample | null = null
+
+function easeFxOutCubic(t: number): number {
+  const c = 1 - Math.min(1, Math.max(0, t))
+  return 1 - c * c * c
+}
+
+/** 动作反馈给棋子的绘制偏移（逻辑像素；DASH 朝目标前冲、目标受击 / 闪避左右抖）。 */
+function tokenActionFxOffset(token: BoardCanvasToken): { dx: number; dy: number } {
+  const sample = actionFxSample
+  if (!sample || moveAnimation) {
+    return { dx: 0, dy: 0 }
+  }
+  let dx = 0
+  let dy = 0
+  for (const cs of sample.cues) {
+    if (!cs.active) {
+      continue
+    }
+    const cue = cs.cue
+    if (cue.actorId === token.campaignCharacterId && cue.motion === 'DASH' && cs.dash01 > 0 && cue.from && cue.to) {
+      const a = centerOf(cue.from.rowNo, cue.from.colNo)
+      const b = centerOf(cue.to.rowNo, cue.to.colNo)
+      dx += (b.x - a.x) * FX_DASH_FRACTION * cs.dash01
+      dy += (b.y - a.y) * FX_DASH_FRACTION * cs.dash01
+    }
+    if (
+      cue.shake &&
+      cs.shake !== 0 &&
+      cue.targetId === token.campaignCharacterId &&
+      cue.targetId !== cue.actorId
+    ) {
+      dx += cs.shake * FX_SHAKE_CELLS * (halfW.value * 2)
+    }
+  }
+  return { dx, dy }
+}
+
+/** 动作反馈在 2D 画布上的叠层：飘字 / 光弹 / 扩散环（全部逻辑坐标）。 */
+function drawActionFx(ctx: CanvasRenderingContext2D, visible: (cx: number, cy: number, extra: number) => boolean): void {
+  const sample = actionFxSample
+  if (!sample) {
+    return
+  }
+  const hw = halfW.value
+  const hh = halfH.value
+  const radius = Math.max(4, Math.round(hw * 0.5))
+  /** 棋子视觉中心：格心上移 0.2×halfH + 0.9×半径（与命中中心同一口径）。 */
+  const anchorOf = (cell: FxCell): { x: number; y: number } => {
+    const c = centerOf(cell.rowNo, cell.colNo)
+    return { x: c.x, y: c.y - (Math.round(hh * 0.2) + radius * 0.9) }
+  }
+  ctx.save()
+  for (const cs of sample.cues) {
+    if (!cs.active) {
+      continue
+    }
+    const cue = cs.cue
+    const from = cue.from
+    const to = cue.to ?? cue.from
+    if (!to) {
+      continue
+    }
+    const target = anchorOf(to)
+    if (!visible(target.x, target.y, radius * 4)) {
+      continue
+    }
+    // 1) BOLT 光弹：从行动者飞向目标
+    if (cue.motion === 'BOLT' && cs.bolt01 < 1 && from) {
+      const a = anchorOf(from)
+      const t = easeFxOutCubic(cs.bolt01)
+      const px = a.x + (target.x - a.x) * t
+      const py = a.y + (target.y - a.y) * t - Math.sin(Math.PI * cs.bolt01) * hh * 1.6
+      ctx.save()
+      ctx.globalAlpha = 1
+      ctx.fillStyle = cue.color
+      ctx.beginPath()
+      ctx.arc(px, py, radius * 0.42, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.globalAlpha = 0.35
+      ctx.beginPath()
+      ctx.arc(px, py, radius * 0.75, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#ffffff'
+      ctx.globalAlpha = 0.95
+      ctx.beginPath()
+      ctx.arc(px, py, radius * 0.16, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.restore()
+    }
+    // 2) 扩散环：椭圆从目标脚下放大并淡出
+    if (cue.pulse && cs.pulse01 > 0 && cs.pulse01 < 1) {
+      const ringX = target.x
+      const ringY = target.y + radius * 0.75
+      const rx = radius * (0.65 + cs.pulse01 * 1.3)
+      const ry = rx * 0.5
+      ctx.save()
+      ctx.globalAlpha = Math.max(0, (1 - cs.pulse01) * 0.9)
+      ctx.strokeStyle = cue.color
+      ctx.lineWidth = Math.max(2, radius * 0.16)
+      ctx.beginPath()
+      ctx.ellipse(ringX, ringY, rx, ry, 0, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.restore()
+    }
+    // 3) 飘字：描边彩色粗字，弹入 + 上浮 + 末段淡出
+    if (cs.textOpacity > 0 && cue.text !== '') {
+      const pop = 0.82 + 0.28 * Math.min(1, cs.float01 / 0.14)
+      let fontPx = Math.max(14, Math.round(radius * 1.55 * pop))
+      ctx.save()
+      ctx.globalAlpha = cs.textOpacity
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.lineJoin = 'round'
+      ctx.font = `900 ${fontPx}px "Microsoft YaHei", "PingFang SC", sans-serif`
+      // 长句（对话 / 赠予）按画布宽度收字号，避免横跨整张图
+      const measured = ctx.measureText(cue.text).width
+      const maxWidth = hw * 5.2
+      if (measured > maxWidth && measured > 0) {
+        fontPx = Math.max(11, Math.floor((fontPx * maxWidth) / measured))
+        ctx.font = `900 ${fontPx}px "Microsoft YaHei", "PingFang SC", sans-serif`
+      }
+      const tx = target.x
+      const ty = target.y - radius * 1.15 - easeFxOutCubic(cs.float01) * FX_TEXT_RISE_CELLS * (hw * 2)
+      ctx.lineWidth = Math.max(4, Math.round(fontPx * 0.18))
+      ctx.strokeStyle = 'rgba(8, 14, 26, 0.92)'
+      ctx.strokeText(cue.text, tx, ty)
+      ctx.fillStyle = cue.color
+      ctx.fillText(cue.text, tx, ty)
+      ctx.restore()
+    }
+  }
+  ctx.restore()
+}
+
+/** 页面层每帧调用：写入标尺 + 重画（只读采样结果，不改数据、不发请求）。 */
+function applyActionFxFrame(sample: ActionFxSample, _plan?: ActionFxPlan): void {
+  actionFxSample = sample
+  const cv = canvasRef.value
+  if (cv && cv.dataset.actionFx !== sample.marker) {
+    cv.dataset.actionFx = sample.marker
+  }
+  draw()
+}
+
+/** 页面层在表演结束 / 跳过 / 卸载时调用：清空采样、删除标尺并重画回无表演状态。 */
+function clearActionFx(): void {
+  actionFxSample = null
+  const cv = canvasRef.value
+  if (cv && cv.dataset.actionFx !== undefined) {
+    delete cv.dataset.actionFx
+  }
+  draw()
+}
+
 // ---------- 命中测试 ----------
 
 /** 事件坐标 → 逻辑坐标。 */
@@ -1953,6 +2129,11 @@ onBeforeUnmount(() => {
   }
   tokenFx.clear()
   hoveredTokenId = null
+  // D184：卸载时清掉动作反馈采样与只读标尺
+  actionFxSample = null
+  if (canvasRef.value && canvasRef.value.dataset.actionFx !== undefined) {
+    delete canvasRef.value.dataset.actionFx
+  }
   if (animRafId !== 0) {
     cancelAnimationFrame(animRafId)
     animRafId = 0
@@ -1988,7 +2169,11 @@ defineExpose({
    * 播一段移动动画（§59.1 第 4 条）：棋子沿路径逐格移动，Promise 在动画结束时兑现。
    * 与 3D 版同一契约（页面在两套渲染器之间可无缝切换）。
    */
-  playMovePath
+  playMovePath,
+  /** D184 动作反馈：页面层每帧把 `sampleActionFx` 的采样结果交给 2D 渲染器重画。 */
+  applyActionFxFrame,
+  /** D184 动作反馈：表演结束 / 跳过 / 卸载时清空采样、移除 `data-action-fx` 并重画。 */
+  clearActionFx
 })
 </script>
 

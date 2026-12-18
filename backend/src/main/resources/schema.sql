@@ -3616,6 +3616,11 @@ where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_T
 
 insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_MAP_CELL_TYPE_SNOW', 'MAP_CELL_TYPE', 'SNOW', '雪地', null, 9, 1, '#DCEEF8', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' and item_code = 'SNOW');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_MAP_BUILDING_STATUS_INTACT', 'MAP_BUILDING_STATUS', 'INTACT', '完好', null, 1, 1, '#67C23A', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'MAP_BUILDING_STATUS' and item_code = 'INTACT');
 

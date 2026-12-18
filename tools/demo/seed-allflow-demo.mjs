@@ -499,10 +499,11 @@ async function placePosition(token, characterId, mapId, rowNo, colNo) {
 }
 
 /** 战役内补经验 → 手动升级，直到到达目标等级（两轨都不可升就停）。 */
-async function levelUpTo(campaignId, ccId, targetLevel, operatorToken, currentLevel) {
+async function levelUpTo(campaignId, ccId, targetLevel, operatorToken, currentLevel, expToken) {
   let level = Number(currentLevel ?? 0)
   if (targetLevel <= 1 || level >= targetLevel) return level
-  must(await call('POST', '/api/campaigns/' + campaignId + '/characters/' + ccId + '/exp', { amount: 40000, reason: TAG + '·全流程造数' }, operatorToken), '补经验')
+  // 补经验 = 店家操作；升级 / 加点 = 卡主本人操作（D 系列拆分后的权限口径）
+  must(await call('POST', '/api/campaigns/' + campaignId + '/characters/' + ccId + '/exp', { amount: 40000, reason: TAG + '·全流程造数' }, expToken ?? operatorToken), '补经验')
   for (let i = 0; i < 24; i += 1) {
     const r = await call('POST', '/api/campaigns/' + campaignId + '/characters/' + ccId + '/level-up', null, operatorToken)
     if (!(r.status === 200 && r.json?.code === 0)) {
@@ -601,8 +602,12 @@ const MAP_SPECS = [
     desc: '渡口的主街，退潮时露出湿滑的石阶。',
     extraCells: [{ rowNo: 1, colNo: 1, cellType: 'WATER', passable: 0, effectDesc: '涨潮时的深水' },
       { rowNo: 1, colNo: 2, cellType: 'WATER', passable: 0, effectDesc: '涨潮时的深水' },
-      { rowNo: 8, colNo: 10, cellType: 'OBSTACLE', passable: 0, moveCost: 2, effectDesc: '倒塌的货箱' },
-      { rowNo: 10, colNo: 4, cellType: 'RUINS', passable: 1, moveCost: 2, effectDesc: '塌了一半的石阶' }],
+       { rowNo: 8, colNo: 10, cellType: 'OBSTACLE', passable: 0, moveCost: 2, effectDesc: '倒塌的货箱' },
+       { rowNo: 10, colNo: 4, cellType: 'RUINS', passable: 1, moveCost: 2, effectDesc: '塌了一半的石阶' },
+       { rowNo: 8, colNo: 1, cellType: 'SNOW', passable: 1, moveCost: 1, effectDesc: '渡口背阴处终年不化的积雪' },
+       { rowNo: 8, colNo: 2, cellType: 'SNOW', passable: 1, moveCost: 1, effectDesc: '渡口背阴处终年不化的积雪' },
+       { rowNo: 9, colNo: 1, cellType: 'SNOW', passable: 1, moveCost: 1, effectDesc: '渡口背阴处终年不化的积雪' },
+       { rowNo: 9, colNo: 2, cellType: 'SNOW', passable: 1, moveCost: 1, effectDesc: '渡口背阴处终年不化的积雪' }],
   },
   {
     chapterNo: 2, name: TAG + '·钟楼广场', row: 12, col: 12, type: 'OUTDOOR',
@@ -621,14 +626,21 @@ const MAP_SPECS = [
     chapterNo: 4, name: TAG + '·城墙缺口', row: 11, col: 11, type: 'OUTDOOR',
     desc: '城墙上的缺口，风从这里灌进城里。',
     extraCells: [{ rowNo: 1, colNo: 1, cellType: 'WATER', passable: 0, effectDesc: '护城河的余水' },
-      { rowNo: 8, colNo: 8, cellType: 'OBSTACLE', passable: 0, moveCost: 2, effectDesc: '坠落的城砖' },
-      { rowNo: 4, colNo: 8, cellType: 'RUINS', passable: 1, moveCost: 2, effectDesc: '半塌的箭楼' }],
+       { rowNo: 8, colNo: 8, cellType: 'OBSTACLE', passable: 0, moveCost: 2, effectDesc: '坠落的城砖' },
+       { rowNo: 4, colNo: 8, cellType: 'RUINS', passable: 1, moveCost: 2, effectDesc: '半塌的箭楼' },
+       { rowNo: 8, colNo: 2, cellType: 'SNOW', passable: 1, moveCost: 1, effectDesc: '城墙缺口灌进来的积雪' },
+       { rowNo: 8, colNo: 3, cellType: 'SNOW', passable: 1, moveCost: 1, effectDesc: '城墙缺口灌进来的积雪' },
+       { rowNo: 9, colNo: 2, cellType: 'SNOW', passable: 1, moveCost: 1, effectDesc: '城墙缺口灌进来的积雪' },
+       { rowNo: 9, colNo: 3, cellType: 'SNOW', passable: 1, moveCost: 1, effectDesc: '城墙缺口灌进来的积雪' }],
   },
   {
     chapterNo: 5, name: TAG + '·退潮祭坛', row: 9, col: 9, type: 'INDOOR',
     desc: '退潮后才会露出的第七级石阶与祭坛。',
     extraCells: [{ rowNo: 4, colNo: 1, cellType: 'OBSTACLE', passable: 0, effectDesc: '堵住侧门的石台' },
-      { rowNo: 1, colNo: 4, cellType: 'RUINS', passable: 1, moveCost: 2, effectDesc: '断掉的石阶' }],
+      { rowNo: 1, colNo: 4, cellType: 'RUINS', passable: 1, moveCost: 2, effectDesc: '断掉的石阶' },
+      { rowNo: 1, colNo: 6, cellType: 'SNOW', passable: 1, moveCost: 1, effectDesc: '祭坛阴影里的霜雪' },
+      { rowNo: 1, colNo: 7, cellType: 'SNOW', passable: 1, moveCost: 1, effectDesc: '祭坛阴影里的霜雪' },
+      { rowNo: 2, colNo: 7, cellType: 'SNOW', passable: 1, moveCost: 1, effectDesc: '祭坛阴影里的霜雪' }],
   },
 ]
 
@@ -1099,7 +1111,7 @@ log('十张卡已配齐：每张 6 件物品（4 个装备槽 + 背包 + 消耗�
 step('战役 A：4 个玩家 + 10 张战役角色卡')
 const campaignWasNew = (await findCampaign(shop.token, CAMPAIGN_NAME)) === null
 const campaign = await ensureCampaign(shop.token, CAMPAIGN_NAME, scenario.scenarioId, {
-  summary: '万象全流程：四个玩家带着十张卡从渡口走到祭坛，回合与战斗都在进行中。',
+  summary: '万象全流程：四个玩家带着十张卡从渡口走到祭坛，回合与行动流水都在进行中。',
   playerLimit: 6,
   startDate: '2026-11-20',
 })
@@ -1147,12 +1159,14 @@ step('玩家卡升级（补经验 → 手动升级）+ 技能点加点')
 const playerSpecs = CARD_SPECS.filter((s) => s.kind === 'PLAYER')
 for (const spec of playerSpecs) {
   const cc = campaignCards[spec.key]
+  // 玩家卡的补经验 / 升级 / 加点只能由卡主本人操作（店家代操作会 40964）
+  const ownerToken = players[spec.owner].token
   const before = await currentLevelOf(cardByName[spec.key].characterId, 'PLAYER', shop.token, players[spec.owner].token)
-  const level = await levelUpTo(campaign.campaignId, cc.campaignCharacterId, spec.targetLevel, shop.token, before)
-  const budget = await attrPointOf(campaign.campaignId, cc.campaignCharacterId, shop.token)
+  const level = await levelUpTo(campaign.campaignId, cc.campaignCharacterId, spec.targetLevel, ownerToken, before, shop.token)
+  const budget = await attrPointOf(campaign.campaignId, cc.campaignCharacterId, ownerToken)
   const current = await currentAttrsOf(cardByName[spec.key].characterId, 'PLAYER', shop.token, players[spec.owner].token)
   const allocated = budget > 0 && !allocSatisfied(spec, current)
-    ? await allocate(campaign.campaignId, cc.campaignCharacterId, spec.alloc, shop.token) : null
+    ? await allocate(campaign.campaignId, cc.campaignCharacterId, spec.alloc, ownerToken) : null
   log('  ' + spec.name + '：等级 ' + before + ' → ' + level + '（目标 ' + spec.targetLevel + '）'
     + (allocated ? '，加点后属性 ' + JSON.stringify(allocated.attrsAfter) : '，本次未加点'))
 }
@@ -1210,77 +1224,8 @@ if ((existingActions ?? []).length === 0) {
   log('行动流水已存在（' + existingActions.length + ' 条），跳过')
 }
 
-step('进行中战斗：十名参战者 + 先手 + 若干回合动作')
-let battleList = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/battles', null, shop.token), '读战役战斗')
-let battle = (battleList ?? [])[0] ?? null
-if (!battle) {
-  battle = must(await call('POST', '/api/campaigns/' + campaign.campaignId + '/battles', { mapId: map2.mapId }, shop.token), '建战斗')
-  log('新建战斗 ' + battle.battleId)
-} else {
-  log('战斗已存在（' + battle.battleId + '），补参战者')
-}
-// 幂等补参战者：已在战斗里的重复加入会被拒绝（40918），只记计数不算错。
-let added = 0
-for (const key of CARD_SPECS.map((s) => s.key)) {
-  const cc = campaignCards[key]
-  const r = await call('POST', '/api/battles/' + battle.battleId + '/participants', { campaignCharacterId: cc.campaignCharacterId }, shop.token)
-  if (r.status === 200 && r.json?.code === 0) added += 1
-  else if (r.json?.code !== 40918) log('  · 加参战者 ' + key + '：' + r.status + ' / ' + JSON.stringify(r.json))
-}
-log('本次新增参战者 ' + added + ' 名（已在名单里的跳过）')
-const ini = await call('POST', '/api/battles/' + battle.battleId + '/initiative', null, shop.token)
-if (ini.status === 200 && ini.json?.code === 0) log('战斗先手已结算（' + CARD_SPECS.length + ' 名参战者）')
-else log('  · 战斗先手：' + ini.status + ' / ' + JSON.stringify(ini.json))
-// 中途加入者 join_round = 加入时的战斗回合，本回合行动会 40936 → 有新参战者时先推进一回合。
-if (added > 0) {
-  const nextRound = await call('POST', '/api/battles/' + battle.battleId + '/rounds/next', null, shop.token)
-  if (nextRound.status === 200 && nextRound.json?.code === 0) log('战斗回合已推进到第 ' + nextRound.json.data.roundNo + ' 回合')
-  else log('  · 战斗推进回合：' + nextRound.status + ' / ' + JSON.stringify(nextRound.json))
-}
-
-// 战斗内的动作：能打就打（打最近的一位），打不到也要留下 SAY / END_TURN，保证流水完整。
-// 幂等：战斗里已经有 WEAPON_DAMAGE 就不再重放（重复执行脚本不该叠加伤害）。
-const battleActionLog = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/actions', null, shop.token), '读行动流水')
-const hasBattleDamage = (battleActionLog ?? []).some((a) => a.actionType === 'WEAPON_DAMAGE')
-if (hasBattleDamage) {
-  log('战斗动作已存在（已有 WEAPON_DAMAGE 流水），跳过')
-} else {
-  const participants = new Set(CARD_SPECS.map((s) => campaignCards[s.key].campaignCharacterId))
-  for (let i = 0; i < 8; i += 1) {
-    const boardNow = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/board', null, shop.token), '读战役桌面')
-    const actor = boardNow?.currentActorCampaignCharacterId ?? null
-    if (!actor || !participants.has(actor)) { log('  · 当前行动者不在战斗参战者里，停止造战斗动作'); break }
-    const charsNow = await campaignCharacters(shop.token, campaign.campaignId)
-    const actorRow = charsNow.find((c) => c.campaignCharacterId === actor)
-    const hosting = actorRow?.characterKind === 'PLAYER' ? true : undefined
-    // 站位从战役桌面取（CharacterView.rowNo / colNo），选曼哈顿距离最近的一位作目标。
-    const cells = (boardNow?.characters ?? [])
-      .filter((c) => participants.has(c.campaignCharacterId) && c.rowNo !== null && c.colNo !== null)
-    const actorCell = cells.find((c) => c.campaignCharacterId === actor)
-    const others = cells.filter((c) => c.campaignCharacterId !== actor)
-    let target = null
-    if (actorCell) {
-      const dist = (c) => Math.abs(c.rowNo - actorCell.rowNo) + Math.abs(c.colNo - actorCell.colNo)
-      others.sort((a, b) => dist(a) - dist(b))
-      target = others[0]?.campaignCharacterId ?? null
-    }
-    const weaponDamage = await call('POST', '/api/campaigns/' + campaign.campaignId + '/actions', {
-      actionType: 'WEAPON_DAMAGE', actorCampaignCharacterId: actor, targetCampaignCharacterId: target, hosting,
-    }, shop.token)
-    if (weaponDamage.status === 200 && weaponDamage.json?.code === 0) log('  · 武器攻击成功')
-    else log('  · 武器攻击未成（' + (weaponDamage.json?.message ?? weaponDamage.status) + '）')
-    const say = await call('POST', '/api/campaigns/' + campaign.campaignId + '/actions', {
-      actionType: 'SAY', actorCampaignCharacterId: actor, sayText: '潮线过了，退！', hosting,
-    }, shop.token)
-    if (!(say.status === 200 && say.json?.code === 0)) log('  · SAY：' + say.status + ' / ' + JSON.stringify(say.json))
-    const end = await call('POST', '/api/campaigns/' + campaign.campaignId + '/actions', {
-      actionType: 'END_TURN', actorCampaignCharacterId: actor, hosting,
-    }, shop.token)
-    if (!(end.status === 200 && end.json?.code === 0)) { log('  · END_TURN：' + end.status + ' / ' + JSON.stringify(end.json)); break }
-  }
-  const after = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/actions', null, shop.token), '读行动流水')
-  log('战斗后行动流水：' + (after ?? []).length + ' 条')
-}
+step('战斗台已移除（D168）：跳过旧版战斗造数，保留战役层动作流水')
+log('  · 战斗相关接口与字典已由 D168 移除；行动流水 ' + (must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/actions', null, shop.token), '读行动流水') ?? []).length + ' 条')
 
 step('战役 A 施加增减益（13 条角色实例行）')
 // 放在所有「推进战役回合」的步骤之后：每推一回合，实例行 remaining_rounds −1、归零即物理删除（§70.8），
@@ -1345,7 +1290,6 @@ const finalMembers = must(await call('GET', '/api/campaigns/' + campaign.campaig
 const finalChars = await campaignCharacters(shop.token, campaign.campaignId)
 const finalSessions = await sessionsOf(shop.token, campaign.campaignId)
 const finalActions = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/actions', null, shop.token), '读行动')
-const finalBattles = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/battles', null, shop.token), '读战斗')
 const finalBoard = must(await call('GET', '/api/campaigns/' + campaign.campaignId + '/board', null, shop.token), '读桌面')
 const finalCamp2 = must(await call('GET', '/api/campaigns/' + campaign2.campaignId, null, shop.token), '读冷钟团')
 const finalBuffs = must(await call('GET', '/api/buffs', null, shop.token), '读增减益定义')
@@ -1438,7 +1382,6 @@ const checks = {
   '战役 A 场次 3 场': (finalSessions ?? []).length >= 3,
   '战役 A 已推进到第 3 章': Number(finalCampaign.currentChapterNo ?? 1) >= 3,
   '战役 A 行动流水 ≥ 20 条': (finalActions ?? []).length >= 20,
-  '战役 A 战斗 1 场': (finalBattles ?? []).length >= 1,
   '战役 A 桌面有当前行动者': Boolean(finalBoard?.currentActorCampaignCharacterId),
   '增减益定义 14 条': tagBuffs.length >= 14,
   '增减益定义覆盖增益与减益': new Set(tagBuffs.map((b) => b.buffCategory)).size === 2,
@@ -1467,7 +1410,7 @@ log('\n建议验收路径（前端 5173）：')
 log('  店家 all_shop → /scenarios（「' + SCENARIO_NAME + '」5 章）→ /maps（5 张地图，每张都有建筑落位）')
 log('  店家 all_shop → /buildings（7 座建筑）→ /npcs（6 张 NPC 卡，职业 / 等级 / 属性各不相同）')
 log('  店家 all_shop → /campaigns（「' + CAMPAIGN_NAME + '」进行中 / 「' + CAMPAIGN2_NAME + '」历史）')
-log('  战役桌面 → 地图 = 地窖回廊，10 张卡有站位、有当前行动者、有行动流水与进行中战斗')
+log('  战役桌面 → 地图 = 地窖回廊，10 张卡有站位、有当前行动者、有行动流水（战斗台已由 D168 移除，不再造战斗）')
 log('  玩家 all_p1..all_p4 → /my-campaigns（在途战役 + 出勤记录）与 /my-characters（各自的玩家卡）')
 if (failed.length > 0) {
   log('\n核对未通过：' + failed.map(([k]) => k).join('；'))

@@ -19,8 +19,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * 保护的口径：
  * - **码值来源 = 字典 `MAP_CELL_TYPE` 的全部行**（含停用，按 `sortNo` 排序）：
- *   `GET` 每行 `{cellType, cellTypeLabel, status, staminaCost}`；种子里的八行默认值是
- *   SWAMP = 2、其余七类 = 1；**新增类型默认 1**；
+ *   `GET` 每行 `{cellType, cellTypeLabel, status, staminaCost}`；种子里的九行默认值是
+ *   SWAMP = 2、其余八类（含 2026-12-18 追加的 SNOW 雪地）= 1；**新增类型默认 1**；
  * - **`GET` 权限 = `SHOP_OR_ADMIN`**：店家 200、玩家 `40300`、匿名 `401`；
  *   **`PUT` 仍仅管理员**（店家 / 玩家 `40300`）；
  * - **`PUT` 是 upsert**：存在则改、不存在则建；0~99（0 合法）；码值必须**存在于字典（含已停用）**
@@ -38,7 +38,7 @@ class CellTypeStaminaFlowTest extends AbstractApiTest {
     private static final String MAP_CELL_TYPE = "MAP_CELL_TYPE";
 
     /**
-     * 种子八行的默认值（D158 / 批次 134 拍板：沼泽难走 = 2、其余七类 = 1）。
+     * 种子九行的默认值（D158 / 批次 134 拍板：沼泽难走 = 2、其余七类 = 1；2026-12-18 追加 SNOW = 1）。
      *
      * `WATER` 不再是 2：它现在**默认不可通行**，走不进去，单列一个消耗值没有意义；
      * 2 点消耗跟着「难走但能走」的那一类落到 `SWAMP` 身上。
@@ -51,14 +51,16 @@ class CellTypeStaminaFlowTest extends AbstractApiTest {
             MapCellTypes.SWAMP, 2,
             MapCellTypes.WATER, 1,
             MapCellTypes.RUINS, 1,
-            MapCellTypes.OBSTACLE, 1);
+            MapCellTypes.OBSTACLE, 1,
+            MapCellTypes.SNOW, 1);
 
-    /** 固定顺序（字典 `sortNo` = 1..8，与 GET 的返回顺序一致）。 */
+    /** 固定顺序（字典 `sortNo` = 1..9，与 GET 的返回顺序一致）。 */
     private static final List<String> ORDER = List.of(
             MapCellTypes.GRASS, MapCellTypes.SOIL, MapCellTypes.STONE, MapCellTypes.WOOD,
-            MapCellTypes.SWAMP, MapCellTypes.WATER, MapCellTypes.RUINS, MapCellTypes.OBSTACLE);
+            MapCellTypes.SWAMP, MapCellTypes.WATER, MapCellTypes.RUINS, MapCellTypes.OBSTACLE,
+            MapCellTypes.SNOW);
 
-    /** 种子八行的中文标签（与 `schema.sql` 的字典种子逐字一致）。 */
+    /** 种子九行的中文标签（与 `schema.sql` 的字典种子逐字一致）。 */
     private static final Map<String, String> LABELS = Map.of(
             MapCellTypes.GRASS, "草地",
             MapCellTypes.SOIL, "泥土地",
@@ -67,7 +69,8 @@ class CellTypeStaminaFlowTest extends AbstractApiTest {
             MapCellTypes.SWAMP, "沼泽",
             MapCellTypes.WATER, "水域",
             MapCellTypes.RUINS, "废墟",
-            MapCellTypes.OBSTACLE, "障碍物");
+            MapCellTypes.OBSTACLE, "障碍物",
+            MapCellTypes.SNOW, "雪地");
 
     // ==================== GET：全部字典码值 + 默认值 ====================
 
@@ -78,7 +81,7 @@ class CellTypeStaminaFlowTest extends AbstractApiTest {
 
         List<Map<String, Object>> rows = dataList(get("/api/admin/cell-type-stamina", admin));
 
-        assertThat(rows).as("码值 = 字典 MAP_CELL_TYPE 的全部行（种子 8 行）").hasSize(8);
+        assertThat(rows).as("码值 = 字典 MAP_CELL_TYPE 的全部行（种子 9 行）").hasSize(9);
         assertThat(rows.stream().map(row -> row.get("cellType").toString()).toList())
                 .as("顺序 = 字典 sortNo 升序").containsExactlyElementsOf(ORDER);
         for (Map<String, Object> row : rows) {
@@ -104,8 +107,9 @@ class CellTypeStaminaFlowTest extends AbstractApiTest {
 
         // GET：店家 200 且含五行默认值（地图编辑器要自动带入消耗，§62.1 第 2 条）
         Map<String, Integer> shopRows = rowsByType(shop);
-        assertThat(shopRows).as("店家可读").hasSize(8);
-        assertThat(shopRows).containsEntry(MapCellTypes.SWAMP, 2).containsEntry(MapCellTypes.GRASS, 1);
+        assertThat(shopRows).as("店家可读").hasSize(9);
+        assertThat(shopRows).containsEntry(MapCellTypes.SWAMP, 2).containsEntry(MapCellTypes.GRASS, 1)
+                .containsEntry(MapCellTypes.SNOW, 1);
         // 玩家不在 SHOP_OR_ADMIN 里 → 40300；匿名 → 401
         assertError(get("/api/admin/cell-type-stamina", player),
                 HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN);
@@ -348,7 +352,7 @@ class CellTypeStaminaFlowTest extends AbstractApiTest {
     /**
      * 删掉本类新增的字典项（夹具清理；产品上字典**只停用不物理删除**）。
      *
-     * 必须真删：`SchemaInitTest` 对 `MAP_CELL_TYPE` 的 8 行标签做逐字断言，
+     * 必须真删：`SchemaInitTest` 对 `MAP_CELL_TYPE` 的 9 行标签做逐字断言，
      * 残留一个测试类型就会让那条断言在别的测试类里红。
      */
     private void deleteDictItem(String dictId) {

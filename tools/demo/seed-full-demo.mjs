@@ -416,7 +416,7 @@ const BUILDING_DEFS = [
     ] }
 ]
 
-const MAP_CELL_TYPES = ['GRASS', 'SOIL', 'STONE', 'WOOD', 'SWAMP', 'WATER', 'RUINS', 'OBSTACLE']
+const MAP_CELL_TYPES = ['GRASS', 'SOIL', 'STONE', 'WOOD', 'SWAMP', 'WATER', 'RUINS', 'OBSTACLE', 'SNOW']
 
 // 规则：**一章只能有一张地图**（重复建同章地图 → 40904），所以「多地图」= 多章节。
 // 8 章 = 8 张图，建筑 / 固定物建筑 / NPC 分别落在不同的图上。
@@ -537,7 +537,7 @@ async function main() {
     }
   }
 
-  // 一章一张图：8 章 = 8 张图，格子铺满 8 种地形
+  // 一章一张图：8 章 = 8 张图，格子铺满 9 种地形（2026-12-18 追加雪地 SNOW）
   const mapIds = []
   for (let ci = 0; ci < CHAPTERS.length; ci++) {
     const chapter = CHAPTERS[ci]
@@ -557,7 +557,7 @@ async function main() {
           rowCount: 12,
           colCount: 10,
           mapType: chapter.mapType,
-          effectDesc: '演示用地图：铺满 8 种地形格。'
+          effectDesc: '演示用地图：铺满 9 种地形格（含雪地）。'
         })
         stats.created++
       }
@@ -565,7 +565,7 @@ async function main() {
       stats.reused++
     }
     mapIds.push(map.mapId)
-    // 铺格子：8 种类型轮转；水/障碍不可通行，沼泽耗 2 点
+    // 铺格子：9 种类型轮转（含雪地 SNOW）；水/障碍不可通行，沼泽耗 2 点，雪地可通行耗 1 点
     const cells = []
     for (let r = 0; r < 12; r++) {
       for (let c = 0; c < 10; c++) {

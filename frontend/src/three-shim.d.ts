@@ -269,6 +269,8 @@ declare module 'three' {
 
   export class SpriteMaterial extends Material {
     constructor(params?: Record<string, unknown>)
+    /** 不透明度（`transparent: true` 时生效；D184 动作反馈的飘字淡入淡出 / 光环扩散逐帧改它）。 */
+    opacity: number
   }
 
   export class Mesh extends Object3D {

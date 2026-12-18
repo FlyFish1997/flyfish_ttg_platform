@@ -198,7 +198,15 @@ public final class BattleDtos {
              * 历史读口 {code null}。适用动作为 `SKILL_DAMAGE` / `WEAPON_DAMAGE` /
              * `SKILL_CAST`（有伤害）；其它行动为 `null`。
              */
-            List<HitRollView> hitRolls) {
+            List<HitRollView> hitRolls,
+            /**
+             * **本次行动的逐目标结果**（D184 / 契约 §162，即时回执专属）：对作用集合内
+             * 每个目标各给一条——伤害 / 治疗 / 生命变化 / 命中。适用动作为
+             * `SKILL_DAMAGE` / `WEAPON_DAMAGE` / `SKILL_CAST` / `ITEM_USE`（即使只有
+             * 一个目标也返回单元素数组）；其余行动与历史读口（`GET .../actions`）一律 `null`。
+             * 前端动作反馈表演库只读它 + `hitRolls[]`，不自行推算每个目标的血量变化。
+             */
+            List<TargetResultView> targetResults) {
 
         /** 一枚骰子的展示数据。 */
         public record HitRollView(
@@ -209,22 +217,54 @@ public final class BattleDtos {
                 Boolean critical) {
         }
 
+        /**
+         * 一个作用目标的即时结果（D184 / 契约 §162）。
+         *
+         * <p>不适用本行动 / 本目标的字段一律 `null`：
+         * - 需要掷命的行动（`SKILL_DAMAGE` / `WEAPON_DAMAGE` / 带伤害的 `SKILL_CAST`）：
+         *   `isHit` / `hitValue` / `hitRoll` / `critical` 有值；命中时再带 `damageValue` /
+         *   `healthBefore` / `healthAfter`，未命中时这三个保持 `null`；
+         * - `ITEM_USE`（治疗 / 复活物品）：`healthBefore` / `healthAfter` 有值，
+         *   `healValue = max(0, healthAfter − healthBefore)`；不掷命中，命中类字段为 `null`；
+         * - 纯增益 / 状态类 `SKILL_CAST`：只有目标 ID，其余全 `null`。
+         */
+        public record TargetResultView(
+                String targetCampaignCharacterId,
+                Integer isHit,
+                Integer hitValue,
+                Integer hitRoll,
+                Boolean critical,
+                Integer damageValue,
+                Integer healValue,
+                Integer healthBefore,
+                Integer healthAfter) {
+        }
+
         /** 非 MOVE 行动 / 历史读回的装配（`triggeredBuffs = null`）。 */
         public static BattleActionView of(CampaignActionEntity entity) {
-            return of(entity, null, null, null, null);
+            return of(entity, null, null, null, null, null);
         }
 
         /** MOVE 与其它的装配点（`triggeredBuffs` 由调用方给：MOVE 给数组、其余给 null）。 */
         public static BattleActionView of(CampaignActionEntity entity,
                                           List<MovementDtos.TriggeredBuffView> triggeredBuffs) {
-            return of(entity, triggeredBuffs, null, null, null);
+            return of(entity, triggeredBuffs, null, null, null, null);
         }
 
-        /** 唯一装配点：`triggeredBuffs` + 读口批量补的技能名 / 物品名。 */
+        /** 历史读口 / 无逐目标结果的装配点（`targetResults = null`）。 */
         public static BattleActionView of(CampaignActionEntity entity,
                                           List<MovementDtos.TriggeredBuffView> triggeredBuffs,
                                           String skillName, String itemName,
                                           List<HitRollView> hitRolls) {
+            return of(entity, triggeredBuffs, skillName, itemName, hitRolls, null);
+        }
+
+        /** 唯一装配点：`triggeredBuffs` + 读口批量补的技能名 / 物品名 + 即时回执逐目标结果。 */
+        public static BattleActionView of(CampaignActionEntity entity,
+                                          List<MovementDtos.TriggeredBuffView> triggeredBuffs,
+                                          String skillName, String itemName,
+                                          List<HitRollView> hitRolls,
+                                          List<TargetResultView> targetResults) {
             return new BattleActionView(
                     entity.getActionId(), entity.getCampaignId(),
                     entity.getRoundNo(), entity.getActionType(),
@@ -234,7 +274,7 @@ public final class BattleDtos {
                     entity.getHitValue(), entity.getHitRoll(), entity.getIsHit(),
                     entity.getDamageValue(), entity.getHealthBefore(), entity.getHealthAfter(),
                     entity.getCreatedAt(), entity.getSayText(), triggeredBuffs, skillName, itemName,
-                    hitRolls);
+                    hitRolls, targetResults);
         }
     }
 

@@ -393,10 +393,10 @@ class SchemaInitTest {
                 String.class)).containsExactly("室内", "室外", "地下", "其他");
 
         // 「废墟」是 Q-62/Q-63 的落点：建筑被摧毁后落位格子降到这个类型
-        // D158 / 批次 134：地图格类型改为 8 个码值（废止 FLOOR / WALL），顺序 = sortNo 1..8
+        // D158 / 批次 134：地图格类型改为 8 个码值（废止 FLOOR / WALL）；2026-12-18 追加第 9 个 SNOW 雪地，顺序 = sortNo 1..9
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'MAP_CELL_TYPE' order by sort_no",
-                String.class)).containsExactly("草地", "泥土地", "石头地", "木板地", "沼泽", "水域", "废墟", "障碍物");
+                String.class)).containsExactly("草地", "泥土地", "石头地", "木板地", "沼泽", "水域", "废墟", "障碍物", "雪地");
 
         assertThat(jdbc.queryForList(
                 "select item_label from public.t_dict_item where dict_type = 'MAP_BUILDING_STATUS' order by sort_no",
@@ -646,7 +646,8 @@ class SchemaInitTest {
     // （D168 / 批次 151）：删 4 个战斗字典类型 15 个码值 + OPERATION_ACTION 的 BATTLE_EXP_GRANT 1 个码值 → 225 - 16 = 209。
     // （D182 / 批次 166，用户 2026-12-13）：CAMPAIGN_STATUS 追加 PAUSED（暂停中）1 个码值 → 209 + 1 = 210。
     // （D183 / 契约 §158）：CAMPAIGN_ACTION_TYPE 追加 GIVE_ITEM / EXPLORE 2 个码值 → 210 + 2 = 212。
-    assertThat(n).isEqualTo(212);
+    // （2026-12-18 用户追加雪地格类型）：MAP_CELL_TYPE 追加 SNOW 1 个码值 → 212 + 1 = 213（类型数仍 72）。
+    assertThat(n).isEqualTo(213);
     }
 
     /**

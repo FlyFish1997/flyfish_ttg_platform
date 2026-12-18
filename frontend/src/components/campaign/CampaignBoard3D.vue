@@ -17,6 +17,13 @@ import { firstTokenHit, PICK_PASS_THROUGH } from './tokenPick'
 /** 移动动画（第一层）。 */
 import { movePose, beatIndexAt, lerpPoint, formatMovePose, DEFAULT_STEP_MS } from './moveMotion'
 import {
+  FX_DASH_FRACTION,
+  FX_SHAKE_CELLS,
+  FX_TEXT_RISE_CELLS,
+  type ActionFxPlan,
+  type ActionFxSample
+} from './actionFx'
+import {
   advanceHover,
   displayHover,
   floatOffsetCells,
@@ -741,6 +748,9 @@ function rebuildScene(): void {
   cellPickers = []
   tokenMeshes.clear()
   portraitPlanes.clear()
+  // D184：旧场景的临时表演精灵已随上面 `disposeObject` 释放，这里只清引用（页面层下一帧会重建）。
+  fxObjects.clear()
+  fxTouchedTokens.clear()
   tokenFx.clear()
   currentRing = null
   currentRingMaterial = null
@@ -2278,6 +2288,315 @@ function finishMoveAnimation(): void {
   anim.resolve()
 }
 
+// ---------- D184：动作反馈表演（第三层渲染；时间轴 / 队列 / 跳过 / 加速由页面层驱动） ----------
+
+/**
+ * 页面层每帧调用 `applyActionFxFrame(sample)`，这里只按**采样结果**画，不自己读时钟、不抢播：
+ * - 飘字：`CanvasTexture` → `Sprite`（文本 + 颜色 + 不透明度 + 上浮 + 弹入）；
+ * - 光弹：发光圆点 `Sprite` 从行动者沿直线飞到目标（`BOLT`，定义距离 > 1 格）；
+ * - 前冲：行动者棋子组朝目标方向位移 `FX_DASH_FRACTION × dash01` 格（`DASH`，≤ 1 格）；
+ * - 受击 / 闪避：目标棋子组左右抖动 `shake × FX_SHAKE_CELLS` 格；
+ * - 扩散环：环形 `Sprite` 从目标格心放大并淡出（治疗 / 增益 / 复活 / 探索 / 冲击 / 兜底）。
+ *
+ * 所有临时对象都挂 `pickPassThrough`（不参与射线拾取、不抢点击）。表演结束由页面调 `clearActionFx()`：
+ * 复位被位移的棋子、移除全部临时精灵并释放贴图 / 材质、删除只读标尺，回到按需渲染。
+ */
+interface FxSpriteEntry {
+  object: import('three').Sprite
+  texture: import('three').Texture
+  material: import('three').Material
+  signature: string
+}
+
+const fxObjects = new Map<string, FxSpriteEntry>()
+/** 本帧被动作反馈改过位置的棋子（下一帧 / 收尾时复位到自己的格心）。 */
+const fxTouchedTokens = new Set<string>()
+
+function easeFxOutCubic(t: number): number {
+  const c = 1 - Math.min(1, Math.max(0, t))
+  return 1 - c * c * c
+}
+
+function makeFxTextSprite(
+  THREE_: typeof import('three'),
+  text: string,
+  color: string
+): { sprite: import('three').Sprite; texture: import('three').Texture; material: import('three').Material } {
+  const canvas = document.createElement('canvas')
+  const fontSize = 96
+  const font = `900 ${fontSize}px "Microsoft YaHei", "PingFang SC", sans-serif`
+  const probe = canvas.getContext('2d')
+  let textWidth = Math.max(fontSize, text.length * fontSize)
+  if (probe) {
+    probe.font = font
+    textWidth = Math.ceil(probe.measureText(text).width)
+  }
+  canvas.width = Math.max(32, textWidth + 64)
+  canvas.height = fontSize + 56
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    ctx.font = font
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.lineJoin = 'round'
+    ctx.lineWidth = 16
+    ctx.strokeStyle = 'rgba(8, 14, 26, 0.92)'
+    ctx.strokeText(text, canvas.width / 2, canvas.height / 2 + 4)
+    ctx.fillStyle = color
+    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 4)
+  }
+  const texture = new THREE_.CanvasTexture(canvas)
+  texture.needsUpdate = true
+  const material = new THREE_.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false
+  })
+  const sprite = new THREE_.Sprite(material)
+  const baseX = canvas.width * 0.0052
+  const baseY = canvas.height * 0.0052
+  // three-shim 的 scale 没有 x/y 读取成员，基准缩放存 userData（与名字 Sprite 同一做法）。
+  sprite.userData.fxBaseX = baseX
+  sprite.userData.fxBaseY = baseY
+  sprite.scale.set(baseX, baseY, 1)
+  return { sprite, texture, material }
+}
+
+function makeFxGlowSprite(
+  THREE_: typeof import('three'),
+  color: string
+): { sprite: import('three').Sprite; texture: import('three').Texture; material: import('three').Material } {
+  const canvas = document.createElement('canvas')
+  canvas.width = 128
+  canvas.height = 128
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    const grad = ctx.createRadialGradient(64, 64, 2, 64, 64, 62)
+    grad.addColorStop(0, 'rgba(255, 255, 255, 1)')
+    grad.addColorStop(0.35, color)
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)')
+    ctx.fillStyle = grad
+    ctx.beginPath()
+    ctx.arc(64, 64, 62, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  const texture = new THREE_.CanvasTexture(canvas)
+  texture.needsUpdate = true
+  const material = new THREE_.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false
+  })
+  const sprite = new THREE_.Sprite(material)
+  sprite.scale.set(0.36, 0.36, 1)
+  return { sprite, texture, material }
+}
+
+function makeFxRingSprite(
+  THREE_: typeof import('three'),
+  color: string
+): { sprite: import('three').Sprite; texture: import('three').Texture; material: import('three').Material } {
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 256
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    ctx.strokeStyle = color
+    ctx.lineWidth = 22
+    ctx.globalAlpha = 0.95
+    ctx.beginPath()
+    ctx.arc(128, 128, 96, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)'
+    ctx.lineWidth = 7
+    ctx.beginPath()
+    ctx.arc(128, 128, 96, 0, Math.PI * 2)
+    ctx.stroke()
+  }
+  const texture = new THREE_.CanvasTexture(canvas)
+  texture.needsUpdate = true
+  const material = new THREE_.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false
+  })
+  const sprite = new THREE_.Sprite(material)
+  sprite.scale.set(0.5, 0.5, 1)
+  return { sprite, texture, material }
+}
+
+function removeFxObject(key: string): void {
+  const entry = fxObjects.get(key)
+  if (!entry) {
+    return
+  }
+  scene?.remove(entry.object)
+  entry.texture.dispose()
+  entry.material.dispose()
+  fxObjects.delete(key)
+}
+
+function ensureFxSprite(
+  key: string,
+  signature: string,
+  make: () => { sprite: import('three').Sprite; texture: import('three').Texture; material: import('three').Material }
+): FxSpriteEntry {
+  const existing = fxObjects.get(key)
+  if (existing && existing.signature === signature) {
+    return existing
+  }
+  if (existing) {
+    removeFxObject(key)
+  }
+  const made = make()
+  made.sprite.userData[PICK_PASS_THROUGH] = true
+  scene?.add(made.sprite)
+  const entry: FxSpriteEntry = {
+    object: made.sprite,
+    texture: made.texture,
+    material: made.material,
+    signature
+  }
+  fxObjects.set(key, entry)
+  return entry
+}
+
+/** 把被动作反馈位移过的棋子复位到自己的格心（下一帧重新计算前 / 收尾时）。 */
+function resetFxTokenPositions(): void {
+  for (const id of fxTouchedTokens) {
+    const group = tokenMeshes.get(id)
+    const token = props.tokens.find((t) => t.campaignCharacterId === id)
+    if (group && token) {
+      group.position.set(worldX(token.colNo), tokenBaseY(token.rowNo, token.colNo), worldZ(token.rowNo))
+    }
+  }
+  fxTouchedTokens.clear()
+}
+
+/** 页面层每帧调用：按采样结果画动作反馈（只写临时视觉，不改数据、不发请求）。 */
+function applyActionFxFrame(sample: ActionFxSample, _plan?: ActionFxPlan): void {
+  if (!THREE || !scene || !sceneLive) {
+    return
+  }
+  const THREE_ = THREE
+  const canvas = canvasRef.value
+  if (canvas && canvas.dataset.actionFx !== sample.marker) {
+    canvas.dataset.actionFx = sample.marker
+  }
+  resetFxTokenPositions()
+  const used = new Set<string>()
+  for (const cs of sample.cues) {
+    if (!cs.active) {
+      continue
+    }
+    const cue = cs.cue
+    const from = cue.from
+    const to = cue.to ?? cue.from
+    // 1) DASH 前冲：行动者朝目标方向冲出再收回（不改目标数据，仅本帧位移）
+    if (cue.motion === 'DASH' && cs.dash01 > 0 && from && to && !(from.rowNo === to.rowNo && from.colNo === to.colNo)) {
+      const actorGroup = tokenMeshes.get(cue.actorId)
+      const actorToken = props.tokens.find((t) => t.campaignCharacterId === cue.actorId)
+      if (actorGroup && actorToken) {
+        const dCol = to.colNo - from.colNo
+        const dRow = to.rowNo - from.rowNo
+        const len = Math.hypot(dCol, dRow) || 1
+        const dist = FX_DASH_FRACTION * cs.dash01
+        actorGroup.position.set(
+          worldX(actorToken.colNo) + (dCol / len) * dist,
+          tokenBaseY(actorToken.rowNo, actorToken.colNo),
+          worldZ(actorToken.rowNo) + (dRow / len) * dist
+        )
+        fxTouchedTokens.add(cue.actorId)
+      }
+    }
+    // 2) 受击 / 闪避抖动：目标左右轻震（自己打自己只出飘字，不抖）
+    if (cue.shake && cs.shake !== 0 && cue.targetId && cue.targetId !== cue.actorId) {
+      const targetGroup = tokenMeshes.get(cue.targetId)
+      const targetToken = props.tokens.find((t) => t.campaignCharacterId === cue.targetId)
+      if (targetGroup && targetToken) {
+        targetGroup.position.set(
+          worldX(targetToken.colNo) + cs.shake * FX_SHAKE_CELLS,
+          tokenBaseY(targetToken.rowNo, targetToken.colNo),
+          worldZ(targetToken.rowNo)
+        )
+        fxTouchedTokens.add(cue.targetId)
+      }
+    }
+    // 3) BOLT 光弹飞行（到达目标即停，随后由冲击环 / 飘字接管）
+    if (cue.motion === 'BOLT' && cs.bolt01 < 1 && from && to) {
+      const key = `proj-${cue.index}`
+      const entry = ensureFxSprite(key, `glow|${cue.color}`, () => makeFxGlowSprite(THREE_, cue.color))
+      used.add(key)
+      const t = easeFxOutCubic(cs.bolt01)
+      const x = worldX(from.colNo) + (worldX(to.colNo) - worldX(from.colNo)) * t
+      const z = worldZ(from.rowNo) + (worldZ(to.rowNo) - worldZ(from.rowNo)) * t
+      const baseY =
+        tokenBaseY(from.rowNo, from.colNo) +
+        (tokenBaseY(to.rowNo, to.colNo) - tokenBaseY(from.rowNo, from.colNo)) * t
+      entry.object.visible = true
+      entry.object.position.set(x, baseY + 0.72 + Math.sin(Math.PI * cs.bolt01) * 0.18, z)
+      const sc = 0.34 + 0.08 * Math.sin(Math.PI * cs.bolt01)
+      entry.object.scale.set(sc, sc, 1)
+      ;(entry.material as import('three').SpriteMaterial).opacity = 1
+    }
+    // 4) 扩散环（PULSE 动作的原地环 / 命中时的冲击环）
+    if (cue.pulse && cs.pulse01 > 0 && cs.pulse01 < 1 && to) {
+      const key = `ring-${cue.index}`
+      const entry = ensureFxSprite(key, `ring|${cue.color}`, () => makeFxRingSprite(THREE_, cue.color))
+      used.add(key)
+      entry.object.visible = true
+      entry.object.position.set(worldX(to.colNo), tokenBaseY(to.rowNo, to.colNo) + 0.14, worldZ(to.rowNo))
+      const size = 0.4 + cs.pulse01 * 1.15
+      entry.object.scale.set(size, size, 1)
+      ;(entry.material as import('three').SpriteMaterial).opacity = Math.max(0, (1 - cs.pulse01) * 0.9)
+    }
+    // 5) 飘字（结果提示：-N / +N / 未命中 / 增益 / 复活 / 短句…）
+    if (cs.textOpacity > 0 && cue.text !== '') {
+      const anchor = to ?? from
+      if (anchor) {
+        const key = `text-${cue.index}`
+        const entry = ensureFxSprite(key, `text|${cue.color}|${cue.text}`, () =>
+          makeFxTextSprite(THREE_, cue.text, cue.color)
+        )
+        used.add(key)
+        entry.object.visible = true
+        entry.object.position.set(
+          worldX(anchor.colNo),
+          tokenBaseY(anchor.rowNo, anchor.colNo) + 1.05 + easeFxOutCubic(cs.float01) * FX_TEXT_RISE_CELLS,
+          worldZ(anchor.rowNo)
+        )
+        const baseX = Number(entry.object.userData.fxBaseX ?? 1)
+        const baseY = Number(entry.object.userData.fxBaseY ?? 1)
+        const pop = 0.82 + 0.28 * Math.min(1, cs.float01 / 0.14)
+        entry.object.scale.set(baseX * pop, baseY * pop, 1)
+        ;(entry.material as import('three').SpriteMaterial).opacity = cs.textOpacity
+      }
+    }
+  }
+  for (const [key, entry] of fxObjects) {
+    if (!used.has(key)) {
+      entry.object.visible = false
+    }
+  }
+  needsRender = true
+}
+
+/** 页面层在表演结束 / 跳过 / 卸载时调用：清临时精灵、复位棋子、删只读标尺。 */
+function clearActionFx(): void {
+  resetFxTokenPositions()
+  for (const key of [...fxObjects.keys()]) {
+    removeFxObject(key)
+  }
+  const canvas = canvasRef.value
+  if (canvas && canvas.dataset.actionFx !== undefined) {
+    delete canvas.dataset.actionFx
+  }
+  needsRender = true
+}
+
 // ---------- 生命周期 ----------
 
 async function init(): Promise<void> {
@@ -2320,6 +2639,8 @@ async function init(): Promise<void> {
 function teardown(): void {
   // 卸载时把未完成的动画兑现掉（否则页面 `await playMovePath(...)` 会永远挂住）
   finishMoveAnimation()
+  // D184：动作反馈的临时精灵 / 位移复位 / 只读标尺一并清掉（避免卸载后留着悬空引用）
+  clearActionFx()
   sceneLive = false
   currentRing = null
   currentRingMaterial = null
@@ -2443,6 +2764,10 @@ defineExpose({
    * 页面在 MOVE 请求成功后调用，动画完再 `loadBoard()` 用真值重建。
    */
   playMovePath,
+  /** D184 动作反馈：页面层每帧把 `sampleActionFx` 的采样结果交给渲染器画（只读视觉、不改数据）。 */
+  applyActionFxFrame,
+  /** D184 动作反馈：表演结束 / 跳过 / 卸载时清临时精灵、复位棋子并移除 `data-action-fx` 标尺。 */
+  clearActionFx,
   /**
    * 重置视角：缩放 / 旋转 / 平移**平滑过渡**回最初状态（批次 169 按钮 / 批次 170 加过渡）。
    * 立即返回；动画在渲染循环里逐帧推进。
