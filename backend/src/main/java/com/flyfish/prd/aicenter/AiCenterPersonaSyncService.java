@@ -21,7 +21,8 @@ import java.util.Map;
  * 所属世界观尚未同步（worldview.aiCenterWorldviewId 为空）→ 40000，不出站。
  *
  * <p>请求：POST {baseUrl}/api/integration/personas/sync，Bearer 用平台配置 Token，
- * 体为 {personaId, externalId, worldviewId, name, title, description, systemPrompt, tags, enabled}；
+ * 体为 {personaId, externalId, worldviewId, name, title, description, tags, enabled}；
+ * 其中 description 即「人格介绍」，是同步给 AI 中心与后续送给模型的人格介绍内容；不再发送 systemPrompt。
  * 已有 aiCenterPersonaId 时 personaId 带旧值（更新）。只有收到成功响应并解析出新的 personaId
  * 才回写 ai_center_persona_id；任何失败都不改旧 ID，错误不泄露 Token。
  */
@@ -66,7 +67,6 @@ public class AiCenterPersonaSyncService {
         payload.put("name", persona.getPersonaName());
         payload.put("title", persona.getTitle());
         payload.put("description", persona.getDescription());
-        payload.put("systemPrompt", persona.getSystemPrompt());
         payload.put("tags", persona.getTags());
         payload.put("enabled", PersonaStatuses.ENABLED.equals(persona.getStatus()));
 

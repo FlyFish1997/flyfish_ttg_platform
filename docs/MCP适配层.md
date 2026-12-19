@@ -276,8 +276,8 @@ STATELESS 在 WebMVC 下不支持回问客户端（elicitation / sampling）。S
 |---|---|---|
 | `list_personas` | 扁平 `keyword`（可选 ≤200，多词 AND）、`status`（可选 `ENABLED` / `DISABLED`） | 列出当前身份创建的未删除人格，按更新时间倒序 |
 | `get_persona` | 扁平 `personaId` | 人格详情；只有创建者本人可读（他人 40302；不存在 / 已删除 40435） |
-| `create_persona` | input：`personaName`、**`worldviewId` 必填**；`title` / `description` / `systemPrompt` / `tags` 可选 | 新建人格，固定 `ENABLED` 起步，`creatorId` 取当前令牌；`worldviewId` 必须存在且当前身份可见（沿用世界观可见性，40425 / 空白 40000）；tags 去重归一 |
-| `update_persona` | input：`personaId` 必填；`personaName` / **`worldviewId`** / `title` / `description` / `systemPrompt` / `tags` 可选 | **部分更新**：null / 不传 = 不改；可选文本空串 = 清空；`personaName` / `worldviewId` 传空白报 40000；`worldviewId` 非 null 时必须可见（不可清空、改挂不清 aiCenterPersonaId）；停用可编辑 |
+| `create_persona` | input：`personaName`、**`worldviewId` 必填**；`title` / **`description`（人格介绍）** / `tags` 可选；**无 systemPrompt** | 新建人格，固定 `ENABLED` 起步，`creatorId` 取当前令牌；`worldviewId` 必须存在且当前身份可见（沿用世界观可见性，40425 / 空白 40000）；tags 去重归一；description ≤4000 字是唯一人格内容 |
+| `update_persona` | input：`personaId` 必填；`personaName` / **`worldviewId`** / `title` / **`description`（人格介绍）** / `tags` 可选；**无 systemPrompt** | **部分更新**：null / 不传 = 不改；可选文本空串 = 清空；`personaName` / `worldviewId` 传空白报 40000；`worldviewId` 非 null 时必须可见（不可清空、改挂不清 aiCenterPersonaId）；停用可编辑 |
 | `delete_persona` | 扁平 `personaId` | **软删除**：状态置 `DELETED` 留痕（不物理删行）；之后列表不可见、详情 / 启停 / 再删除 40435；返回 `PersonaView`（status=DELETED） |
 | `enable_persona` / `disable_persona` | 扁平 `personaId` | 启用 / 停用（幂等）；只有创建者本人可操作，返回更新后的 `PersonaView` |
 

@@ -32,7 +32,7 @@ public class McpPersonaTools {
 
     @McpTool(name = "list_personas",
             description = "列出当前身份创建的、未删除的人格，按更新时间倒序。"
-                    + "keyword 可选：在名称 / 身份 / 标签 / 简介 / 提示词中做不区分大小写的多词 AND 子串搜索；"
+                    + "keyword 可选：在名称 / 身份 / 标签 / 人格介绍中做不区分大小写的多词 AND 子串搜索；"
                     + "status 可选：ENABLED / DISABLED，不传则两种状态都返回。返回 PersonaView 数组。"
                     + "仅店家/管理员可用（与 REST 同一套权限）。",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
@@ -48,7 +48,7 @@ public class McpPersonaTools {
     }
 
     @McpTool(name = "get_persona",
-            description = "读取一个自己创建的人格详情（名称 / 身份 / 简介 / 系统提示词 / 标签 / 状态等）。"
+            description = "读取一个自己创建的人格详情（名称 / 身份 / 人格介绍 / 标签 / 状态等）。"
                     + "只有创建者本人可读；他人 40302，不存在或已删除 40435。"
                     + "仅店家/管理员可用（与 REST 同一套权限）。",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
@@ -61,7 +61,7 @@ public class McpPersonaTools {
 
     @McpTool(name = "create_persona",
             description = "新建一个人格：固定以 ENABLED 状态起步，创建者 = 当前身份。personaName、worldviewId 必填"
-                    + "（worldviewId 必须存在且当前身份可见，挂靠 PRD 世界观），title / description / systemPrompt / tags 可选。"
+                    + "（worldviewId 必须存在且当前身份可见，挂靠 PRD 世界观），title / description（人格介绍）/ tags 可选。"
                     + "返回 PersonaView（含 personaId / worldviewId / worldviewName / aiCenterPersonaId）。"
                     + "仅店家/管理员可用（与 REST 同一套权限）。",
             annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false,
@@ -72,12 +72,12 @@ public class McpPersonaTools {
         assertShopRole();
         PersonaDtos.CreatePersonaRequest request = new PersonaDtos.CreatePersonaRequest(
                 input.personaName(), input.worldviewId(), input.title(), input.description(),
-                input.systemPrompt(), input.tags());
+                input.tags());
         return toJson(personaService.viewOf(personaService.create(CurrentUser.id(), request)));
     }
 
     @McpTool(name = "update_persona",
-            description = "部分更新自己创建的人格：字段 null / 不传 = 不改；title / description / systemPrompt / tags "
+            description = "部分更新自己创建的人格：字段 null / 不传 = 不改；title / description（人格介绍）/ tags "
                     + "传空串 = 清空；personaName 或 worldviewId 传空白会报 40000；worldviewId 非 null 时必须存在且当前身份可见。"
                     + "停用状态也可编辑，已删除 40435，非创建者 40302。"
                     + "返回更新后的 PersonaView。仅店家/管理员可用（与 REST 同一套权限）。",
@@ -89,7 +89,7 @@ public class McpPersonaTools {
         assertShopRole();
         PersonaDtos.UpdatePersonaRequest request = new PersonaDtos.UpdatePersonaRequest(
                 input.personaName(), input.worldviewId(), input.title(), input.description(),
-                input.systemPrompt(), input.tags());
+                input.tags());
         return toJson(personaService.viewOf(
                 personaService.update(input.personaId(), CurrentUser.id(), request)));
     }

@@ -59,8 +59,6 @@ public class PersonaService {
         persona.setTitle(normalizeTitle(request.title()));
         persona.setDescription(normalizeOptional(request.description(),
                 PersonaEntity.MAX_DESCRIPTION_LENGTH, "description"));
-        persona.setSystemPrompt(normalizeOptional(request.systemPrompt(),
-                PersonaEntity.MAX_SYSTEM_PROMPT_LENGTH, "systemPrompt"));
         persona.setTags(normalizeTags(request.tags()));
         persona.setStatus(PersonaStatuses.ENABLED);
         persona.setCreatorId(creatorId);
@@ -174,11 +172,6 @@ public class PersonaService {
                     PersonaEntity.MAX_DESCRIPTION_LENGTH, "description"));
             changed = true;
         }
-        if (request.systemPrompt() != null) {
-            persona.setSystemPrompt(normalizeOptional(request.systemPrompt(),
-                    PersonaEntity.MAX_SYSTEM_PROMPT_LENGTH, "systemPrompt"));
-            changed = true;
-        }
         if (request.tags() != null) {
             persona.setTags(normalizeTags(request.tags()));
             changed = true;
@@ -251,8 +244,7 @@ public class PersonaService {
     private static boolean matchesAll(PersonaEntity p, String[] tokens) {
         String haystack = String.join("\n",
                 nullToEmpty(p.getPersonaName()), nullToEmpty(p.getTitle()),
-                nullToEmpty(p.getDescription()), nullToEmpty(p.getTags()),
-                nullToEmpty(p.getSystemPrompt())).toLowerCase(Locale.ROOT);
+                nullToEmpty(p.getDescription()), nullToEmpty(p.getTags())).toLowerCase(Locale.ROOT);
         for (String token : tokens) {
             if (!haystack.contains(token)) {
                 return false;

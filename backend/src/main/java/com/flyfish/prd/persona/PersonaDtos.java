@@ -18,7 +18,6 @@ public final class PersonaDtos {
             @NotBlank @Size(max = 32) String worldviewId,
             @Size(max = PersonaEntity.MAX_TITLE_LENGTH) String title,
             @Size(max = PersonaEntity.MAX_DESCRIPTION_LENGTH) String description,
-            @Size(max = PersonaEntity.MAX_SYSTEM_PROMPT_LENGTH) String systemPrompt,
             @Size(max = PersonaEntity.MAX_TAGS_LENGTH) String tags) {
     }
 
@@ -31,7 +30,6 @@ public final class PersonaDtos {
             @Size(max = 32) String worldviewId,
             @Size(max = PersonaEntity.MAX_TITLE_LENGTH) String title,
             @Size(max = PersonaEntity.MAX_DESCRIPTION_LENGTH) String description,
-            @Size(max = PersonaEntity.MAX_SYSTEM_PROMPT_LENGTH) String systemPrompt,
             @Size(max = PersonaEntity.MAX_TAGS_LENGTH) String tags) {
     }
 
@@ -40,7 +38,6 @@ public final class PersonaDtos {
             String personaName,
             String title,
             String description,
-            String systemPrompt,
             String tags,
             String status,
             String creatorId,
@@ -55,7 +52,7 @@ public final class PersonaDtos {
 
         public static PersonaView of(PersonaEntity entity, String worldviewName) {
             return new PersonaView(entity.getPersonaId(), entity.getPersonaName(), entity.getTitle(),
-                    entity.getDescription(), entity.getSystemPrompt(), entity.getTags(),
+                    entity.getDescription(), entity.getTags(),
                     entity.getStatus(), entity.getCreatorId(),
                     entity.getCreatedAt(), entity.getUpdatedAt(),
                     entity.getWorldviewId(), worldviewName, entity.getAiCenterPersonaId());

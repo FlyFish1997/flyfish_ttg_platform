@@ -2299,7 +2299,6 @@ create table if not exists public.t_persona (
     persona_name varchar(200),
     title varchar(200),
     description varchar(4000),
-    system_prompt varchar(20000),
     tags varchar(1000),
     worldview_id varchar(32),
     status varchar(64),
@@ -2316,8 +2315,7 @@ comment on table public.t_persona is '人格（内容创作模块的 AI 人格�
 comment on column public.t_persona.persona_id is '人格ID（PRD 本地主键；与 T_CHARACTER.persona_id 的外部人格 ID 无关）';
 comment on column public.t_persona.persona_name is '人格名称';
 comment on column public.t_persona.title is '身份 / 定位（可空，如「守门人」「冷静的向导」）';
-comment on column public.t_persona.description is '人格简介（可空）';
-comment on column public.t_persona.system_prompt is '系统提示词（可空，≤ 20000 字符）';
+comment on column public.t_persona.description is '人格介绍（可空，≤ 4000 字；作为人格介绍内容同步给 AI 中心与后续模型）';
 comment on column public.t_persona.tags is '标签（英文逗号分隔，可空）';
 comment on column public.t_persona.worldview_id is '所属世界观（存世界观表的 worldview_id；必填，创建/编辑时校验存在且当前用户可见）';
 comment on column public.t_persona.status is '状态：启用 / 停用 / 已删除（取字典 PERSONA_STATUS；已删除仅软删留痕）';

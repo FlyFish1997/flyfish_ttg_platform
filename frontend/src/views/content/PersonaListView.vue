@@ -24,12 +24,11 @@ interface PersonaForm {
   worldviewId: string
   title: string
   description: string
-  systemPrompt: string
   tags: string
 }
 
 function emptyForm(): PersonaForm {
-  return { personaName: '', worldviewId: '', title: '', description: '', systemPrompt: '', tags: '' }
+  return { personaName: '', worldviewId: '', title: '', description: '', tags: '' }
 }
 
 const router = useRouter()
@@ -59,7 +58,7 @@ const viewRow = ref<PersonaView | null>(null)
 function hintOf(code: number): string {
   switch (code) {
     case 40000:
-      return '字段不合法：人格名称必填且 ≤ 200 字；身份 ≤ 200 字；简介 ≤ 4000 字；提示词 ≤ 20000 字；标签 ≤ 1000 字'
+      return '字段不合法：人格名称必填且 ≤ 200 字；身份 ≤ 200 字；人格介绍 ≤ 4000 字；标签 ≤ 1000 字'
     case 40300:
       return '需要店家（或管理员）账号才能使用人格功能'
     case 40302:
@@ -127,10 +126,7 @@ function validateForm(form: PersonaForm): string {
     return '身份 / 定位最长 200 字'
   }
   if (form.description.length > 4000) {
-    return '人格简介最长 4000 字'
-  }
-  if (form.systemPrompt.length > 20000) {
-    return '系统提示词最长 20000 字'
+    return '人格介绍最长 4000 字'
   }
   if (form.tags.length > 1000) {
     return '标签最长 1000 字'
@@ -193,7 +189,6 @@ async function doCreate(): Promise<void> {
       worldviewId: createForm.worldviewId.trim(),
       title: createForm.title,
       description: createForm.description,
-      systemPrompt: createForm.systemPrompt,
       tags: createForm.tags
     })
     ElMessage.success('人格已创建（初始为启用）')
@@ -213,7 +208,6 @@ function openEdit(row: PersonaView): void {
   editForm.worldviewId = row.worldviewId
   editForm.title = row.title ?? ''
   editForm.description = row.description ?? ''
-  editForm.systemPrompt = row.systemPrompt ?? ''
   editForm.tags = row.tags ?? ''
   editError.value = ''
   editVisible.value = true
@@ -231,7 +225,6 @@ async function doEdit(): Promise<void> {
       worldviewId: editForm.worldviewId.trim(),
       title: editForm.title,
       description: editForm.description,
-      systemPrompt: editForm.systemPrompt,
       tags: editForm.tags
     })
     ElMessage.success('人格已保存')
@@ -401,7 +394,7 @@ onMounted(() => {
       type="info"
       :closable="false"
       class="alert"
-      title="人格是内容创作里的本地 AI 人格配置（必须挂靠一个当前账号可见的 PRD 世界观，含名称、身份、简介、系统提示词、标签）。列表只显示你自己创建的人格，只有创建者本人可查看、编辑、启停、删除；平台 AI 中心连接配置齐全且所属世界观已同步后，创建者本人可把自己的世界观 / 人格同步到 AI 中心（管理员也可同步任意世界观 / 人格）。角色卡上的「AI 人格绑定」仍填外部 AI 中心人格 ID，两者互不影响。"
+      title="人格是内容创作里的本地 AI 人格配置（必须挂靠一个当前账号可见的 PRD 世界观，含名称、身份、人格介绍、标签）。人格介绍（description）是唯一的人格内容，同步到 AI 中心与后续送给模型都使用它。列表只显示你自己创建的人格，只有创建者本人可查看、编辑、启停、删除；平台 AI 中心连接配置齐全且所属世界观已同步后，创建者本人可把自己的世界观 / 人格同步到 AI 中心（管理员也可同步任意世界观 / 人格）。角色卡上的「AI 人格绑定」仍填外部 AI 中心人格 ID，两者互不影响。"
     />
     <el-alert v-if="auth.isShop.value" type="info" :closable="false" class="alert" data-testid="persona-ai-config-tip">
       <template #title>
@@ -433,7 +426,7 @@ onMounted(() => {
         maxlength="200"
         autocapitalize="none"
         spellcheck="false"
-        placeholder="搜索名称 / 身份 / 标签 / 简介 / 提示词（空格分隔多词为 AND）"
+        placeholder="搜索名称 / 身份 / 标签 / 人格介绍（空格分隔多词为 AND）"
         data-testid="persona-search-keyword"
       />
       <el-select v-model="statusFilter" name="status" placeholder="全部状态" clearable class="status-select" data-testid="persona-search-status">
@@ -493,7 +486,7 @@ onMounted(() => {
           </div>
         </template>
       </el-table-column>
-      <el-table-column label="简介" min-width="220" show-overflow-tooltip>
+      <el-table-column label="人格介绍" min-width="320" show-overflow-tooltip>
         <template #default="{ row }">{{ row.description || '—' }}</template>
       </el-table-column>
       <el-table-column label="更新时间" width="180">
@@ -563,26 +556,15 @@ onMounted(() => {
         <el-form-item label="标签">
           <el-input v-model="createForm.tags" maxlength="1000" placeholder="可选，英文或中文逗号分隔，例：守门人,冷静" data-testid="persona-create-tags" />
         </el-form-item>
-        <el-form-item label="人格简介">
+        <el-form-item label="人格介绍">
           <el-input
             v-model="createForm.description"
             type="textarea"
-            :rows="3"
+            :rows="5"
             maxlength="4000"
             show-word-limit
-            placeholder="可选，≤ 4000 字：这个人格是谁、如何说话与行事"
+            placeholder="可选，≤ 4000 字：这个人格是谁、如何说话与行事（人格介绍会同步给 AI 中心与后续模型）"
             data-testid="persona-create-description"
-          />
-        </el-form-item>
-        <el-form-item label="系统提示词">
-          <el-input
-            v-model="createForm.systemPrompt"
-            type="textarea"
-            :rows="10"
-            maxlength="20000"
-            show-word-limit
-            placeholder="可选，≤ 20000 字：给 AI 的角色设定与行为约束"
-            data-testid="persona-create-prompt"
           />
         </el-form-item>
       </el-form>
@@ -622,26 +604,15 @@ onMounted(() => {
         <el-form-item label="标签">
           <el-input v-model="editForm.tags" maxlength="1000" placeholder="英文或中文逗号分隔；留空即清空" data-testid="persona-edit-tags" />
         </el-form-item>
-        <el-form-item label="人格简介">
+        <el-form-item label="人格介绍">
           <el-input
             v-model="editForm.description"
             type="textarea"
-            :rows="3"
+            :rows="5"
             maxlength="4000"
             show-word-limit
             placeholder="留空即清空"
             data-testid="persona-edit-description"
-          />
-        </el-form-item>
-        <el-form-item label="系统提示词">
-          <el-input
-            v-model="editForm.systemPrompt"
-            type="textarea"
-            :rows="10"
-            maxlength="20000"
-            show-word-limit
-            placeholder="留空即清空"
-            data-testid="persona-edit-prompt"
           />
         </el-form-item>
       </el-form>
@@ -692,10 +663,8 @@ onMounted(() => {
           <el-descriptions-item label="创建时间">{{ fmt(viewRow.createdAt) }}</el-descriptions-item>
           <el-descriptions-item label="更新时间">{{ fmt(viewRow.updatedAt) }}</el-descriptions-item>
         </el-descriptions>
-        <h4 class="section-title">人格简介</h4>
+        <h4 class="section-title">人格介绍</h4>
         <div class="text-block" data-testid="persona-view-description">{{ viewRow.description || '（未填写）' }}</div>
-        <h4 class="section-title">系统提示词</h4>
-        <pre class="prompt-block" data-testid="persona-view-prompt">{{ viewRow.systemPrompt || '（未填写）' }}</pre>
       </template>
       <template #footer>
         <el-button @click="viewVisible = false">关闭</el-button>
@@ -762,8 +731,7 @@ onMounted(() => {
   font-weight: 600;
   color: var(--el-text-color-primary);
 }
-.text-block,
-.prompt-block {
+.text-block {
   margin: 0;
   padding: 12px;
   max-height: 320px;
@@ -776,8 +744,5 @@ onMounted(() => {
   font-size: 13px;
   line-height: 1.7;
   color: var(--el-text-color-regular);
-}
-.prompt-block {
-  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
 }
 </style>

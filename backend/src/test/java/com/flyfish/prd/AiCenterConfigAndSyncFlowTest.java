@@ -430,8 +430,7 @@ class AiCenterConfigAndSyncFlowTest extends AbstractApiTest {
                     "personaName", "守门人格-" + suffix,
                     "worldviewId", shopWv,
                     "title", "守门人",
-                    "description", "沉默可靠",
-                    "systemPrompt", "只回答必要的话。",
+                    "description", "沉默可靠：只回答必要的话。",
                     "tags", "守门,冷静"), shop.token());
             assertThat(created.getStatusCode()).as("创建人格应成功：%s", created.getBody()).isEqualTo(HttpStatus.OK);
             Map<String, Object> createdView = data(created);
@@ -439,6 +438,7 @@ class AiCenterConfigAndSyncFlowTest extends AbstractApiTest {
             assertThat(createdView.get("worldviewId")).isEqualTo(shopWv);
             assertThat(createdView.get("worldviewName")).isEqualTo("人格用店家世界观-" + suffix);
             assertThat(createdView.get("aiCenterPersonaId")).isNull();
+            assertThat(createdView).doesNotContainKey("systemPrompt");
 
             stub.enqueue(200, syncPersonaOk("aic-persona-1"));
             ResponseEntity<Map> synced = post("/api/personas/" + personaId + "/sync-ai-center",
@@ -460,14 +460,15 @@ class AiCenterConfigAndSyncFlowTest extends AbstractApiTest {
             assertThat(req1.contentType()).startsWith("application/json");
             Map<String, Object> body1 = req1.json();
             assertThat(body1).containsOnlyKeys("personaId", "externalId", "worldviewId", "name", "title",
-                    "description", "systemPrompt", "tags", "enabled");
+                    "description", "tags", "enabled");
+            assertThat(body1).as("同步请求不再发送 systemPrompt").doesNotContainKey("systemPrompt");
+            assertThat(req1.body()).doesNotContain("systemPrompt");
             assertThat(body1.get("personaId")).isNull();
             assertThat(body1.get("externalId")).isEqualTo(personaId);
             assertThat(body1.get("worldviewId")).isEqualTo("aic-wv-for-persona");
             assertThat(body1.get("name")).isEqualTo("守门人格-" + suffix);
             assertThat(body1.get("title")).isEqualTo("守门人");
-            assertThat(body1.get("description")).isEqualTo("沉默可靠");
-            assertThat(body1.get("systemPrompt")).isEqualTo("只回答必要的话。");
+            assertThat(body1.get("description")).as("description 发送人格介绍").isEqualTo("沉默可靠：只回答必要的话。");
             assertThat(body1.get("tags")).isEqualTo("守门,冷静");
             assertThat(body1.get("enabled")).isEqualTo(true);
 
@@ -475,8 +476,7 @@ class AiCenterConfigAndSyncFlowTest extends AbstractApiTest {
             assertThat(put("/api/personas/" + personaId, Map.of(
                     "personaName", "守门人格改-" + suffix,
                     "title", "",
-                    "description", "新简介",
-                    "systemPrompt", "新提示词",
+                    "description", "新的人格介绍",
                     "tags", "向导,可靠"), shop.token()).getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(post("/api/personas/" + personaId + "/disable", Map.of(), shop.token())
                     .getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -492,8 +492,9 @@ class AiCenterConfigAndSyncFlowTest extends AbstractApiTest {
             assertThat(body2.get("worldviewId")).isEqualTo("aic-wv-for-persona");
             assertThat(body2.get("name")).isEqualTo("守门人格改-" + suffix);
             assertThat(body2.get("title")).isNull();
-            assertThat(body2.get("description")).isEqualTo("新简介");
-            assertThat(body2.get("systemPrompt")).isEqualTo("新提示词");
+            assertThat(body2.get("description")).isEqualTo("新的人格介绍");
+            assertThat(body2).doesNotContainKey("systemPrompt");
+            assertThat(req2.body()).doesNotContain("systemPrompt");
             assertThat(body2.get("tags")).isEqualTo("向导,可靠");
             assertThat(body2.get("enabled")).isEqualTo(false);
             assertThat(savedPersonaAiId(personaId)).isEqualTo("aic-persona-2");
@@ -521,7 +522,8 @@ class AiCenterConfigAndSyncFlowTest extends AbstractApiTest {
             assertThat(body3.get("name")).isEqualTo("管理员人格-" + suffix);
             assertThat(body3.get("title")).isNull();
             assertThat(body3.get("description")).isNull();
-            assertThat(body3.get("systemPrompt")).isNull();
+            assertThat(body3).doesNotContainKey("systemPrompt");
+            assertThat(req3.body()).doesNotContain("systemPrompt");
             assertThat(body3.get("tags")).isNull();
             assertThat(body3.get("enabled")).isEqualTo(true);
             assertThat(savedPersonaAiId(adminPersonaId)).isEqualTo("aic-persona-admin-1");
@@ -609,8 +611,7 @@ class AiCenterConfigAndSyncFlowTest extends AbstractApiTest {
                     "personaName", "店家自己的人格-" + suffix,
                     "worldviewId", wv,
                     "title", "店主",
-                    "description", "自用接待人格",
-                    "systemPrompt", "你好，欢迎光临。",
+                    "description", "自用接待人格：你好，欢迎光临。",
                     "tags", "店家,热情"), shop.token());
             String personaId = data(created).get("personaId").toString();
 
@@ -633,8 +634,9 @@ class AiCenterConfigAndSyncFlowTest extends AbstractApiTest {
             assertThat(body1.get("worldviewId")).isEqualTo("aic-wv-shop-own");
             assertThat(body1.get("name")).isEqualTo("店家自己的人格-" + suffix);
             assertThat(body1.get("title")).isEqualTo("店主");
-            assertThat(body1.get("description")).isEqualTo("自用接待人格");
-            assertThat(body1.get("systemPrompt")).isEqualTo("你好，欢迎光临。");
+            assertThat(body1.get("description")).as("description 发送人格介绍").isEqualTo("自用接待人格：你好，欢迎光临。");
+            assertThat(body1).doesNotContainKey("systemPrompt");
+            assertThat(req1.body()).doesNotContain("systemPrompt");
             assertThat(body1.get("tags")).isEqualTo("店家,热情");
             assertThat(body1.get("enabled")).isEqualTo(true);
 

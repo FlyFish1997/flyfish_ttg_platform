@@ -20,7 +20,6 @@ public class PersonaEntity {
     public static final int MAX_NAME_LENGTH = 200;
     public static final int MAX_TITLE_LENGTH = 200;
     public static final int MAX_DESCRIPTION_LENGTH = 4000;
-    public static final int MAX_SYSTEM_PROMPT_LENGTH = 20000;
     public static final int MAX_TAGS_LENGTH = 1000;
 
     @Id
@@ -33,11 +32,9 @@ public class PersonaEntity {
     @Column(name = "TITLE", length = MAX_TITLE_LENGTH)
     private String title;
 
+    /** 人格介绍：只保留这一份人格内容；同步到 AI 中心与后续送给模型都使用它（≤4000 字）。 */
     @Column(name = "DESCRIPTION", length = MAX_DESCRIPTION_LENGTH)
     private String description;
-
-    @Column(name = "SYSTEM_PROMPT", length = MAX_SYSTEM_PROMPT_LENGTH)
-    private String systemPrompt;
 
     /** 标签：英文逗号分隔的单个字符串（可空）。 */
     @Column(name = "TAGS", length = MAX_TAGS_LENGTH)
@@ -96,14 +93,6 @@ public class PersonaEntity {
 
     public void setDescription(String description) {
         this.description = description;
-    }
-
-    public String getSystemPrompt() {
-        return systemPrompt;
-    }
-
-    public void setSystemPrompt(String systemPrompt) {
-        this.systemPrompt = systemPrompt;
     }
 
     public String getTags() {

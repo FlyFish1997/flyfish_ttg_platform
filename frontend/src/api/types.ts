@@ -128,8 +128,8 @@ export interface PersonaView {
   personaId: string
   personaName: string
   title: string | null
+  /** 人格介绍（只保留这一份人格内容；同步给 AI 中心 / 后续模型都用它，≤4000 字）。 */
   description: string | null
-  systemPrompt: string | null
   /** 英文逗号分隔的标签串；可空。 */
   tags: string | null
   /** 字典 PERSONA_STATUS：ENABLED / DISABLED（DELETED 为软删留痕，列表不返回）。 */
@@ -150,7 +150,6 @@ export interface CreatePersonaRequest {
   worldviewId: string
   title?: string
   description?: string
-  systemPrompt?: string
   tags?: string
 }
 
@@ -159,7 +158,6 @@ export interface UpdatePersonaRequest {
   worldviewId?: string
   title?: string
   description?: string
-  systemPrompt?: string
   tags?: string
 }
 

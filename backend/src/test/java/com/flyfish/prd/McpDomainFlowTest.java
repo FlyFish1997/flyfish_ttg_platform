@@ -512,7 +512,6 @@ class McpDomainFlowTest extends AbstractApiTest {
                 "worldviewId", wv1,
                 "title", "守门人",
                 "description", "沉默但可靠",
-                "systemPrompt", "只回答必要的话。",
                 "tags", "守门人， 冷静, 守门人")));
         String personaId = str(created.get("personaId"));
         assertThat(created.get("status")).isEqualTo("ENABLED");
@@ -521,6 +520,7 @@ class McpDomainFlowTest extends AbstractApiTest {
         assertThat(created.get("worldviewId")).isEqualTo(wv1);
         assertThat(created.get("worldviewName")).isEqualTo("MCP人格世界观-" + suffix);
         assertThat(created.get("aiCenterPersonaId")).isNull();
+        assertThat(created).as("人格不再有 systemPrompt 字段，只保留 description（人格介绍）").doesNotContainKey("systemPrompt");
 
         // 列表 / 搜索 / 详情
         assertThat(raw(a, "list_personas", map())).contains(personaId);
@@ -528,7 +528,8 @@ class McpDomainFlowTest extends AbstractApiTest {
         assertThat(raw(a, "list_personas", map("keyword", "不存在的词"))).doesNotContain(personaId);
         Map<String, Object> detail = ok(a, "get_persona", map("personaId", personaId));
         assertThat(detail.get("personaName")).isEqualTo("MCP人格-" + suffix);
-        assertThat(detail.get("systemPrompt")).isEqualTo("只回答必要的话。");
+        assertThat(detail.get("description")).isEqualTo("沉默但可靠");
+        assertThat(detail).doesNotContainKey("systemPrompt");
         assertThat(detail.get("worldviewId")).isEqualTo(wv1);
         assertThat(detail.get("worldviewName")).isEqualTo("MCP人格世界观-" + suffix);
         assertThat(detail.get("aiCenterPersonaId")).isNull();
@@ -548,7 +549,8 @@ class McpDomainFlowTest extends AbstractApiTest {
         assertThat(updated.get("worldviewName")).isEqualTo("MCP人格世界观二-" + suffix);
         Map<String, Object> restAfterUpdate = data(get("/api/personas/" + personaId, a.token()));
         assertThat(restAfterUpdate.get("personaName")).isEqualTo("MCP人格改-" + suffix);
-        assertThat(restAfterUpdate.get("systemPrompt")).isEqualTo("只回答必要的话。");
+        assertThat(restAfterUpdate.get("description")).isEqualTo("沉默但可靠");
+        assertThat(restAfterUpdate).doesNotContainKey("systemPrompt");
         assertThat(restAfterUpdate.get("worldviewId")).isEqualTo(wv2);
         assertThat(restAfterUpdate.get("worldviewName")).isEqualTo("MCP人格世界观二-" + suffix);
 

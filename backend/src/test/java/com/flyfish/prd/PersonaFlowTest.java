@@ -83,7 +83,6 @@ class PersonaFlowTest extends AbstractApiTest {
                 "worldviewId", wv1,
                 "title", "Cold Gate",
                 "description", "keeps the north gate in winter",
-                "systemPrompt", "你是沉默寡言的守门人，只回答必要的话。",
                 "tags", "守门人， 冷静,guard，守门人"), shop.token());
         assertThat(created.getStatusCode()).as("创建人格应成功：%s", created.getBody()).isEqualTo(HttpStatus.OK);
         Map<String, Object> p1 = data(created);
@@ -92,7 +91,8 @@ class PersonaFlowTest extends AbstractApiTest {
         assertThat(p1.get("personaName")).isEqualTo("Gatekeeper-" + suffix);
         assertThat(p1.get("title")).isEqualTo("Cold Gate");
         assertThat(p1.get("description")).isEqualTo("keeps the north gate in winter");
-        assertThat(p1.get("systemPrompt")).isEqualTo("你是沉默寡言的守门人，只回答必要的话。");
+        assertThat(p1).as("人格只保留 description（人格介绍），不再有 systemPrompt").doesNotContainKey("systemPrompt");
+        assertThat(String.valueOf(created.getBody())).doesNotContain("systemPrompt").doesNotContain("system_prompt");
         assertThat(p1.get("tags")).isEqualTo("守门人,冷静,guard");
         assertThat(p1.get("status")).isEqualTo("ENABLED");
         assertThat(p1.get("creatorId")).isEqualTo(shop.userId());
@@ -134,15 +134,14 @@ class PersonaFlowTest extends AbstractApiTest {
                 "personaName", "GatekeeperRenamed-" + suffix,
                 "worldviewId", wv2,
                 "title", "",
-                "description", "",
-                "systemPrompt", "更新后的提示词",
+                "description", "Updated persona introduction",
                 "tags", "guide, reliable,guide"), shop.token());
         assertThat(updated.getStatusCode()).as("停用状态可编辑：%s", updated.getBody()).isEqualTo(HttpStatus.OK);
         Map<String, Object> p1Updated = data(updated);
         assertThat(p1Updated.get("personaName")).isEqualTo("GatekeeperRenamed-" + suffix);
         assertThat(p1Updated.get("title")).isNull();
-        assertThat(p1Updated.get("description")).isNull();
-        assertThat(p1Updated.get("systemPrompt")).isEqualTo("更新后的提示词");
+        assertThat(p1Updated.get("description")).isEqualTo("Updated persona introduction");
+        assertThat(p1Updated).doesNotContainKey("systemPrompt");
         assertThat(p1Updated.get("tags")).isEqualTo("guide,reliable");
         assertThat(p1Updated.get("status")).isEqualTo("DISABLED");
         assertThat(p1Updated.get("worldviewId")).isEqualTo(wv2);
@@ -191,7 +190,6 @@ class PersonaFlowTest extends AbstractApiTest {
                 body("personaName", "x".repeat(201), "worldviewId", wv),
                 body("personaName", "ok", "worldviewId", wv, "title", "x".repeat(201)),
                 body("personaName", "ok", "worldviewId", wv, "description", "x".repeat(4001)),
-                body("personaName", "ok", "worldviewId", wv, "systemPrompt", "x".repeat(20001)),
                 body("personaName", "ok", "worldviewId", wv, "tags", "x".repeat(1001)),
                 body("personaName", "ok", "worldviewId", "x".repeat(33)));
         for (Map<String, Object> req : invalidCreates) {

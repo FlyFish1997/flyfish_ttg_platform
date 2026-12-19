@@ -32,7 +32,7 @@ class SchemaMigrationConsistencyTest {
         DriverManagerDataSource schemaDs = new DriverManagerDataSource(dbSchema, "sa", "");
 
         SchemaMigrator migrator = new SchemaMigrator(migratedDs, false, SchemaMigrator.DEFAULT_LOCATION);
-        assertThat(migrator.migrate()).as("空库应执行 V1 基线、V2 存量库补齐脚本与 V3 增量").isEqualTo(3);
+        assertThat(migrator.migrate()).as("空库应执行 V1 基线、V2 存量库补齐脚本、V3 增量与 V4 删除 system_prompt 列").isEqualTo(4);
         new ResourceDatabasePopulator(new ClassPathResource("schema.sql")).execute(schemaDs);
 
         try (var conn = migratedDs.getConnection(); var expectedConn = schemaDs.getConnection()) {

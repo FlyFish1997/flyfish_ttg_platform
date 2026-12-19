@@ -3396,8 +3396,8 @@ class SchemaInitTest {
                 // （用户 2026-12-19）：T_CAMPAIGN_CHARACTER 加 turn_designated 1 列 → 1106 + 1 = 1107。
                 // （D190 / 契约 §167）：新表 T_SCHEMA_VERSION 9 列（version / description / script_name / checksum /
                 // created_at / updated_at / reserve_1..3）→ 1107 + 9 = 1116。
-                // （AI 中心配置 + 人格）：T_AI_CENTER_ADMIN_CONFIG 9 列 + T_PERSONA 15 列（含 worldview_id / ai_center_persona_id）+ T_WORLDVIEW 1 列 → 1116 + 25 = 1141。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1141);
+                // （AI 中心配置 + 人格）：T_AI_CENTER_ADMIN_CONFIG 9 列 + T_PERSONA 14 列（移除 system_prompt；含 worldview_id / ai_center_persona_id）+ T_WORLDVIEW 1 列 → 1116 + 24 = 1140。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1140);
     }
 
     /**
@@ -3969,8 +3969,8 @@ class SchemaInitTest {
         assertVarcharColumn("T_PERSONA", "PERSONA_NAME", 200);
         assertVarcharColumn("T_PERSONA", "TITLE", 200);
         assertVarcharColumn("T_PERSONA", "DESCRIPTION", 4000);
-        assertVarcharColumn("T_PERSONA", "SYSTEM_PROMPT", 20000);
         assertVarcharColumn("T_PERSONA", "TAGS", 1000);
+        assertThat(columnExists("T_PERSONA", "SYSTEM_PROMPT")).as("系统提示词列已移除（由 V4 删除）").isFalse();
         assertVarcharColumn("T_PERSONA", "WORLDVIEW_ID", 32);
         assertVarcharColumn("T_PERSONA", "STATUS", 64);
         assertVarcharColumn("T_PERSONA", "AI_CENTER_PERSONA_ID", 32);
@@ -3981,8 +3981,7 @@ class SchemaInitTest {
                 "人格ID（PRD 本地主键；与 T_CHARACTER.persona_id 的外部人格 ID 无关）",
                 "人格名称",
                 "身份 / 定位（可空，如「守门人」「冷静的向导」）",
-                "人格简介（可空）",
-                "系统提示词（可空，≤ 20000 字符）",
+                "人格介绍（可空，≤ 4000 字；作为人格介绍内容同步给 AI 中心与后续模型）",
                 "标签（英文逗号分隔，可空）",
                 "所属世界观（存世界观表的 worldview_id；必填，创建/编辑时校验存在且当前用户可见）",
                 "状态：启用 / 停用 / 已删除（取字典 PERSONA_STATUS；已删除仅软删留痕）",
