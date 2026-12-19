@@ -948,9 +948,9 @@ public class DemoDataSeeder implements ApplicationRunner {
                     DEMO_PLAYER_CARD_NAME, raceId, playerProfessionId, "被委托来查灯塔的年轻调查员。",
                     DEMO_PLAYER_CARD_NUMBERS);
 
-            // NPC 由店家放进战役；玩家卡必须由**玩家自己**放入（店家放不了玩家的卡，§18.3 R3）
-            String npcRowId = addCampaignCharacter(campaignId, shopId, npc.getCharacterId());
-            String playerRowId = addCampaignCharacter(campaignId, player.getUserId(),
+            // 用户 2026-12-19：只有店家能往战役里拉卡（玩家卡也由店家拉；卡仍归玩家所有）
+            String npcRowId = addCampaignCharacter(campaignId, shopId, shopId, npc.getCharacterId());
+            String playerRowId = addCampaignCharacter(campaignId, shopId, player.getUserId(),
                     playerCard.getCharacterId());
 
             seedDemoSessions(campaignId, shopId, firstChapter.getChapterId(), player.getUserId());
@@ -1127,12 +1127,14 @@ public class DemoDataSeeder implements ApplicationRunner {
      * `INACTIVE`（服务层不报错），所以这里再调一次 `activate` 拉回在用。仍拉不回来时只 warn 返回
      * `null`——后面的战斗会因此跳过，但不会让启动失败。
      */
-    private String addCampaignCharacter(String campaignId, String ownerId, String characterId) {
-        CampaignCharacterDtos.CampaignCharacterView row = campaignCharacterService.add(campaignId, ownerId,
+    private String addCampaignCharacter(String campaignId, String shopId, String cardOwnerId,
+                                        String characterId) {
+        CampaignCharacterDtos.CampaignCharacterView row = campaignCharacterService.add(campaignId, shopId,
                 new CampaignCharacterDtos.CreateCampaignCharacterRequest(characterId));
         if (!CampaignCharacterStatuses.ACTIVE.equals(row.status())) {
             try {
-                row = campaignCharacterService.activate(campaignId, row.campaignCharacterId(), ownerId);
+                // 启停只能由卡主本人操作（§18.3 R9）：店家拉入后，玩家卡恢复在用用卡主的令牌语义调用
+                row = campaignCharacterService.activate(campaignId, row.campaignCharacterId(), cardOwnerId);
             } catch (RuntimeException ex) {
                 log.warn("演示战役角色卡「{}」没能拉回在用：{}", row.characterName(), ex.getMessage());
                 return null;
@@ -2020,7 +2022,7 @@ public class DemoDataSeeder implements ApplicationRunner {
                     return;
                 }
             }
-            addCampaignCharacter(campaignId, ownerId, characterId);
+            addCampaignCharacter(campaignId, shopId, ownerId, characterId);
         } catch (RuntimeException ex) {
             log.warn("验收战役角色卡「{}」跳过：{}", cardName, ex.getMessage());
         }

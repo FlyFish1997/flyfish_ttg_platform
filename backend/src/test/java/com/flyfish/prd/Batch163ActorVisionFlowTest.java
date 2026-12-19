@@ -186,10 +186,9 @@ class Batch163ActorVisionFlowTest extends AbstractCampaignActionTest {
         data(post("/api/campaigns/" + world.campaignId() + "/members",
                 Map.of("userId", userIdOf(playerToken)), world.token()));
         String playerCard = newPlayerCard(playerToken, "行动者视野玩家");
-        // 玩家卡只能由卡主自己拉进战役（店家代拉 → 40302「只能修改自己的资料」），
-        // 所以这里用玩家令牌调同一个端点。
+        // 用户 2026-12-19：玩家不能自助放卡，由店家把在团玩家的卡拉进战役。
         String playerCc = data(post("/api/campaigns/" + world.campaignId() + "/characters",
-                Map.of("characterId", playerCard), playerToken)).get("campaignCharacterId").toString();
+                Map.of("characterId", playerCard), world.token())).get("campaignCharacterId").toString();
         setTurnOrder(playerCc, 1);
         place(playerCard, world.mapId(), 0, 0);
 

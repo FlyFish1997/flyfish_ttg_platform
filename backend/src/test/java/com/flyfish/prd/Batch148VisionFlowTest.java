@@ -348,8 +348,9 @@ class Batch148VisionFlowTest extends AbstractApiTest {
                 "characterName", "视野玩家_" + suffix + "_" + label,
                 "gender", "M", "raceId", fixtureRaceId()), playerToken)).get("characterId").toString();
         post("/api/characters/" + playerCharacterId + "/enable", null, playerToken);
+        // 用户 2026-12-19：玩家不能自助放卡，由店家拉卡进战役
         String playerCampaignCharacterId = data(post("/api/campaigns/" + campaignId + "/characters",
-                body("characterId", playerCharacterId), playerToken)).get("campaignCharacterId").toString();
+                body("characterId", playerCharacterId), shopToken)).get("campaignCharacterId").toString();
         return new World(shopToken, playerToken, playerId, campaignId,
                 playerCharacterId, playerCampaignCharacterId, mapId);
     }

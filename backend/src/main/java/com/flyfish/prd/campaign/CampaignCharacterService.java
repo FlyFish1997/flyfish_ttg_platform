@@ -38,9 +38,9 @@ import java.util.Objects;
  * 1. **可见性只有一份实现**（R1）：读写全部先过 {@link CampaignService#requireVisibleCampaign}
  *    （契约 §18 起放宽为包内可见）——不可见一律 **40411**，不承认它存在。这里刻意**不再写一遍**
  *    "是不是归属方 / 是不是在团成员"，两份实现迟早漂移。
- * 2. **谁放哪类卡**（R3 / 校验 18）：`NPC` 只许**该战役归属方**（`T_CAMPAIGN.shop_id = 调用者`），
- *    `PLAYER` 只许**卡主本人且是该战役在团成员**——违反都按 §18.3 给 **40411**
- *    （对调用方来说"这个战役对我不存在"）。**管理员不特殊**：他得自己就是 `shop_id`。
+ * 2. **谁能拉卡**（用户 2026-12-19 改口径）：只有**该战役的店家**能拉卡；玩家不能自助放卡。
+ *    店家拉自己的 NPC / 固定物建筑卡；拉玩家卡时，该玩家必须已是本战役在团成员。
+ *    玩家调用加卡端点由控制器挡成 40300；别店店家 40302；拉不在团成员的玩家卡 40411。
  * 3. **加卡不报错、只降级**（R6 / 校验 19）：同战役已有一张在用玩家卡、或这张卡在别的未结束战役里
  *    已在用 → 落 `INACTIVE` 并把 `status` 如实回给客户端。拒绝会让玩家没法预先登记换用的卡。
  *    判定顺序**固定 19 → 14**（两条同时命中都是 `INACTIVE`，但顺序写死，测试按它取码）。
@@ -118,10 +118,10 @@ public class CampaignCharacterService {
      * 因为测试按顺序取码：
      *
      * <ol>
-     *   <li>战役可见性 → {@code 40411}；</li>
+     *   <li>只有本战役店家：不存在 40411 / 别店店家 40302（玩家由控制器 40300 拦下）；</li>
      *   <li>终态战役（已完结 / 已取消）→ {@code 40902}；</li>
-     *   <li>取卡 {@link CharacterService#requireOwnedByAnyKind} → {@code 40406} / {@code 40302}；</li>
-     *   <li>类别分流（校验 18）：`NPC` 要归属方、`PLAYER` 要在团成员 → 否则 {@code 40411}；</li>
+     *   <li>取卡：卡不存在 / 类别未知 → {@code 40406}；</li>
+     *   <li>类别分流：NPC / 固定物建筑必须是店家自己的（否则 40302）；玩家卡的主人必须在本战役在团（否则 40411）；</li>
      *   <li>卡自身必须是「启用」→ {@code 40902}（R4）；</li>
      *   <li>同战役同卡已存在（`uq`）→ {@code 40920}（R5）；</li>
      *   <li>【】剧本禁用清单命中 → {@code 40955}（应用层校验第 83 条，契约 §69.5）；</li>
@@ -135,11 +135,18 @@ public class CampaignCharacterService {
     @Transactional
     public CampaignCharacterDtos.CampaignCharacterView add(
             String campaignId, String userId, CampaignCharacterDtos.CreateCampaignCharacterRequest request) {
-        CampaignEntity campaign = campaignService.requireVisibleCampaign(campaignId, userId);   // ① 40411
+        // ① 只有本战役店家能拉卡（管理员不特殊，必须是该战役 shop_id）
+        CampaignEntity campaign = requireCampaignForShopWrite(campaignId, userId);            // 40411 / 40302
         requireOpen(campaign, "把角色卡放进战役");                                               // ② 40902
-        CharacterEntity character = characterService.requireOwnedByAnyKind(                      // ③ 40406 / 40302
-                request.characterId(), userId);
-        requireCallerMayPlace(campaign, character, userId);                                      // ④ 40411
+        // ③ 取卡：拉玩家卡时卡主可以不是店家本人，所以这里按 id 读并逐个校验类别 / 归属
+        CharacterEntity character = request.characterId() == null ? null
+                : characterRepository.findById(request.characterId()).orElse(null);
+        if (character == null || !(CharacterKinds.NPC.equals(character.getCharacterKind())
+                || CharacterKinds.PLAYER.equals(character.getCharacterKind())
+                || CharacterKinds.FIXED_BUILDING.equals(character.getCharacterKind()))) {
+            throw new BizException(ErrorCode.CHARACTER_NOT_FOUND);                               // 40406
+        }
+        requireShopMayPull(campaign, character, userId);                                         // ④ 40302 / 40411
         requireCharacterActive(character, "放进战役");                                            // ⑤ 40902
         // ⑤-2（D164 追加 / 契约 §137）：**固定物建筑每次引入都新建一个实例**——
         // 用户口径「同一个固定物建筑在同场战役中可以被多次引入」。实例有独立 character_id，
@@ -590,17 +597,19 @@ public class CampaignCharacterService {
      * **校验 18 的类别分流**（§18.3 R3）。两张表都按"不可见即 404"处理：
      * 调用方无从分辨"这个战役不存在"与"这个战役不归我 / 我不在团"。
      */
-    private void requireCallerMayPlace(CampaignEntity campaign, CharacterEntity character, String userId) {
-        // （D162，契约 §132）：固定物建筑与 NPC 同一条归属口径——只能由本战役的店家放进来。
+    private void requireShopMayPull(CampaignEntity campaign, CharacterEntity character, String userId) {
+        // （D162，契约 §132）：固定物建筑与 NPC 同一条归属口径——只能由本战役店家拉自己名下的卡。
         if (CharacterKinds.NPC.equals(character.getCharacterKind())
                 || CharacterKinds.FIXED_BUILDING.equals(character.getCharacterKind())) {
-            if (!userId.equals(campaign.getShopId())) {
-                throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND, "这个战役不是你的战役，不能往里放 NPC 卡");
+            if (!userId.equals(character.getUserId())) {
+                throw new BizException(ErrorCode.NOT_OWNER, "只能拉自己名下的 NPC 角色卡 / 固定物建筑卡");
             }
             return;
         }
-        if (!campaignService.isActiveMember(campaign.getCampaignId(), userId)) {
-            throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND, "你不在这个战役里，不能往里放卡");
+        // 玩家卡：店家只能拉本战役在团成员名下的玩家卡（先拉人、再拉卡；店家页面已经按这个顺序调用）。
+        if (!campaignService.isActiveMember(campaign.getCampaignId(), character.getUserId())) {
+            throw new BizException(ErrorCode.CAMPAIGN_NOT_FOUND,
+                    "该玩家不在这个战役里，不能把他的角色卡拉进战役");
         }
     }
 
@@ -718,6 +727,33 @@ public class CampaignCharacterService {
                                                               String viewerId) {
         campaignService.requireVisibleCampaign(campaignId, viewerId);
         return toView(requireRowOfCampaign(campaignId, campaignCharacterId));
+    }
+
+    /**
+     * 主持人指定 / 取消指定 NPC 参与行动排序（用户 2026-12-19）。
+     *
+     * <p>只有本战役店家能改（别店店家 40302、战役不存在 40411；玩家由控制器 40300 拦下）。
+     * 只能指定本战役里的普通 NPC（玩家卡 / 固定物建筑 → 40000）；终态战役 → 40902。
+     * 只是记下指定标记：参与范围由回合引擎读侧动态判定，不在这里改 `turn_order`。
+     */
+    @Transactional
+    public CampaignCharacterDtos.CampaignCharacterView setTurnDesignation(
+            String campaignId, String campaignCharacterId, String operatorId, boolean designated) {
+        CampaignEntity campaign = requireCampaignForShopWrite(campaignId, operatorId);            // 40411 / 40302
+        CampaignCharacterEntity row = requireRowOfCampaign(campaignId, campaignCharacterId);       // 40414
+        CharacterEntity character = characterRepository.findById(row.getCharacterId())
+                .orElseThrow(() -> new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND));    // 40414
+        if (!CharacterKinds.NPC.equals(character.getCharacterKind())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "只能指定 NPC 角色是否参与行动排序");    // 40000
+        }
+        if (CampaignStatuses.isTerminal(campaign.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
+                    "战役已经是 " + campaign.getStatus() + "，不能改行动排序指定");               // 40902
+        }
+        row.setTurnDesignated(designated ? 1 : 0);
+        row.setUpdatedAt(LocalDateTime.now());
+        repository.saveAndFlush(row);
+        return toView(row);
     }
 
     /**

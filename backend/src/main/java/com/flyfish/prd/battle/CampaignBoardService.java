@@ -558,7 +558,7 @@ public class CampaignBoardService {
                         + "      and m.status = 'ENABLED' and s.status = 'ENABLED'"
                         + "    order by p.updated_at desc, p.position_id limit 1) as on_map_chapter_no,"
                         // （D167 / 契约 §140.3）：视野距离（实际卡列）与共享开关（本战役行自己的列）
-                        + " c.vision_range, cc.vision_shared_to_players"
+                        + " c.vision_range, cc.vision_shared_to_players, cc.turn_designated"
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " left join public.t_profession p on p.profession_id = c.profession_id"
@@ -591,7 +591,8 @@ public class CampaignBoardService {
                         rs.getString("background"), rs.getString("on_map_id"),
                         rs.getObject("on_map_chapter_no", Integer.class),
                         rs.getObject("vision_range", Integer.class),
-                        rs.getObject("vision_shared_to_players", Integer.class)),
+                        rs.getObject("vision_shared_to_players", Integer.class),
+                        rs.getObject("turn_designated", Integer.class)),
                 campaignId, campaignId, campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         if (rows.isEmpty()) {
             return List.of();
@@ -733,7 +734,9 @@ public class CampaignBoardService {
                     com.flyfish.prd.campaign.VisionService.rangeOf(
                             mirrored ? stats.mirror().getVisionRange() : row.visionRange()),
                     // （D167 / 契约 §140.3）共享开关：只读本战役行自己的列，空按 0
-                    row.visionSharedToPlayers() == null ? 0 : row.visionSharedToPlayers()));
+                    row.visionSharedToPlayers() == null ? 0 : row.visionSharedToPlayers(),
+                    // （用户 2026-12-19）主持人指定参与行动排序：只读本战役行自己的列，空按 0
+                    row.turnDesignated() == null ? 0 : row.turnDesignated()));
         }
         return views;
     }
@@ -837,7 +840,9 @@ public class CampaignBoardService {
                                 // （批次 153）：角色当前所在地图属于第几章（没有位置行 → null）
                                 Integer onMapChapterNo,
                                 // （D167 / 契约 §140.3）：视野距离（实际卡列）与共享开关（本战役行）
-                                Integer visionRange, Integer visionSharedToPlayers) {
+                                Integer visionRange, Integer visionSharedToPlayers,
+                                // （用户 2026-12-19）：主持人指定参与行动排序（本战役行）
+                                Integer turnDesignated) {
     }
 
     /** （批次 147）本回合某角色最后一条行动的判定依据：气泡只看 `actionType` 与 `sayText`。 */

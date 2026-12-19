@@ -277,8 +277,8 @@ class Batch162VisionActionFlowTest extends AbstractCampaignActionTest {
         addMember(world, userIdOf(playerToken));
         String playerCard = newPlayerCard(playerToken, "阵营玩家卡");
         ResponseEntity<Map> added = post("/api/campaigns/" + world.campaignId() + "/characters",
-                Map.of("characterId", playerCard), playerToken);
-        assertThat(added.getStatusCode()).as("玩家把自己的卡拉进战役：%s", added.getBody())
+                Map.of("characterId", playerCard), world.token());
+        assertThat(added.getStatusCode()).as("店家把玩家的卡拉进战役（用户 2026-12-19）：%s", added.getBody())
                 .isEqualTo(HttpStatus.OK);
         String playerCc = data(added).get("campaignCharacterId").toString();
         place(playerCard, world.mapId(), 0, 0);

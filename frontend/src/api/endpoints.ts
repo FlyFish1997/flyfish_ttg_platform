@@ -94,6 +94,9 @@ import type {
   RaceView,
   RevokeAllResult,
   RevokeResult,
+  RuleBookChapter,
+  RuleBookSearchResult,
+  RuleBookToc,
   SaveBuffRequest,
   SaveCampaignBuffRequest,
   SaveForbiddenRequest,
@@ -1616,8 +1619,8 @@ export const mapCellTypeAssetApi = {
  * 战役角色卡（契约 **§18**，后端落地、前端首次消费）。
  *
  * 三条必须由界面体现的口径：
- * 1. **谁放哪类卡**（§18.3 R3）：**店家放自己名下的 NPC 卡；在团玩家放自己的玩家卡**——
- *    店家页只给 NPC 卡的下拉，玩家区只给玩家卡的下拉；
+ * 1. **谁能放卡**（用户 2026-12-19）：**只有店家 / 管理员能拉卡**——店家放自己名下的 NPC 卡，
+ *    拉玩家卡时目标玩家必须已在本战役在团；玩家自助放卡会回 40300；
  * 2. **加卡不报错、只降级**（R6）：同战役已有在用卡、或这张卡在别的未结束战役里已用时，
  *    新加入的行落 `INACTIVE`——界面**照响应里的 `status` 显示**，不要自己猜；
  * 3. **启停只有卡主能做**（R9）：不是卡主 → `40302`，所以**店家页不给玩家卡**启停按钮。
@@ -1641,7 +1644,7 @@ export const campaignCharacterApi = {
   list: (campaignId: string) =>
     http.get<CampaignCharacterView[]>(`/api/campaigns/${campaignId}/characters`),
 
-  /** **我自己**放进这个战役的卡（店家 = 自己的 NPC 卡；玩家 = 自己的玩家卡）。 */
+  /** **我自己**名下的、已在本战役里的卡（店家 = 自己的 NPC 卡；玩家 = 店家拉入的自己的玩家卡）。 */
   mine: (campaignId: string) =>
     http.get<CampaignCharacterView[]>(`/api/campaigns/${campaignId}/characters/mine`),
 
@@ -1698,6 +1701,17 @@ export const campaignCharacterApi = {
     http.post<CampaignCharacterView>(
       `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/vision-share`,
       { shared }
+    ),
+
+  /**
+   * 主持人指定 / 取消指定 NPC 参与行动排序（用户 2026-12-19）：
+   * `POST /api/campaigns/{campaignId}/characters/{campaignCharacterId}/turn-designation`。
+   * 店家 / 管理员专属；只能指定本战役普通 NPC；回执 `CampaignCharacterView.turnDesignated`。
+   */
+  setTurnDesignation: (campaignId: string, campaignCharacterId: string, designated: boolean) =>
+    http.post<CampaignCharacterView>(
+      `/api/campaigns/${campaignId}/characters/${campaignCharacterId}/turn-designation`,
+      { designated }
     ),
 
   /** **移除固定物建筑**（D164 / 契约 §134）：置停用，行保留（不物理删除）。非固定物建筑 → 40000。 */
@@ -2616,4 +2630,17 @@ export const oauthAdminApi = {
     const suffix = qs.toString()
     return http.get<ConsentLogView[]>(`/api/admin/oauth/consent-logs${suffix ? `?${suffix}` : ''}`)
   }
+}
+
+/**
+ * 业务规则书（只读，店家 / 管理员）。与「内容创作」菜单同一权限口径：玩家调用回 40300。
+ *
+ * 页面先取目录（不含正文），点某一章再按 ID 取正文；模糊查询由后端在标题与正文上做子串匹配，
+ * 空白分隔多个关键词时是 AND。前端只负责传原文 q（URL 编码），不自行决定匹配规则。
+ */
+export const ruleBookApi = {
+  toc: () => http.get<RuleBookToc>('/api/rule-book/toc'),
+  chapter: (chapterId: string) =>
+    http.get<RuleBookChapter>(`/api/rule-book/chapters/${encodeURIComponent(chapterId)}`),
+  search: (q: string) => http.get<RuleBookSearchResult>(`/api/rule-book/search?q=${encodeURIComponent(q)}`)
 }

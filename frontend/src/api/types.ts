@@ -1373,6 +1373,8 @@ export interface CampaignBoardCharacterView {
    * ⚠️ **可选**：后端字段落地前是 `undefined`，消费方一律 `?? 0`。
    */
   visionSharedToPlayers?: number | null
+  /** 主持人指定参与行动排序（用户 2026-12-19）：1 = 指定，0 = 未指定；只对 NPC 有意义。 */
+  turnDesignated?: number | null
   characterName: string | null
   /** 字典 `CHARACTER_KIND`：`NPC` / `PLAYER`。 */
   characterKind: string | null
@@ -1756,6 +1758,8 @@ export interface MapView {
   status: string
   createdAt: string | null
   updatedAt: string | null
+  /** 主持人指定参与行动排序（用户 2026-12-19）：1 = 指定，0 = 未指定；只对 NPC 有意义。 */
+  turnDesignated?: number | null
 }
 
 export interface MapCellView {
@@ -3787,4 +3791,65 @@ export interface ConsentLogView {
   /** 来源 User-Agent（超 500 已截断）；同上可能为 `null`。 */
   userAgent: string | null
   createdAt: string | null
+}
+
+// ---------- 业务规则书（只读查询） ----------
+
+/** 目录里的一章（只有编号与标题，不含正文）。 */
+export interface RuleBookChapterRef {
+  ruleChapterId: string
+  chapterNo: string
+  title: string
+}
+
+/** 目录里的一卷：卷标题 + 该卷下的章。 */
+export interface RuleBookVolume {
+  ruleChapterId: string
+  chapterNo: string
+  title: string
+  chapters: RuleBookChapterRef[]
+}
+
+/** 规则书目录：书名、简介、版次、卷章树。 */
+export interface RuleBookToc {
+  ruleBookId: string
+  bookName: string
+  bookDesc: string | null
+  edition: string | null
+  updatedAt: string | null
+  chapterCount: number
+  volumes: RuleBookVolume[]
+}
+
+/** 某一章的正文（Markdown 子集）与所属卷信息。 */
+export interface RuleBookChapter {
+  ruleChapterId: string
+  ruleBookId: string
+  volumeId: string
+  volumeNo: string
+  volumeTitle: string
+  chapterNo: string
+  title: string
+  content: string
+  updatedAt: string | null
+}
+
+/** 模糊查询的一条命中。 */
+export interface RuleBookSearchHit {
+  ruleChapterId: string
+  chapterNo: string
+  title: string
+  volumeId: string
+  volumeNo: string
+  volumeTitle: string
+  matchedInTitle: boolean
+  snippet: string
+}
+
+/** 模糊查询结果：terms 为按空白切出的关键词（多词 AND）。 */
+export interface RuleBookSearchResult {
+  keyword: string
+  terms: string[]
+  total: number
+  hits: RuleBookSearchHit[]
 }

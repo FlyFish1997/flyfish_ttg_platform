@@ -73,10 +73,19 @@ const props = defineProps<{
   campaignCharacterId?: string | null
   /** 固定战役的战役名（只用于目标下拉文案，可缺省）。 */
   campaignName?: string
+  /**
+   * 只读查阅（默认 false，不影响既有调用方）：战役中的角色卡在「卡详情」里仍可查看持有物品，
+   * 但不得调整。为 true 时不渲染任何写入口（从仓库取出 / 加物品 / 装备 / 卸下 / 移除等），
+   * 各写函数也直接返回、不发请求；列表照常通过 GET 读取展示。
+   */
+  readonly?: boolean
 }>()
 
 /** 玩家卡 = 物品只能来自本人仓库；卸下 / 移除回仓库（§31.5）。 */
 const isPlayerCard = computed(() => props.characterKind === 'PLAYER')
+
+/** 只读查阅：不渲染也不执行任何写入口（与 campaignId 战役内可写上下文互不替代）。 */
+const readOnly = computed(() => props.readonly === true)
 
 /**
  * 物品行变化通知（§40.6）：装备 / 卸下 / 移除 / 加物品都会改变**角色卡有效属性**
@@ -246,6 +255,9 @@ const addForm = reactive<{ itemId: string; quantity: number | undefined }>({ ite
 
 async function addItem(): Promise<void> {
   errorText.value = ''
+  if (readOnly.value) {
+    return
+  }
   if (isPlayerCard.value) {
     // 双保险：模板已不给入口；这里再拦一次，避免将来有人把按钮加回来
     errorText.value = '玩家卡的物品只能从本人仓库取出（后端会拒绝直接加物品 40000），请用「从仓库取出」'
@@ -282,6 +294,9 @@ const takeVisible = ref(false)
 
 function openTakeFromWarehouse(): void {
   errorText.value = ''
+  if (readOnly.value) {
+    return
+  }
   if (!isPlayerCard.value) {
     // 防御：NPC 卡没有仓库（§31.1「NPC 卡建仓库」明确不做）
     errorText.value = 'NPC 卡没有仓库，物品请用上方的「加物品」入口（玩家卡才从仓库取出）'
@@ -291,6 +306,9 @@ function openTakeFromWarehouse(): void {
 }
 
 function onTaken(): void {
+  if (readOnly.value) {
+    return
+  }
   // 取货 = 仓库扣量 + 卡加行；卡这边必须重读汇总与行（接口是唯一真源）
   ElMessage.success('已从仓库取出到这张卡（散放状态，装到槽位请点「装备」）')
   void load()
@@ -322,6 +340,9 @@ const equipSlotOptions = computed(() => {
  */
 function openEquip(row: CharacterItemView): void {
   errorText.value = ''
+  if (readOnly.value) {
+    return
+  }
   const codes = allowedSlotCodes(row)
   if (codes.length === 0) {
     errorText.value =
@@ -366,6 +387,9 @@ const swapNotice = computed(() => {
 })
 
 async function submitEquip(): Promise<void> {
+  if (readOnly.value) {
+    return
+  }
   const target = equipTarget.value
   if (!target) {
     return
@@ -463,6 +487,9 @@ async function confirmDetachBackpack(row: CharacterItemView, action: '卸下' | 
 
 async function unequip(row: CharacterItemView): Promise<void> {
   errorText.value = ''
+  if (readOnly.value) {
+    return
+  }
   if (!(await confirmDetachBackpack(row, '卸下'))) {
     return
   }
@@ -486,6 +513,9 @@ async function unequip(row: CharacterItemView): Promise<void> {
 
 async function removeItem(row: CharacterItemView): Promise<void> {
   errorText.value = ''
+  if (readOnly.value) {
+    return
+  }
   try {
     await ElMessageBox.confirm(
       isPlayerCard.value
@@ -556,8 +586,18 @@ async function refresh(): Promise<void> {
       data-testid="npc-items-error"
     />
 
-            <!-- 加物品（**NPC 卡**）：玩家卡批次 24 起没有这个入口，改「从仓库取出」（§31.5） -->
-    <div v-if="!isPlayerCard" class="add-row">
+    <!-- 只读查阅（战役中的卡在详情页）：明确说明为什么没有写入口，避免误以为功能缺失 -->
+    <el-alert
+      v-if="readOnly"
+      type="info"
+      :closable="false"
+      class="alert"
+      data-testid="player-items-readonly-note"
+      title="只读查看：这张卡在战役中，持有物品只能查看，不能从仓库取出 / 加物品 / 装备 / 卸下 / 移除 / 使用；调整请到战役桌面「物品 / 装备」页签。"
+    />
+
+            <!-- 加物品（**NPC 卡**）：玩家卡批次 24 起没有这个入口，改「从仓库取出」（§31.5）；只读时不渲染 -->
+    <div v-if="!isPlayerCard && !readOnly" class="add-row">
       <el-select
         v-model="addForm.itemId"
         filterable
@@ -594,7 +634,7 @@ async function refresh(): Promise<void> {
       只「置灰」是不够的——用户看到按钮还在就会去点；入口既然在战役里永远不可用，就不该出现在那里。
       服务端仍以 40962 兜底（界面隐藏不等于接口放开）。
     -->
-    <div v-else class="add-row" data-testid="player-items-warehouse-row">
+    <div v-else-if="isPlayerCard && !readOnly" class="add-row" data-testid="player-items-warehouse-row">
       <template v-if="!inCampaign">
         <el-button
           type="primary"
@@ -648,7 +688,8 @@ async function refresh(): Promise<void> {
           <el-tag size="small" :type="holdStatusTag(row)" data-testid="npc-items-status">{{ holdStatusLabel(row) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="270" fixed="right">
+      <!-- 只读查阅（战役中的卡在详情页）：操作列整列不渲染，不留下任何写按钮 -->
+      <el-table-column v-if="!readOnly" label="操作" width="270" fixed="right">
         <template #default="{ row }">
           <template v-if="isHeld(row)">
                         <el-button v-if="row.equipSlot === null" link type="primary" data-testid="npc-items-equip" @click="openEquip(row)">
@@ -708,6 +749,7 @@ async function refresh(): Promise<void> {
     <!-- data-testid：这个弹窗现在**嵌在 NPC 详情的「持有物品」弹窗里**（2026-11-14 起），
          按标题文字定位会同时命中外层弹窗（祖先元素也含这段文字），所以给内层一个确定的选择器。 -->
     <el-dialog
+      v-if="!readOnly"
       v-model="equipVisible"
       :title="`装备「${equipTarget?.itemName ?? ''}」`"
       width="480px"
@@ -754,7 +796,7 @@ async function refresh(): Promise<void> {
 
     <!-- 「从仓库取出」弹窗（**仅玩家卡**，批次 24 · §31.5）：卡固定，选仓库里的物品 + 数量 -->
     <TakeToCharacterDialog
-      v-if="isPlayerCard"
+      v-if="isPlayerCard && !readOnly"
       v-model="takeVisible"
       :character-id="props.characterId"
       :character-name="props.characterName"

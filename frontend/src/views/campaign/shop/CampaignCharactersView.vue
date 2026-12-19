@@ -480,7 +480,7 @@ watch(
 <template>
   <div v-if="!isShop" class="page">
     <el-card>
-      <el-empty description="这是店家侧的战役角色卡页。玩家请在「我的战役」里管理自己放进战役的角色卡。" />
+      <el-empty description="这是店家侧的战役角色卡页。角色卡由店家拉进战役；玩家可在「我的战役 → 我的角色卡（本战役）」查看并停用 / 启用。" />
     </el-card>
   </div>
 

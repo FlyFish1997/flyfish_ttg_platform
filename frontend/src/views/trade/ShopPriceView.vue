@@ -7,6 +7,8 @@ import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
 import PriceEditDialog from '../../components/trade/PriceEditDialog.vue'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
+import ListPagination from '../../components/common/ListPagination.vue'
+import { useClientPagination } from '../../composables/useClientPagination'
 import type { ItemView, ShopPriceRowView, UserProfile } from '../../api/types'
 
 /**
@@ -93,6 +95,7 @@ async function loadShops(): Promise<void> {
 const rows = ref<ShopPriceRowView[]>([])
 const loading = ref(false)
 const errorText = ref('')
+const { currentPage, pageSize, total, pagedRows, resetPage } = useClientPagination(rows)
 
 async function loadPrices(): Promise<void> {
   if (!shopId.value) {
@@ -113,6 +116,7 @@ async function loadPrices(): Promise<void> {
 }
 
 watch(shopId, () => {
+  resetPage()
   void loadPrices()
 })
 
@@ -269,7 +273,7 @@ onMounted(async () => {
         买家按**本组最低价**成交；出售回收价 = floor(最低价 × 50%)。物品 / 货币必须启用，货币必须 `isCurrency = 1`。
       </el-text>
 
-      <el-table v-loading="loading" :data="rows" border class="table" data-testid="shop-price-table">
+      <el-table v-loading="loading" :data="pagedRows" border class="table" data-testid="shop-price-table">
         <el-table-column label="物品" min-width="180">
           <template #default="{ row }">
             <span data-testid="shop-price-row-item">{{ row.itemName ?? row.itemId }}</span>
@@ -297,6 +301,14 @@ onMounted(async () => {
           <el-empty description="还没有价格行：点右上角「新增 / 改价」给物品 × 货币定价" />
         </template>
       </el-table>
+
+      <ListPagination
+        v-model:current-page="currentPage"
+        v-model:page-size="pageSize"
+        :total="total"
+        testid="shop-price-pagination"
+        @size-change="resetPage"
+      />
 
       <el-text v-if="!loading && rows.length > 0" size="small" type="info" class="note">
         共 {{ rows.length }} 条价格行。价格改动立即对玩家商店生效（同一 (物品, 货币) 由多个店家定价时取最低）。

@@ -1,0 +1,18 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_RULE_BOOK",
+  "tableDesc": "规则书（系统内置的规则手册书籍，启动时由内置正文幂等入库）",
+  "fields": [
+    { "name": "rule_book_id", "desc": "规则书ID", "type": "字符型", "length": 32 },
+    { "name": "book_name", "desc": "书名", "type": "字符型", "length": 200 },
+    { "name": "book_desc", "desc": "书籍简介（封面页展示）", "type": "字符型", "length": 1000 },
+    { "name": "edition", "desc": "版本标识（如「2026-12-18 现行版」）", "type": "字符型", "length": 64 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["rule_book_id"] }
+}

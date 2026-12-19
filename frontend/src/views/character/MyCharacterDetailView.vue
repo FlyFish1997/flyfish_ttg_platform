@@ -57,7 +57,9 @@ import {
  *    - **职业下拉 / 职业等级输入**：职业与等级均不可改，只做只读展示 + 「不可修改」提示。
  * 3. **战役锁**（批次 99 第二部分 / D122 / 契约 §91.9）：卡在未结束战役里 ACTIVE 时，
  *    战役外不得改**立绘 / 物品 / 装备 / 技能 / 天赋**；批次 105 起**角色介绍**也进同一条锁。
- *    本页据此禁用「持有物品」「天赋 / 技能」、立绘上传与角色介绍输入，并给出「战役中」提示。
+ *    本页据此禁用立绘上传与角色介绍输入，并给出「战役中」提示。
+ *    **只读查阅**：右上角「持有物品」「天赋 / 技能」在战役中仍可打开，但弹窗内以 `readonly`
+ *    只展示列表与只读详情，不渲染/不发起任何写请求（调整仍只能在战役桌面里做）。
  * 4. **身份不可编辑**（批次 105 / 契约 §97，用户 2026-11-18）：玩家卡的**角色名 / 性别 / 种族**
  *    创建后不可修改，本页只读展示；可编辑项只剩**立绘 / 角色介绍**（后者战役中禁用）。
  *
@@ -83,7 +85,8 @@ const professionVisible = computed(() => hasProfession(detail.value))
  */
 const campaignLocked = computed(() => detail.value?.campaignLocked === true)
 const CAMPAIGN_LOCK_HINT =
-  '这张卡在战役中：物品 / 装备 / 技能 / 天赋 / 立绘只能在战役桌面里调整（战役页面里对应页签）'
+  '这张卡在战役中：不能调整物品 / 装备 / 技能 / 天赋 / 立绘；可在本页右上角「持有物品」「天赋 / 技能」' +
+  '只读查阅，调整请到战役桌面对应页签'
 
 // 战役锁的文案**不在这里另写一份**：成长区块与 40960 错误统一用
 // `growthShared#growthLockedText`（「这张卡在战役中：升级与加点禁用，请到战役桌面「状态」页调整」）。
@@ -716,12 +719,12 @@ onMounted(() => {
             <el-button :loading="loading" @click="refreshAll">刷新</el-button>
             <!--
               玩家卡与 NPC 卡同一套入口（批次 104 / 契约 §96）：右上角「持有物品」「天赋 / 技能」。
-              D122 / §91.9：战役中的卡在战役外禁用这两处写入口（服务端 40960 兜底）。
+              D122 / §91.9：战役中的卡在战役外不能调整，但**仍可打开这两个弹窗只读查阅**
+              （弹窗内传 readonly=campaignLocked，只展示、不渲染写入口；服务端 40960 仍兜底）。
             -->
             <el-button
               type="primary"
-              :disabled="campaignLocked"
-              :title="campaignLocked ? CAMPAIGN_LOCK_HINT : ''"
+              :title="campaignLocked ? '战役中只读查阅（不能调整）' : ''"
               data-testid="my-card-detail-items"
               @click="itemsVisible = true"
             >
@@ -729,8 +732,7 @@ onMounted(() => {
             </el-button>
             <el-button
               type="primary"
-              :disabled="campaignLocked"
-              :title="campaignLocked ? CAMPAIGN_LOCK_HINT : ''"
+              :title="campaignLocked ? '战役中只读查阅（不能调整）' : ''"
               data-testid="my-card-detail-abilities"
               @click="abilitiesVisible = true"
             >
@@ -1048,6 +1050,7 @@ onMounted(() => {
           :character-id="detail.characterId"
           character-kind="PLAYER"
           :character-name="detail.characterName ?? ''"
+          :readonly="campaignLocked"
           @changed="onItemsChanged"
         />
       </div>
@@ -1069,6 +1072,7 @@ onMounted(() => {
           :character-id="detail.characterId"
           :character-name="detail.characterName ?? ''"
           character-kind="PLAYER"
+          :readonly="campaignLocked"
           @changed="reloadEffectiveAttrs"
         />
       </div>

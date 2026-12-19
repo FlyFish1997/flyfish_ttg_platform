@@ -23,6 +23,10 @@ public final class CampaignCharacterDtos {
             @jakarta.validation.constraints.Size(max = 32) String characterId) {
     }
 
+    /** 主持人指定 / 取消指定某个 NPC 参与行动排序（用户 2026-12-19）：`designated` 必填布尔值。 */
+    public record TurnDesignationRequest(Object designated) {
+    }
+
     /**
      * 手动补发经验（D42，契约 §38.3；§45.6 收紧）：
      * `amount` **必须是 > 0 的整数**（`≤ 0` → `40000`，不再允许扣经验）；`reason` 可选（进操作日志）。
@@ -128,7 +132,12 @@ public final class CampaignCharacterDtos {
              * **视野是否共享给玩家**（D167 / 契约 §140.1）：0 = 不共享，1 = 共享；空按 0。
              * 只对 NPC 与固定物建筑有意义，玩家卡恒 0。
              */
-            Integer visionSharedToPlayers) {
+            Integer visionSharedToPlayers,
+            /**
+             * 主持人指定参与行动排序（用户 2026-12-19）：0 = 未指定，1 = 指定；空按 0。
+             * 只对 NPC 有意义，玩家卡恒 0。
+             */
+            Integer turnDesignated) {
 
         public static CampaignCharacterView of(CampaignCharacterEntity entity,
                                               String characterName,
@@ -139,7 +148,8 @@ public final class CampaignCharacterDtos {
                     entity.getCharacterId(), characterName, characterKind, ownerUserId, ownerNickname,
                     entity.getStatus(), entity.getCombatStatus(),
                     entity.getCreatedAt(), entity.getUpdatedAt(),
-                    entity.getVisionSharedToPlayers() == null ? 0 : entity.getVisionSharedToPlayers());
+                    entity.getVisionSharedToPlayers() == null ? 0 : entity.getVisionSharedToPlayers(),
+                    entity.getTurnDesignated() == null ? 0 : entity.getTurnDesignated());
         }
     }
 

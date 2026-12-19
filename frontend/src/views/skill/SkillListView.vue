@@ -5,10 +5,12 @@ import { assetDefaults, itemApi, skillApi } from '../../api/endpoints'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
+import ListPagination from '../../components/common/ListPagination.vue'
 import AbilityEffectRows from '../../components/ability/AbilityEffectRows.vue'
 import AbilityBuffRows from '../../components/ability/AbilityBuffRows.vue'
 import AbilityPriceDialog from '../../components/ability/AbilityPriceDialog.vue'
 import AbilityGrantToPlayersDialog from '../../components/ability/AbilityGrantToPlayersDialog.vue'
+import { useClientPagination } from '../../composables/useClientPagination'
 import {
   abilityErrText,
   buffsSummaryOf,
@@ -183,6 +185,8 @@ const rowViews = computed(() =>
     buffsText: buffsSummaryOf(s.buffs)
   }))
 )
+
+const { currentPage, pageSize, total, pagedRows, resetPage } = useClientPagination(rowViews)
 
 /** 启用 ∪ 停用，按 `skillId` 去重合并（维护列表要含停用项，§36.3）。 */
 async function load(): Promise<void> {
@@ -889,7 +893,7 @@ onMounted(() => {
         消耗明细类型取字典 SKILL_COST_TYPE、数量口径取 SKILL_COST_MODE（主动至少一条、被动不能有，物品行二选一）；增益回合 0~99。
       </el-text>
 
-      <el-table v-loading="loading" :data="rowViews" border data-testid="skill-table">
+      <el-table v-loading="loading" :data="pagedRows" border data-testid="skill-table">
         <!-- 图标列显示服务端给的**生效值**（§25 R4：没自定义图标时就是默认技能图标）。
              用原生 `<img>`：要断言的正是 `src` 本身，`el-image` 会再包一层、判据得往下钻一层。 -->
         <el-table-column label="图标" width="88">
@@ -1047,6 +1051,14 @@ onMounted(() => {
           <el-empty :description="listError ? '加载失败，点上面的「刷新」重试' : '还没有技能，点右上角「新建技能」'" />
         </template>
       </el-table>
+
+      <ListPagination
+        v-model:current-page="currentPage"
+        v-model:page-size="pageSize"
+        :total="total"
+        testid="skill-pagination"
+        @size-change="resetPage"
+      />
 
       <el-text size="small" type="info" class="note">
         技能定义（`T_SKILL` + 效果写 `T_ATTR_VALUE`，owner_type = SKILL）：**只停用、不删除**；

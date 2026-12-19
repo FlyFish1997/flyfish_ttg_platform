@@ -6,7 +6,9 @@ import { ApiError } from '../../api/client'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
+import ListPagination from '../../components/common/ListPagination.vue'
 import AbilityBuffRows from '../../components/ability/AbilityBuffRows.vue'
+import { useClientPagination } from '../../composables/useClientPagination'
 import {
   buffsSummaryOf,
   buffRowsOfView,
@@ -227,6 +229,8 @@ const rowViews = computed(() =>
   }))
 )
 
+const { currentPage, pageSize, total, pagedRows, resetPage } = useClientPagination(rowViews)
+
 async function load(): Promise<void> {
   if (!auth.isShop.value) {
     // 玩家不白跑一次必然 40300 的请求（路由守卫本来就会先挡下）
@@ -245,9 +249,15 @@ async function load(): Promise<void> {
   }
 }
 
+function onFilterChange(): void {
+  resetPage()
+  void load()
+}
+
 function resetFilter(): void {
   filter.itemType = ''
   filter.status = ''
+  resetPage()
   void load()
 }
 
@@ -760,7 +770,7 @@ onMounted(() => {
               placeholder="全部类型"
               clearable
               data-testid="item-filter-type"
-              @change="load"
+              @change="onFilterChange"
             >
               <el-option v-for="o in typeItems" :key="o.itemCode" :label="o.itemLabel" :value="o.itemCode" />
             </el-select>
@@ -769,7 +779,7 @@ onMounted(() => {
               class="status-select"
               placeholder="默认只看启用"
               data-testid="item-filter-status"
-              @change="load"
+              @change="onFilterChange"
             >
               <el-option label="只看启用（默认）" value="" />
               <el-option label="看停用" value="DISABLED" />
@@ -783,7 +793,7 @@ onMounted(() => {
 
       <el-alert v-if="listError" :title="listError" type="error" :closable="false" class="alert" data-testid="item-list-error" />
 
-      <el-table v-loading="loading" :data="rowViews" border data-testid="item-table">
+      <el-table v-loading="loading" :data="pagedRows" border data-testid="item-table">
         <!-- 图标列显示服务端给的**生效值**（默认素材通用规则 §25 R4：没自定义图标时就是
              该物品类型的默认物品图标）。用原生 `<img>`：要断言的正是 `src` 本身。 -->
         <el-table-column label="图标" width="88">
@@ -948,6 +958,14 @@ onMounted(() => {
           <el-empty :description="listError ? '加载失败，点上面的「刷新」重试' : '没有符合条件的物品（列表默认只返回启用项）'" />
         </template>
       </el-table>
+
+      <ListPagination
+        v-model:current-page="currentPage"
+        v-model:page-size="pageSize"
+        :total="total"
+        testid="item-pagination"
+        @size-change="resetPage"
+      />
 
       <el-text size="small" type="info" class="note">
         物品定义是全局库：所有已登录用户都能读、店家 / 管理员能建，但「编辑 / 停用 / 启用」只对

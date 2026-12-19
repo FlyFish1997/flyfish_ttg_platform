@@ -136,7 +136,7 @@ class CampaignCharacterLockFlowTest extends AbstractApiTest {
         post("/api/campaigns/" + world.campaignId() + "/characters/" + oldRow + "/deactivate",
                 null, world.playerToken());
         assertThat(post("/api/campaigns/" + world.campaignId() + "/characters",
-                Map.of("characterId", card), world.playerToken()).getStatusCode())
+                Map.of("characterId", card), world.shopToken()).getStatusCode())
                 .as("带自定义立绘的卡进团应当成功").isEqualTo(HttpStatus.OK);
         assertThat(dataList(get("/api/campaigns/" + world.campaignId() + "/characters/mine",
                 world.playerToken()))
@@ -346,9 +346,10 @@ class CampaignCharacterLockFlowTest extends AbstractApiTest {
                 Map.of("userId", playerId), shopToken).getStatusCode())
                 .as("拉玩家进战役应当成功").isEqualTo(HttpStatus.OK);
         String characterId = newPlayerCard(playerToken, "锁定卡" + label);
+        // 用户 2026-12-19：玩家不能自助放卡，由店家拉卡进战役
         ResponseEntity<Map> joined = post("/api/campaigns/" + campaignId + "/characters",
-                Map.of("characterId", characterId), playerToken);
-        assertThat(joined.getStatusCode()).as("玩家卡进团应当成功：%s", joined.getBody())
+                Map.of("characterId", characterId), shopToken);
+        assertThat(joined.getStatusCode()).as("店家拉玩家卡进团应当成功：%s", joined.getBody())
                 .isEqualTo(HttpStatus.OK);
         return new World(shopToken, shopId, playerToken, playerId, campaignId, characterId);
     }

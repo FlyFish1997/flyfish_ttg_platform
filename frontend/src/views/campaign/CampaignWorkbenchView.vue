@@ -1606,6 +1606,58 @@ const visionShareRows = computed(() =>
 )
 
 /**
+ * 主持人面板「行动排序 NPC 指定」的行（用户 2026-12-19）：
+ * 只列本战役在用的普通 NPC；与玩家角色同图的 NPC 自动参与，不同图时由主持人在这里指定参与。
+ */
+const turnDesignationRows = computed(() =>
+  (board.value?.characters ?? [])
+    .filter((char) => char.characterKind === 'NPC')
+    .map((char) => ({
+      campaignCharacterId: char.campaignCharacterId,
+      characterName: char.characterName ?? char.characterId,
+      mapId: char.mapId ?? null,
+      designated: Number(char.turnDesignated ?? 0) === 1,
+      participating: char.turnOrder !== null && char.turnOrder !== undefined
+    }))
+)
+
+/** 展开 / 收起「行动排序 NPC 指定」区块（默认展开）。 */
+const turnDesignationPanelOpen = ref(true)
+const turnDesignationBusy = ref<string | null>(null)
+
+/** 指定 / 取消指定某个 NPC 参与行动排序；成功后重拉桌面，行动顺序条随之刷新。 */
+async function toggleTurnDesignation(
+  row: { campaignCharacterId: string; characterName: string },
+  designated: boolean
+): Promise<void> {
+  const id = campaignId.value
+  if (!id) {
+    return
+  }
+  turnDesignationBusy.value = row.campaignCharacterId
+  try {
+    await campaignCharacterApi.setTurnDesignation(id, row.campaignCharacterId, designated)
+    ElMessage.success(
+      designated
+        ? `已指定「${row.characterName}」参与行动排序`
+        : `已取消指定「${row.characterName}」参与行动排序`
+    )
+    await loadBoard()
+  } catch (e) {
+    ElMessage.error(errText(e))
+  } finally {
+    turnDesignationBusy.value = null
+  }
+}
+
+function onTurnDesignationChange(
+  row: { campaignCharacterId: string; characterName: string },
+  value: unknown
+): void {
+  void toggleTurnDesignation(row, value === true)
+}
+
+/**
  * 视野共享面板是否展开（批次 153 / 契约 §144.7，用户第 5 条）。
  *
  * 默认展开：第一次打开桌面就要能看到这个面板的样子；收起只是**视图状态**，不落库、不影响共享开关。
@@ -5658,7 +5710,7 @@ function onV2DockTab(next: 'action' | 'bag' | 'state' | 'equip' | 'abilities'): 
   v2DockFloatVisible.value = true
   void nextTick(() => {
     const box = document.querySelector('.v2-dock-body') as HTMLElement | null
-    const w = box?.offsetWidth ?? Math.min(880, window.innerWidth * 0.92)
+    const w = box?.offsetWidth ?? Math.min(440, window.innerWidth * 0.46)
     const h = box?.offsetHeight ?? window.innerHeight * 0.74
     v2DockFloatX.value = Math.max(0, Math.round((window.innerWidth - w) / 2))
     v2DockFloatY.value = Math.max(0, Math.round((window.innerHeight - h) / 2))
@@ -7473,6 +7525,47 @@ function exitV2Desktop(): void {
           data-testid="v2-fixed-place-hint"
         >{{ fixedPlaceHint }}</el-text>
       </div>
+      <!-- 行动排序 NPC 指定（用户 2026-12-19）：只对普通 NPC；玩家卡 / 固定物建筑不列 -->
+      <div class="host-section v2-host-turn" data-testid="v2-host-turn-section">
+        <div class="host-section-head">
+          <el-text strong>行动排序 NPC 指定</el-text>
+          <el-button
+            link
+            type="primary"
+            data-testid="v2-host-turn-toggle"
+            @click="turnDesignationPanelOpen = !turnDesignationPanelOpen"
+          >
+            {{ turnDesignationPanelOpen ? '收起' : '展开' }}
+          </el-button>
+        </div>
+        <div v-show="turnDesignationPanelOpen" data-testid="v2-host-turn">
+          <el-text size="small" type="info">
+            与玩家角色在同一张地图上的 NPC 自动参与行动排序；其它地图上的 NPC 需要在这里指定后才参与。
+          </el-text>
+          <el-empty
+            v-if="turnDesignationRows.length === 0"
+            description="本战役还没有在用的普通 NPC"
+            :image-size="50"
+          />
+          <div
+            v-for="row in turnDesignationRows"
+            :key="row.campaignCharacterId"
+            class="host-tools turn-designation-row"
+            :data-testid="'v2-turn-row-' + row.campaignCharacterId"
+          >
+            <span class="vision-name">{{ row.characterName }}</span>
+            <el-text size="small" type="info">
+              {{ row.participating ? '参与中' : row.designated ? '已指定' : '未参与' }}
+            </el-text>
+            <el-switch
+              :model-value="row.designated"
+              :loading="turnDesignationBusy === row.campaignCharacterId"
+              :data-testid="'v2-turn-designated-' + row.campaignCharacterId"
+              @change="onTurnDesignationChange(row, $event)"
+            />
+          </div>
+        </div>
+      </div>
       <!-- 视野共享（原主持区的一块）：数据与交互都在页面侧，形态与整行按钮不同，走默认插槽 -->
       <div class="host-section v2-host-vision" data-testid="v2-host-vision-section">
         <div class="host-section-head">
@@ -8766,7 +8859,10 @@ function exitV2Desktop(): void {
   /* 批次 168 第 7 条：left/top 由组件按需注入（父组件持有的拖拽坐标），不再居中写死 */
   left: 50%;
   top: 50%;
-  width: min(880px, 92vw);
+  /* 用户 2026-12-19：子面板宽度减半（原 880px / 92vw） */
+  width: min(440px, 46vw);
+  /* 让 440px 是可见盒子的总宽（含左右 padding 与边框），与旧版按外框比较正好是一半 */
+  box-sizing: border-box;
   max-height: 74vh;
   overflow: auto;
   padding: 12px 14px;
@@ -8884,5 +8980,22 @@ function exitV2Desktop(): void {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 110px;
+}
+/* 主持人面板里的行动排序 NPC 指定区块（用户 2026-12-19） */
+.v2-host-turn {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+.v2-host-turn .vision-name {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 110px;
+}
+.v2-host-turn .turn-designation-row {
+  margin-bottom: 4px;
+  gap: 8px;
 }
 </style>

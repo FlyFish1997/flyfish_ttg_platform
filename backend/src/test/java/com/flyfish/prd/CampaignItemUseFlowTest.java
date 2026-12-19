@@ -157,7 +157,7 @@ class CampaignItemUseFlowTest extends AbstractCampaignActionTest {
         addMember(world, playerUserId);
         String playerCard = newPlayerCard(playerToken, "仓库玩家卡");
         String playerCc = data(post("/api/campaigns/" + world.campaignId() + "/characters",
-                Map.of("characterId", playerCard), playerToken)).get("campaignCharacterId").toString();
+                Map.of("characterId", playerCard), world.token())).get("campaignCharacterId").toString();
         assertThat(playerCc).isNotBlank();
         startCampaign(world);     // 卡先 ACTIVE 进战役，再把战役推到 ONGOING（取货锁成立）
 

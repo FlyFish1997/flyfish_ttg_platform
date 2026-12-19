@@ -104,7 +104,7 @@ class CharacterPortraitStateFlowTest extends AbstractApiTest {
                 .get("characterId").toString();
         post("/api/characters/" + characterId + "/enable", null, world.player);
         ccidOf(post("/api/campaigns/" + world.campaignId + "/characters",
-                Map.of("characterId", characterId), world.player));
+                Map.of("characterId", characterId), world.token));
 
         // 玩家卡不镜像：直接改实际卡的生命值即可
         jdbc.update("update public.t_character set health_point = 10, max_health_point = 100"

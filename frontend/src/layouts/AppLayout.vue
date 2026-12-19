@@ -41,7 +41,7 @@ interface MenuGroup {
  * 分组**只改显示**：某组在当前角色下一条都不剩时，整组标题也不渲染（见 {@link menuGroups}）。
  */
 const MENU_GROUPS: MenuGroup[] = [
-  // —— 第 1 组：内容创作。剧本 / 章节 / 世界观 / 书架 / 地图 / 建筑 / 别人分享的剧本，都在这条链上 ——
+  // —— 第 1 组：内容创作。剧本 / 章节 / 世界观 / NPC 角色卡 / 书架 / 地图 / 建筑 / 别人分享的剧本 ——
   {
     title: '内容创作',
     items: [
@@ -50,6 +50,8 @@ const MENU_GROUPS: MenuGroup[] = [
       // 世界观管理（契约 §42.6）：店家自建的纯文本世界观；剧本可挂载，首次发布后冻结。
       { index: '/worldviews', label: '世界观', audience: 'shop' },
       { index: '/bookshelves', label: '书架', audience: 'shop' },
+      // 用户 2026-12-19：NPC 角色卡从「角色与仓库」移到「内容创作」。
+      { index: '/npc-characters', label: 'NPC 角色卡', audience: 'shop' },
       { index: '/maps', label: '地图', audience: 'shop' },
       { index: '/buildings', label: '建筑', audience: 'shop' },
       { index: '/shares', label: '别人分享给我的', audience: 'shop' }
@@ -59,7 +61,6 @@ const MENU_GROUPS: MenuGroup[] = [
   {
     title: '角色与仓库',
     items: [
-      { index: '/npc-characters', label: 'NPC 角色卡', audience: 'shop' },
       { index: '/my-characters', label: '我的角色卡', audience: 'login' },
       // 我的仓库（契约 §31.8）：**仅玩家**——每玩家一个仓库，店家 / 管理员没有自己的，
       // 他们看玩家的仓库走「玩家仓库」「战役成员」行上的「仓库」弹窗。
@@ -94,13 +95,15 @@ const MENU_GROUPS: MenuGroup[] = [
       { index: '/shop-prices', label: '价格表', audience: 'shop' }
     ]
   },
-  // —— 第 5 组：运营管理。店家的玩家仓库名单 + 管理员的后台四项 ——
+  // —— 第 5 组：运营管理。店家的玩家仓库名单 / 业务规则书 + 管理员的后台四项 ——
   {
     title: '运营管理',
     items: [
       // 玩家仓库（契约 §53.4 / §53.5）：店家侧「本组全部玩家」名单，行上「仓库」弹窗复用
       // `StaffWarehouseDialog`（调容量 / 发放）。与「战役详情 → 成员行 → 仓库」两个入口并存。
       { index: '/player-warehouses', label: '玩家仓库', audience: 'shop' },
+      // 业务规则书查询（用户 2026-12-18）：只读查阅现行规则手册；用户 2026-12-19 起归入运营管理。
+      { index: '/rule-book', label: '业务规则书', audience: 'shop' },
       // 账号管理（路径保持 `/admin/shops`，同一路由另有别名 `/admin/users`，见 router）：
       // 用户 2026-11-21 的分组清单里没点名它，但它是既有入口（**不能丢**），归到本组——
       // 与「店家分组」同属账号 / 组织维护。

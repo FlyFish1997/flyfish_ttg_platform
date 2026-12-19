@@ -415,9 +415,10 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
         addMemberOk(world.token(), world.campaignId(), player2Token);
 
         String player1Card = newPlayerCard(player1Token, "权限玩家一");
-        String player1Cc = addCardOk(player1Token, world.campaignId(), player1Card);
+        // 用户 2026-12-19：玩家不能自助放卡，由店家拉卡
+        String player1Cc = addCardOk(world.token(), world.campaignId(), player1Card);
         String player2Card = newPlayerCard(player2Token, "权限玩家二");
-        String player2Cc = addCardOk(player2Token, world.campaignId(), player2Card);
+        String player2Cc = addCardOk(world.token(), world.campaignId(), player2Card);
         String npc = newNpcCard(world.token(), "权限NPC", null);
         String npcCc = addNpcCardOk(world.token(), world.campaignId(), npc);
 
@@ -438,7 +439,8 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
 
         // 玩家操作自己的卡：给玩家一张第二张玩家卡（同战役会落 INACTIVE，但权限只看卡主）
         String player1OwnCard = newPlayerCard(player1Token, "权限玩家一的自留卡");
-        String player1OwnCc = addCardOk(player1Token, world.campaignId(), player1OwnCard);
+        // 用户 2026-12-19：玩家不能自助放卡，由店家拉卡
+        String player1OwnCc = addCardOk(world.token(), world.campaignId(), player1OwnCard);
         awardExp(world, player1OwnCc, 100);
         assertThat(levelUp(player1Token, world.campaignId(), player1OwnCc).getStatusCode())
                 .as("玩家操作自己的卡").isEqualTo(HttpStatus.OK);
@@ -615,7 +617,8 @@ class CharacterGrowthFlowTest extends AbstractApiTest {
                 "it_b84_pl_" + suffix + "_" + UUID.randomUUID().toString().substring(0, 6), Roles.PLAYER);
         addMemberOk(world.token(), world.campaignId(), playerToken);
         String characterId = newPlayerCard(playerToken, name, numbers);
-        String cc = addCardOk(playerToken, world.campaignId(), characterId);
+        // 用户 2026-12-19：玩家不能自助放卡，由店家拉卡
+        String cc = addCardOk(world.token(), world.campaignId(), characterId);
         return new PlayerActor(playerToken, characterId, cc);
     }
 

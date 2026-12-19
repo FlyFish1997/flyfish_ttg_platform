@@ -322,7 +322,8 @@ class Batch66CampaignInitiativeFlowTest extends AbstractApiTest {
         String id = newId("cc");
         jdbc.update("insert into public.t_campaign_character"
                         + " (campaign_character_id, campaign_id, character_id, status, combat_status,"
-                        + " turn_order, created_at, updated_at) values (?, ?, ?, 'ACTIVE', 'FIGHTABLE', ?, ?, ?)",
+                        + " turn_order, turn_designated, created_at, updated_at)"
+                        + " values (?, ?, ?, 'ACTIVE', 'FIGHTABLE', ?, 1, ?, ?)",
                 id, world.campaignId(), characterId, turnOrder, createdAt, createdAt);
         return id;
     }

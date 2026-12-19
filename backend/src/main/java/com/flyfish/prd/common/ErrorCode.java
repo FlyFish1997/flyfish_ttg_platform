@@ -590,6 +590,11 @@ public enum ErrorCode {
             "战役增减益不存在（或不属于这个战役）"),
 
     /**
+     * 规则书章节不存在（或传入的是卷级目录节点而不是可阅读的章）。
+     */
+    RULE_CHAPTER_NOT_FOUND(40434, HttpStatus.NOT_FOUND, "规则书章节不存在"),
+
+    /**
      * （契约 §72 / 业务规则 §29，D95 战役镜像）：**战役镜像（副本）不存在**。
      *
      * 按 {@code campaignCharacterId} 取「生效卡面」时，该战役角色卡不是 NPC（没有副本）

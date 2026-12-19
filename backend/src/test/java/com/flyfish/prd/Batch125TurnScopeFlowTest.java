@@ -63,19 +63,97 @@ class Batch125TurnScopeFlowTest extends AbstractApiTest {
 
     // ==================== R2 NPC 范围 ====================
 
-    /** §118 R2：NPC 位置在第 1 章图（≤ 进度章 2）→ 参与排序。 */
+    /** 用户 2026-12-19：NPC 与玩家角色在同一张地图上 → 不指定也参与行动排序。 */
     @Test
-    void npcOnUnlockedChapterMapJoinsTurnOrder() {
+    void npcOnSameMapAsPlayerJoinsTurnOrderWithoutDesignation() {
         World world = newWorld("npc-on");
         advanceTo(world, 2);
+        String player = newPlayerCard(world.token(), "同图玩家");
+        String playerCc = campaignCharacter(world, player, null);
+        place(player, world.mapId(1), 2, 2);
         String npc = newNpcCard(world.token(), "已解锁章NPC");
         String cc = campaignCharacter(world, npc, null);
         place(npc, world.mapId(1), 0, 1);
 
         Map<String, Object> view = data(settle(world));
 
-        assertThat(orderIds(view)).as("位置在已解锁章节图上 → 参与").containsExactly(cc);
-        assertThat(boardRow(world, cc).get("turnOrder")).as("桌面展示行动顺序").isEqualTo(1);
+        assertThat(orderIds(view)).as("同图有玩家角色 → NPC 自动参与").contains(cc, playerCc);
+        assertThat(boardRow(world, cc).get("turnOrder")).as("桌面展示行动顺序").isNotNull();
+        assertThat(boardRow(world, cc).get("turnDesignated")).as("未指定时为 0").isEqualTo(0);
+    }
+
+    /** 用户 2026-12-19：地图上没有玩家角色时，NPC 默认不参与；主持人指定后才参与，可取消。 */
+    @Test
+    void npcWithoutPlayerOnMapJoinsOnlyAfterHostDesignation() {
+        World world = newWorld("npc-designated");
+        advanceTo(world, 2);
+        String npc = newNpcCard(world.token(), "单独在地图的NPC");
+        String cc = campaignCharacter(world, npc, null);
+        place(npc, world.mapId(1), 0, 1);
+
+        data(settle(world));
+        assertThat(boardRow(world, cc).get("turnOrder")).as("没有玩家同图且未指定 → 不参与").isNull();
+        assertThat(data(get(boardPath(world), world.token())).get("currentActorCampaignCharacterId"))
+                .as("当前行动者也轮不到它").isNull();
+
+        ResponseEntity<Map> designated = post("/api/campaigns/" + world.campaignId()
+                + "/characters/" + cc + "/turn-designation", body("designated", true), world.token());
+        assertThat(designated.getStatusCode()).as("主持人指定应当成功：%s", designated.getBody())
+                .isEqualTo(HttpStatus.OK);
+        assertThat(data(designated).get("turnDesignated")).as("回执带指定标记").isEqualTo(1);
+        assertThat(boardRow(world, cc).get("turnOrder")).as("指定后参与行动排序").isNotNull();
+        assertThat(data(get(boardPath(world), world.token())).get("currentActorCampaignCharacterId"))
+                .as("指定后成为当前行动者").isEqualTo(cc);
+
+        post("/api/campaigns/" + world.campaignId() + "/characters/" + cc + "/turn-designation",
+                body("designated", false), world.token());
+        assertThat(boardRow(world, cc).get("turnOrder")).as("取消指定后不再参与").isNull();
+    }
+
+    /** 用户 2026-12-19：NPC 与玩家在不同地图 → NPC 不参与（即使同属已解锁章节）。 */
+    @Test
+    void npcOnDifferentMapThanPlayerDoesNotJoin() {
+        World world = newWorld("npc-other-map");
+        advanceTo(world, 2);
+        String player = newPlayerCard(world.token(), "第一章玩家");
+        String playerCc = campaignCharacter(world, player, null);
+        place(player, world.mapId(1), 0, 0);
+        String npc = newNpcCard(world.token(), "第二章NPC");
+        String cc = campaignCharacter(world, npc, null);
+        place(npc, world.mapId(2), 0, 0);
+
+        data(settle(world));
+
+        assertThat(boardRow(world, playerCc).get("turnOrder")).as("玩家参与").isNotNull();
+        assertThat(boardRow(world, cc).get("turnOrder")).as("NPC 所在图没有玩家 → 不参与").isNull();
+        assertThat(data(get(boardPath(world), world.token())).get("currentActorCampaignCharacterId"))
+                .as("当前行动者是玩家").isEqualTo(playerCc);
+    }
+
+    /** 用户 2026-12-19：指定端点的权限 / 入参 / 目标类别边界。 */
+    @Test
+    void turnDesignationEndpointGuards() {
+        World world = newWorld("designation-guard");
+        advanceTo(world, 2);
+        String npc = newNpcCard(world.token(), "被指定的NPC");
+        String npcCc = campaignCharacter(world, npc, null);
+        String player = newPlayerCard(world.token(), "被指定的玩家卡");
+        String playerCc = campaignCharacter(world, player, null);
+        String path = "/api/campaigns/" + world.campaignId() + "/characters/" + npcCc + "/turn-designation";
+
+        assertCode(post(path, body("designated", "yes"), world.token()), HttpStatus.BAD_REQUEST,
+                ErrorCode.PARAM_INVALID);
+        assertCode(post("/api/campaigns/" + world.campaignId() + "/characters/" + playerCc
+                + "/turn-designation", body("designated", true), world.token()), HttpStatus.BAD_REQUEST,
+                ErrorCode.PARAM_INVALID);
+
+        String playerToken = createUserAndLogin("it_b125_pl_" + suffix, "PLAYER");
+        assertCode(post(path, body("designated", true), playerToken), HttpStatus.FORBIDDEN,
+                ErrorCode.FORBIDDEN);
+
+        String otherShop = createShopAndLogin("it_b125_other_" + suffix);
+        assertCode(post(path, body("designated", true), otherShop), HttpStatus.FORBIDDEN,
+                ErrorCode.NOT_OWNER);
     }
 
     /**

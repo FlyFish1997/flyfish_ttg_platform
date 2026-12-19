@@ -61,6 +61,13 @@ public class CampaignCharacterEntity {
     @Column(name = "VISION_SHARED_TO_PLAYERS")
     private Integer visionSharedToPlayers;
 
+    /**
+     * 主持人指定参与行动排序（用户 2026-12-19）：0 = 未指定，1 = 指定。
+     * 只对 NPC 有意义，玩家卡恒 0；缺省 0。
+     */
+    @Column(name = "TURN_DESIGNATED")
+    private Integer turnDesignated;
+
     @Column(name = "CREATED_AT")
     private LocalDateTime createdAt;
 
@@ -125,6 +132,15 @@ public class CampaignCharacterEntity {
 
     public void setVisionSharedToPlayers(Integer visionSharedToPlayers) {
         this.visionSharedToPlayers = visionSharedToPlayers;
+    }
+
+    /** 主持人指定参与行动排序；空按 0 读。 */
+    public Integer getTurnDesignated() {
+        return turnDesignated;
+    }
+
+    public void setTurnDesignated(Integer turnDesignated) {
+        this.turnDesignated = turnDesignated;
     }
 
     public LocalDateTime getCreatedAt() {

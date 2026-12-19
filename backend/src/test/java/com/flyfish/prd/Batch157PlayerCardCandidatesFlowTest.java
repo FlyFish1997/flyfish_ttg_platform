@@ -33,14 +33,14 @@ class Batch157PlayerCardCandidatesFlowTest extends AbstractCampaignActionTest {
         String otherCampaign = newCampaignUnderSameShop(world.token());
         post("/api/campaigns/" + otherCampaign + "/members", body("userId", userId), world.token());
         data(post("/api/campaigns/" + otherCampaign + "/characters",
-                body("characterId", usedElsewhere), playerToken));
+                body("characterId", usedElsewhere), world.token()));
 
         // ① 候选只剩「已启用 + 未在本战役 + 未在别团在用」的那张
         assertThat(candidateIds(world, userId)).containsExactly(candidate);
 
         // ② 把候选卡拉进本战役（会在用）→ 校验 19 命中 → 候选变空
         data(post("/api/campaigns/" + world.campaignId() + "/characters",
-                body("characterId", candidate), playerToken));
+                body("characterId", candidate), world.token()));
         assertThat(candidateIds(world, userId)).as("他已有一张在用卡 → 再拉哪张都只会停用").isEmpty();
 
         // ③ 玩家自己调 → 40300（控制器挂 SHOP_OR_ADMIN）

@@ -142,6 +142,50 @@ public class BattleService {
     private static final String STATUS_ENABLED = "ENABLED";
     /** 字典 `POSITION_STATUS` 的「在图中」。 */
     private static final String POSITION_ON_MAP = "ON_MAP";
+
+    /**
+     * 参与行动排序的统一过滤（用户 2026-12-19 口径，`campaignActors` 与
+     * `campaignTurnParticipantIds` 共用同一段 SQL，避免两套真源）。
+     *
+     * <p>前提：战役在用 + 已结算顺序号 + 非固定物建筑 + 有确切 ON_MAP 位置。
+     * 玩家角色（PLAYER）有位置即参与；NPC 只在与至少一名在用玩家角色同处一张
+     * 本战役启用镜像地图时参与，或由主持人指定（`turn_designated = 1`）后参与。
+     * 占用 11 个 `?`，顺序：
+     * campaignId, ACTIVE, FIXED_BUILDING, ON_MAP, PLAYER, NPC,
+     * campaignId, ON_MAP, ACTIVE, ON_MAP, PLAYER。
+     */
+    private static final String TURN_PARTICIPANT_PREDICATE =
+            " from public.t_campaign_character cc"
+                    + " left join public.t_character c on c.character_id = cc.character_id"
+                    + " where cc.campaign_id = ? and cc.status = ? and cc.turn_order is not null"
+                    // （D162，契约 §132）：固定物建筑不参与行动顺序
+                    + " and coalesce(c.character_kind, '') <> ?"
+                    // （批次 153 / 契约 §144.1、§144.2）：没有确切地图位置的角色不参与行动排序
+                    + " and exists (select 1 from public.t_character_position p1"
+                    + "             where p1.character_id = cc.character_id and p1.status = ?)"
+                    // 玩家角色：有位置即参与（不看站位）
+                    + " and (coalesce(c.character_kind, '') = ?"
+                    // NPC：本战役启用镜像地图上的 ON_MAP 位置，且（主持人指定 或 同图存在在用玩家角色）
+                    + "   or (coalesce(c.character_kind, '') = ?"
+                    + "       and exists (select 1 from public.t_character_position npc_pos"
+                    + "                   join public.t_campaign_map_snapshot nm"
+                    + "                     on nm.campaign_id = ? and nm.source_map_id = npc_pos.map_id"
+                    + "                   join public.t_campaign_scenario_snapshot ns"
+                    + "                     on ns.campaign_id = nm.campaign_id and ns.chapter_id = nm.chapter_id"
+                    + "                  where npc_pos.character_id = cc.character_id"
+                    + "                    and npc_pos.status = ?"
+                    + "                    and nm.status = 'ENABLED' and ns.status = 'ENABLED'"
+                    + "                    and (coalesce(cc.turn_designated, 0) = 1"
+                    + "                         or exists (select 1 from public.t_character_position player_pos"
+                    + "                                    join public.t_campaign_character player_cc"
+                    + "                                      on player_cc.campaign_id = cc.campaign_id"
+                    + "                                     and player_cc.character_id = player_pos.character_id"
+                    + "                                     and player_cc.status = ?"
+                    + "                                    join public.t_character player_card"
+                    + "                                      on player_card.character_id = player_cc.character_id"
+                    + "                                   where player_pos.status = ?"
+                    + "                                     and player_pos.map_id = npc_pos.map_id"
+                    + "                                     and coalesce(player_card.character_kind, '') = ?)))))";
     /** 增益取值边界（契约 §38.3）：`modifierValue` 非 0 且 |v| ≤ 999；`remainingRounds` 1 ~ 99。 */
     private static final int MAX_BUFF_MODIFIER = 999;
     private static final int MIN_BUFF_ROUNDS = 1;
@@ -1306,43 +1350,19 @@ public class BattleService {
      * 同值兜底用创建时间 + 主键（确定性，与先手结算同一条做法）。
      *
      * 「参与行动排序」的范围（用户 2026-11-26 口径）：
-     * 1. **全部玩家角色**（`T_CHARACTER.character_kind = PLAYER`）——不看站位，永远参与；
-     * 2. **NPC**——只有「现在位置在**已解锁章节**（`chapter_no <= current_chapter_no`）的地图上」才参与；
-     *    不在图上 / 站未解锁章节的图 → 不参与（它既不是当前行动者，也不会被算作「本回合待行动」）。
+     * 1. **全部玩家角色**（`T_CHARACTER.character_kind = PLAYER`）——有确切位置就参与（不看章节）；
+     * 2. **NPC**——用户 2026-12-19 改口径：只有在**存在玩家角色的同一张地图**上（本战役启用镜像地图），
+     *    或由主持人在主持人面板**指定参与**（`T_CAMPAIGN_CHARACTER.turn_designated = 1`）时才参与。
+     *    不与玩家同图且未被指定的 NPC 不参与（既不是当前行动者，也不会被算作「本回合待行动」）。
      *
      * 这是**读侧动态过滤**：`turn_order` 仍是「开始战役」那一刻排出的 1..N（不因进出地图重排），
      * 但「谁在这一轮里」每次读都按当时位置算——NPC 走进已解锁章节即自动加入，走出即自动退出。
      * 排序键与写入时机都不变，只收窄了「谁算数」。
      */
     private List<CampaignActorRow> campaignActors(String campaignId) {
-        CampaignTurnScope scope = campaignTurnScope(campaignId);
         return jdbc.query(
                 "select cc.campaign_character_id, cc.character_id, cc.combat_status, cc.turn_order"
-                        + " from public.t_campaign_character cc"
-                        + " left join public.t_character c on c.character_id = cc.character_id"
-                        + " where cc.campaign_id = ? and cc.status = ? and cc.turn_order is not null"
-                        // （D162，契约 §132）：固定物建筑不参与行动顺序——它永远不是当前行动者。
-                        + " and coalesce(c.character_kind, '') <> ?"
-                        // （批次 153 / 契约 §144.1、§144.2；用户 2026-12-07 第 2 条）**没有确切地图位置的角色
-                        // 不参与行动排序**：位置是参与排序的前提，玩家卡也不再例外（旧口径「玩家卡不看站位」已废止）。
-                        + " and exists (select 1 from public.t_character_position p1"
-                        + "             where p1.character_id = cc.character_id and p1.status = ?)"
-                        // ① 玩家角色：有位置即全部参与（不看它站在哪一章的图上）
-                        + " and (coalesce(c.character_kind, '') = ?"
-                        // ② NPC：必须有一条落在**本战役镜像的已解锁章节**（chapter_no <= 当前进度章）的 ON_MAP 行上；
-                        //    站在未解锁章 / 别组剧本的图 → 不参与本轮行动。
-                        //    （批次 159 / 契约 §149.3）位置行的 map_id 是来源地图 id，按 m.source_map_id 匹配镜像地图；
-                        //    章节号取镜像章节行——不回查 T_MAP / T_CHAPTER（业务规则 §90 R2）。
-                        + "   or exists (select 1 from public.t_character_position p"
-                        + "                join public.t_campaign_map_snapshot m"
-                        + "                  on m.campaign_id = ? and m.source_map_id = p.map_id"
-                        + "                join public.t_campaign_scenario_snapshot s"
-                        + "                  on s.campaign_id = m.campaign_id and s.chapter_id = m.chapter_id"
-                        + "               where p.character_id = cc.character_id"
-                        + "                 and p.status = ?"
-                        + "                 and m.status = 'ENABLED' and s.status = 'ENABLED'"
-                        + "                 and s.chapter_no is not null"
-                        + "                 and s.chapter_no <= ?))"
+                        + TURN_PARTICIPANT_PREDICATE
                         + " order by cc.turn_order, cc.created_at, cc.campaign_character_id",
                 (rs, rowNum) -> new CampaignActorRow(
                         rs.getString("campaign_character_id"), rs.getString("character_id"),
@@ -1350,7 +1370,8 @@ public class BattleService {
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.FIXED_BUILDING,
                 POSITION_ON_MAP,
                 CharacterKinds.PLAYER,
-                campaignId, POSITION_ON_MAP, scope.currentChapterNo());
+                CharacterKinds.NPC, campaignId, POSITION_ON_MAP, CAMPAIGN_CHARACTER_ACTIVE,
+                POSITION_ON_MAP, CharacterKinds.PLAYER);
     }
 
     /**
@@ -2861,37 +2882,18 @@ public class BattleService {
      * 本战役**当前参与行动排序**的战役角色卡 ID 集合（契约 §118 / 批次 125）。
      *
      * 只给读侧用（桌面把「不参与者」的 `turnOrder` 显示成空）：口径与 {@link #campaignActors} 完全同一份 SQL
-     * 的前半段——`status = 在用` + `turn_order` 非空 + （玩家角色 或 NPC 在已解锁章节图上）。
+     * 的前半段——与 {@link #TURN_PARTICIPANT_PREDICATE} 同一段 SQL。
      * 不复用 {@code campaignActors} 是因为这里只要 ID，不需要属性 / 战斗状态。
      */
     public Set<String> campaignTurnParticipantIds(String campaignId) {
-        CampaignTurnScope scope = campaignTurnScope(campaignId);
         return new LinkedHashSet<>(jdbc.queryForList(
-                "select cc.campaign_character_id from public.t_campaign_character cc"
-                        + " left join public.t_character c on c.character_id = cc.character_id"
-                        + " where cc.campaign_id = ? and cc.status = ? and cc.turn_order is not null"
-                        // （D162，契约 §132）：固定物建筑不参与行动顺序
-                        + " and coalesce(c.character_kind, '') <> ?"
-                        // （批次 153 / 契约 §144.1、§144.2）：没有确切地图位置的角色不参与行动排序
-                        + " and exists (select 1 from public.t_character_position p1"
-                        + "             where p1.character_id = cc.character_id and p1.status = ?)"
-                        + " and (coalesce(c.character_kind, '') = ?"
-                        // （批次 159 / 契约 §149.3）与 campaignActors 同一口径：只认本战役镜像地图 + 镜像章节。
-                        + "   or exists (select 1 from public.t_character_position p"
-                        + "                join public.t_campaign_map_snapshot m"
-                        + "                  on m.campaign_id = ? and m.source_map_id = p.map_id"
-                        + "                join public.t_campaign_scenario_snapshot s"
-                        + "                  on s.campaign_id = m.campaign_id and s.chapter_id = m.chapter_id"
-                        + "               where p.character_id = cc.character_id"
-                        + "                 and p.status = ?"
-                        + "                 and m.status = 'ENABLED' and s.status = 'ENABLED'"
-                        + "                 and s.chapter_no is not null"
-                        + "                 and s.chapter_no <= ?))",
+                "select cc.campaign_character_id" + TURN_PARTICIPANT_PREDICATE,
                 String.class,
                 campaignId, CAMPAIGN_CHARACTER_ACTIVE, CharacterKinds.FIXED_BUILDING,
                 POSITION_ON_MAP,
                 CharacterKinds.PLAYER,
-                campaignId, POSITION_ON_MAP, scope.currentChapterNo()));
+                CharacterKinds.NPC, campaignId, POSITION_ON_MAP, CAMPAIGN_CHARACTER_ACTIVE,
+                POSITION_ON_MAP, CharacterKinds.PLAYER));
     }
 
     /** 本战役有没有任何角色卡结算过战役层行动顺序。 */

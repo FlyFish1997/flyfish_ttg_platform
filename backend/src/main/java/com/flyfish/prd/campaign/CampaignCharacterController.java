@@ -1,6 +1,8 @@
 package com.flyfish.prd.campaign;
 
 import com.flyfish.prd.common.ApiResponse;
+import com.flyfish.prd.common.BizException;
+import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.security.CurrentUser;
 import com.flyfish.prd.security.Roles;
 import jakarta.validation.Valid;
@@ -18,10 +20,10 @@ import java.util.List;
 /**
  * 战役角色卡接口（§18.1 的 5 个 + §38.3 新增的 2 个 + 批次 84 的 2 个，共 9 个）。
  *
- * **权限刻意不挂 {@code Roles.SHOP_OR_ADMIN}**：加卡与启停两个写口子对**店家与玩家都开放**
- * ——玩家放自己的玩家卡、店家放自己的 NPC 卡，判定在
- * {@link CampaignCharacterService}（§18.3 R3 / 校验 18）。
- * 挂上角色注解会把玩家的那条路直接堵死（40300），那正是本批要补上的那条路。
+ * 加卡（拉卡）**只允许店家 / 管理员**（用户 2026-12-19：玩家不可自助放卡进战役，只允许店家拉卡）：
+ * 控制器方法挂 {@code Roles.SHOP_OR_ADMIN}，玩家调用 → {@code 40300}；
+ * 具体归属与卡类别判定在 {@link CampaignCharacterService}。
+ * 启停仍不挂角色注解：店家启停自己的 NPC 卡、玩家启停自己名下已在战役里的玩家卡。
  *
  * 契约 §38 的两个新端点（**恢复可战斗 / 经验补发**）是**店家 / 管理员专属**：
  * 方法上挂 {@code Roles.SHOP_OR_ADMIN}（玩家调 → `40300`），归属判定在服务层（不是这个战役的店家 → `40302`）。
@@ -58,6 +60,7 @@ public class CampaignCharacterController {
 
     /** 把一张卡放进战役：body `{ characterId }`；**状态由服务端定**（R6，违反校验 19/14 只降级不报错）。 */
     @PostMapping
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
     public ApiResponse<CampaignCharacterDtos.CampaignCharacterView> add(
             @PathVariable String campaignId,
             @Valid @RequestBody CampaignCharacterDtos.CreateCampaignCharacterRequest request) {
@@ -85,7 +88,7 @@ public class CampaignCharacterController {
         return ApiResponse.ok(campaignCharacterService.list(campaignId, CurrentUser.id()));
     }
 
-    /** **我自己**放进这个战役的卡（店家 = 自己的 NPC 卡；玩家 = 自己的玩家卡）。 */
+    /** **我自己**名下的、已在本战役里的卡（店家 = 自己的 NPC 卡；玩家 = 自己的玩家卡，含店家拉入的）。 */
     @GetMapping("/mine")
     public ApiResponse<List<CampaignCharacterDtos.CampaignCharacterView>> mine(@PathVariable String campaignId) {
         return ApiResponse.ok(campaignCharacterService.listMine(campaignId, CurrentUser.id()));
@@ -171,6 +174,26 @@ public class CampaignCharacterController {
             @PathVariable String campaignCharacterId) {
         return ApiResponse.ok(campaignCharacterService.restoreCombat(
                 campaignId, campaignCharacterId, CurrentUser.id()));
+    }
+
+    /**
+     * **主持人指定 / 取消指定 NPC 参与行动排序**（用户 2026-12-19）。
+     *
+     * <p>店家 / 管理员专属（玩家 → 40300）；只能指定本战役里的普通 NPC；
+     * 终态战役 → 40902。回执是该战役角色卡视图（含 `turnDesignated`）。
+     */
+    @PostMapping("/{campaignCharacterId}/turn-designation")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<CampaignCharacterDtos.CampaignCharacterView> setTurnDesignation(
+            @PathVariable String campaignId,
+            @PathVariable String campaignCharacterId,
+            @RequestBody(required = false) CampaignCharacterDtos.TurnDesignationRequest request) {
+        Object raw = request == null ? null : request.designated();
+        if (!(raw instanceof Boolean designated)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "designated 必须是布尔值");
+        }
+        return ApiResponse.ok(campaignCharacterService.setTurnDesignation(
+                campaignId, campaignCharacterId, CurrentUser.id(), designated));
     }
 
     /**

@@ -139,8 +139,9 @@ class CampaignTurnFlowTest extends AbstractCampaignActionTest {
         String playerToken = loginPlayer("host");
         addMember(world, userIdOf(playerToken));
         String playerCard = newPlayerCard(playerToken, "玩家的卡");
+        // 用户 2026-12-19：玩家不能自助放卡，由店家把在团玩家的卡拉进战役
         String playerCc = data(post("/api/campaigns/" + world.campaignId() + "/characters",
-                Map.of("characterId", playerCard), playerToken)).get("campaignCharacterId").toString();
+                Map.of("characterId", playerCard), world.token())).get("campaignCharacterId").toString();
 
         // 店家显式代打 → 200，并写一条代打审计（target = 战役）
         Map<String, Object> action = actOk(world, body(

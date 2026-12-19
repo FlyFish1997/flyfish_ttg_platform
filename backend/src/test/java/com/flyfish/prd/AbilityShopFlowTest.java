@@ -653,8 +653,8 @@ class AbilityShopFlowTest extends AbstractApiTest {
                 Map.of("userId", player.userId()), shop.token()).getStatusCode())
                 .as("拉玩家进战役应当成功").isEqualTo(HttpStatus.OK);
         assertThat(post("/api/campaigns/" + campaignId + "/characters",
-                Map.of("characterId", cardId), player.token()).getStatusCode())
-                .as("玩家卡进团应当成功").isEqualTo(HttpStatus.OK);
+                Map.of("characterId", cardId), shop.token()).getStatusCode())
+                .as("店家拉玩家卡进团应当成功（用户 2026-12-19）").isEqualTo(HttpStatus.OK);
         assertThat(data(get("/api/characters/" + cardId, player.token())).get("campaignLocked"))
                 .as("在未结束战役里 ACTIVE → campaignLocked = true").isEqualTo(true);
 
@@ -721,8 +721,8 @@ class AbilityShopFlowTest extends AbstractApiTest {
                 Map.of("userId", player.userId()), shop.token()).getStatusCode())
                 .as("拉玩家进战役应当成功").isEqualTo(HttpStatus.OK);
         assertThat(post("/api/campaigns/" + campaignId + "/characters",
-                Map.of("characterId", cardId), player.token()).getStatusCode())
-                .as("玩家卡进团应当成功").isEqualTo(HttpStatus.OK);
+                Map.of("characterId", cardId), shop.token()).getStatusCode())
+                .as("店家拉玩家卡进团应当成功（用户 2026-12-19）").isEqualTo(HttpStatus.OK);
         assertThat(data(get("/api/characters/" + cardId, player.token())).get("campaignLocked"))
                 .as("在未结束战役里 ACTIVE → campaignLocked = true").isEqualTo(true);
 

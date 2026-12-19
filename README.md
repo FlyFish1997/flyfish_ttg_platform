@@ -2,7 +2,22 @@
 
 前后端分离系统。后端 Spring Boot + Maven + H2（文件模式）；前端 Vue 3 + Vite。
 
-> **当前状态：2026-12-18 雪地格类型 SNOW（用户追加）+ D184 动作反馈 / 队列编排与节流（第三、四层合并）**：契约 §162 / §163、业务规则 §187 / §188。改动在工作区（未提交）。
+> **当前状态：2026-12-19 用户六项改动（菜单 / 分页 / 行动排序 NPC / 只读查阅 / 仅店家拉卡 / 子面板宽度）**：契约 §165 / 业务规则 §190；待办 D188。改动在工作区（未提交）。
+> ① **菜单归组**：「业务规则书」由「内容创作」移到「运营管理」；「NPC 角色卡」由「角色与仓库」移到「内容创作」；权限 / 路由不变。
+> ② **定义与价格分页**：物品、技能、天赋、增减益、价格表五页改为客户端分页（`ListPagination.vue` + `useClientPagination.ts`，默认每页 20，可选 10 / 20 / 50 / 100）；筛选、切换店家、刷新或数据减少后自动回退合法页；后端接口与排序不变。
+> ③ **行动排序 NPC**：只有与至少一名在用玩家角色同处一张本战役启用镜像地图的普通 NPC，或主持人指定参与的普通 NPC 才参与排序；新增列 `T_CAMPAIGN_CHARACTER.turn_designated`（字段 1106 → **1107**，表仍 85）、新端点 `POST /api/campaigns/{campaignId}/characters/{campaignCharacterId}/turn-designation`（店家 / 管理员专属，玩家 40300），主持人面板新增「行动排序 NPC 指定」开关；`BattleService` 两处读侧过滤共用同一 SQL 谓词。
+> ④ **战役中卡详情只读查阅**：玩家卡详情右上角「持有物品」「天赋 / 技能」不再禁用；两面板新增 `readonly`，打开后仍展示列表与只读详情，但不渲染任何写入口；战役外写锁 40960 不变。
+> ⑤ **仅店家拉卡**：`POST /api/campaigns/{campaignId}/characters` 仅 `SHOP_OR_ADMIN`（玩家 40300）；店家只拉自己名下 NPC / 固定物建筑，拉玩家卡时该玩家须已在团；玩家「我的角色卡（本战役）」删除下拉与「放进这个战役」按钮，只保留查看 / 停用 / 启用。
+> ⑥ **行动子面板宽度**：`.v2-dock-body.is-floating` 由 `min(880px, 92vw)` 减半为 `min(440px, 46vw)` 并 `box-sizing: border-box`；真浏览器实测外框宽 440px。
+> 读数：后端 `mvn clean test` **1350 / 0 失败** BUILD SUCCESS（1343 → +7：`UserChange20261219PullCardFlowTest` 4 条 + `Batch125TurnScopeFlowTest` 6 → 9 条；最终版本覆盖含 `SchemaInitTest` 字段总数 1107）；`node tools/schema/generate.mjs --check` 退出码 0（85 份设计源 / 223 条字典种子 / 1107 字段）；`vue-tsc --noEmit` / `vite build` 退出码 0；真浏览器冒烟（干净冒烟库 `-Smoke -Reset -WithFrontend`，`E2E_BASE=http://127.0.0.1:5174`，不设 `E2E_ONLY`）**共 153 条、失败 0 条、退出码 0**（151 → +2）。日志 `.probe/b188-mvn-final.log` / `.probe/b188-smoke-full2.log` / `.probe/b188-vite-final.log`。见 [验收单](./docs/验收单.md) 增量验收节。
+>
+> **同日基线：2026-12-19 业务规则书查询（用户 2026-12-18 提出）**：契约 §164 / 业务规则 §189；待办 D186。改动在工作区（未提交）。
+> ① **规则手册整理入库**：内置一本《业务规则书》——**8 卷 43 章、正文 71,962 字**（2026-12-18 现行版），首卷第一章为「名词解释」；只收录现行有效规则，不收录未定与不做。真源 `tools/rulebook/src/vol*.md`（4 份 Markdown 子集）→ `node tools/rulebook/build.mjs` → [rulebook.json](./backend/src/main/resources/rulebook/rulebook.json)（`--check` 退出码 0）。新增两张表 `T_RULE_BOOK`（9 列）/ `T_RULE_CHAPTER`（12 列，卷→章两级树），公开表 83 → **85**、字段 1085 → **1106**；启动时 `RuleBookInitializer` 把内置正文幂等 upsert 入库（保留 createdAt、仅变化才更新 updatedAt、过期章删除），种子不合法则启动失败。
+> ② **后端只读接口（3 个，均 `SHOP_OR_ADMIN`；玩家 → 40300）**：`GET /api/rule-book/toc`（书籍信息 + 卷章目录，不含正文）；`GET /api/rule-book/chapters/{chapterId}`（章正文；未知或卷级 ID → 40434 新错误码）；`GET /api/rule-book/search?q=`（标题 + 正文大小写不敏感连续子串模糊查询，空白分隔多词 AND，标题命中优先，返回总数与 110 字上下文片段；空关键词空结果、>100 字 → 40000）。规则书无写端点。
+> ③ **前端入口与页面**：侧栏「业务规则书」（`/rule-book`，`shopOnly`）原在「内容创作」分组末尾新增，用户 2026-12-19 起移至「运营管理」；[RuleBookView.vue](./frontend/src/views/rulebook/RuleBookView.vue) 进入先显示书名 / 版次 / 简介 + 左侧卷→章目录，右侧「从目录开始阅读」提示，不自动开章；点章节才展示正文并支持上一章 / 下一章；搜索结果列出条数、标题命中徽标与高亮片段，点结果打开整章、清空回到目录并保持当前章高亮。正文与片段经纯函数 [ruleMarkdown.ts](./frontend/src/views/rulebook/ruleMarkdown.ts) 处理（HTML 先转义；支持 ###/#### 小标题、有序/无序列表、引用、**加粗**、行内代码）。
+> 读数：`mvn clean test` **1343 / 0 失败** BUILD SUCCESS（1336 → +7：`RuleBookFlowTest` 5 条 + `SchemaInitTest` 2 条）；`ruleMarkdown.test.mjs` **9/9**；`vue-tsc --noEmit` / `vite build` 退出码 0；真浏览器冒烟（干净冒烟库 `-Smoke -Reset -WithFrontend`，`E2E_BASE=http://127.0.0.1:5174`，不设 `E2E_ONLY`）**共 151 条、失败 0 条、退出码 0**（149 → +2）。日志 `.probe/rulebook-full-mvn-final.log` / `.probe/rulebook-smoke-full-final.log`。见 [验收单](./docs/验收单.md) 增量验收节。
+>
+> **历史基线：2026-12-18 雪地格类型 SNOW（用户追加）+ D184 动作反馈 / 队列编排与节流（第三、四层合并）**：契约 §162 / §163、业务规则 §187 / §188。已提交 `a551e8f`（当时工作区读数：mvn 1336 / 0 失败、真浏览器冒烟 149 条失败 0 条）。
 > ① **雪地格类型**：字典 `MAP_CELL_TYPE` 8 → **9**（第 9 个 `SNOW` 雪地，sortNo 9，#DCEEF8）；`MapCellTypes.SNOW` / `DefaultAssets` 白名单 + 新素材 [cell-snow.png](./backend/src/main/resources/assets/defaults/cell-snow.png)（512×512，本机 Qwen-Image-2.1 Turbo 8 步 seed 2026 生成）；`GET /api/assets/defaults/cell-types` 9 键按 sortNo；默认可通行、格类型体力默认 1；字典种子 222 → 223；零表 / 零列 / 零错误码；**旧库需 `-Reset`**。
 > ② **D184 后端**：即时回执新增 `targetResults[]`（每目标 `isHit / hitValue / hitRoll / critical / damageValue / healValue / healthBefore / healthAfter`），适用 `SKILL_DAMAGE` / `WEAPON_DAMAGE` / `SKILL_CAST` / `ITEM_USE`；历史读口与其它行动为 `null`；`hitRolls[]` 与顶层字段不变。
 > ③ **D184 第三层（动作反馈）**：纯函数 [actionFx.ts](./frontend/src/components/campaign/actionFx.ts) 按**效果类型**选固定表演库 10 种（单体伤害 / 范围伤害 / 治疗 / 复活 / 增益 / 未命中 / 对话 / 赠予 / 探索 / 兜底）；近战 / 远程按定义距离字段 `attackRange` / `useRange`：**> 1 光弹 `BOLT`、≤ 1 前冲 `DASH`**、对自己 `PULSE`；3D（Sprite + CanvasTexture：飘字 / 光弹 / 扩散环 / 受击抖动）与 2D 回退同步接入；临时精灵不参与射线拾取。

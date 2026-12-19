@@ -93,6 +93,14 @@ const routes: RouteRecordRaw[] = [
         component: () => import('../views/content/StandaloneChapterView.vue'),
         meta: { shopOnly: true }
       },
+      // 业务规则书查询（用户 2026-12-18）：内置《业务规则书》只读查阅——先展示章节目录，点章节看正文，支持模糊查询。
+      // 与内容创作其余条目同权限：仅店家（含管理员），玩家敲 URL 被守卫挡回玩家首页。
+      {
+        path: 'rule-book',
+        name: 'rule-book',
+        component: () => import('../views/rulebook/RuleBookView.vue'),
+        meta: { shopOnly: true }
+      },
 
       // 世界观管理（契约 §42.3 / §42.6）：店家自建、逐个授权同组店家；
       // 剧本创建 / 详情页负责挂载与快照展示。玩家敲 URL 被守卫挡回自己首页。

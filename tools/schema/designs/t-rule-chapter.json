@@ -1,0 +1,24 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_RULE_CHAPTER",
+  "tableDesc": "规则书章节（卷级目录节点 + 可阅读的章节点，两级树）",
+  "fields": [
+    { "name": "rule_chapter_id", "desc": "规则章节ID", "type": "字符型", "length": 32 },
+    { "name": "rule_book_id", "desc": "所属规则书（存规则书的 rule_book_id）", "type": "字符型", "length": 32 },
+    { "name": "parent_id", "desc": "上级章节ID（为空 = 卷级目录节点；非空 = 该卷下可阅读的章，存所属卷的 rule_chapter_id）", "type": "字符型", "length": 32 },
+    { "name": "chapter_no", "desc": "章节编号文案（如「第一卷」「第一章」）", "type": "字符型", "length": 32 },
+    { "name": "chapter_title", "desc": "章节标题", "type": "字符型", "length": 200 },
+    { "name": "chapter_content", "desc": "章节正文（Markdown 子集；卷级目录节点为空）", "type": "字符型", "length": 20000 },
+    { "name": "sort_no", "desc": "排序号（同级内从小到大）", "type": "整型" },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["rule_chapter_id"] },
+  "indexes": [
+    { "name": "idx_rule_chapter_tree", "fields": ["rule_book_id", "parent_id", "sort_no"] }
+  ]
+}

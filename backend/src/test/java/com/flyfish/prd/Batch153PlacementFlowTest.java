@@ -251,7 +251,8 @@ class Batch153PlacementFlowTest extends AbstractCampaignActionTest {
         String playerToken = createUserAndLogin("it_b153_re_" + suffix, Roles.PLAYER);
         String memberId = addMemberOk(world, playerToken);
         String card = newPlayerCard(playerToken, "回归玩家卡");
-        String cc = addCardAs(world, card, playerToken);
+        // 用户 2026-12-19：玩家不能自助放卡，由店家拉卡
+        String cc = addCardAs(world, card, world.token());
         place(card, world.mapId(), 0, 0);
 
         post("/api/campaigns/" + world.campaignId() + "/members/" + memberId + "/remove", null, world.token());

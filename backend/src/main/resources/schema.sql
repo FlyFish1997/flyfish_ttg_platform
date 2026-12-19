@@ -1008,6 +1008,7 @@ create table if not exists public.t_campaign_character (
     combat_status varchar(64),
     turn_order int,
     vision_shared_to_players int,
+    turn_designated int,
     created_at timestamp,
     updated_at timestamp,
     reserve_1 varchar(200),
@@ -1023,6 +1024,7 @@ comment on column public.t_campaign_character.status is '状态：在用 / 已�
 comment on column public.t_campaign_character.combat_status is '战斗状态：可战斗 / 不可战斗（取字典 CAMPAIGN_COMBAT_STATUS）。生命值归零 → 不可战斗，可由物品 / 技能恢复；刻意不引入阵亡 / 退役';
 comment on column public.t_campaign_character.turn_order is '战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。契约 §57.2 起回合只在战役层，开始战役时按先手规则写入）';
 comment on column public.t_campaign_character.vision_shared_to_players is '视野是否共享给玩家（0 = 不共享，1 = 共享；只对 NPC 与固定物建筑有意义，玩家卡恒 0；缺省 0，D167）';
+comment on column public.t_campaign_character.turn_designated is '主持人指定参与行动排序（0 = 未指定，1 = 指定；只对 NPC 有意义，玩家卡恒 0；缺省 0。用户 2026-12-19）';
 comment on column public.t_campaign_character.created_at is '加入本战役的时间';
 comment on column public.t_campaign_character.updated_at is '最后修改时间';
 comment on column public.t_campaign_character.reserve_1 is '备用字段1（用途待定）';
@@ -2442,6 +2444,66 @@ comment on column public.t_race.reserve_2 is '备用字段2（用途待定）';
 comment on column public.t_race.reserve_3 is '备用字段3（用途待定）';
 
 alter table public.t_race add constraint if not exists pk_t_race primary key (race_id);
+
+-- ======== t-rule-book.json ========
+create table if not exists public.t_rule_book (
+    rule_book_id varchar(32) not null,
+    book_name varchar(200),
+    book_desc varchar(1000),
+    edition varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_rule_book is '规则书（系统内置的规则手册书籍，启动时由内置正文幂等入库）';
+comment on column public.t_rule_book.rule_book_id is '规则书ID';
+comment on column public.t_rule_book.book_name is '书名';
+comment on column public.t_rule_book.book_desc is '书籍简介（封面页展示）';
+comment on column public.t_rule_book.edition is '版本标识（如「2026-12-18 现行版」）';
+comment on column public.t_rule_book.created_at is '创建时间';
+comment on column public.t_rule_book.updated_at is '最后修改时间';
+comment on column public.t_rule_book.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_rule_book.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_rule_book.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_rule_book add constraint if not exists pk_t_rule_book primary key (rule_book_id);
+
+-- ======== t-rule-chapter.json ========
+create table if not exists public.t_rule_chapter (
+    rule_chapter_id varchar(32) not null,
+    rule_book_id varchar(32),
+    parent_id varchar(32),
+    chapter_no varchar(32),
+    chapter_title varchar(200),
+    chapter_content varchar(20000),
+    sort_no int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_rule_chapter is '规则书章节（卷级目录节点 + 可阅读的章节点，两级树）';
+comment on column public.t_rule_chapter.rule_chapter_id is '规则章节ID';
+comment on column public.t_rule_chapter.rule_book_id is '所属规则书（存规则书的 rule_book_id）';
+comment on column public.t_rule_chapter.parent_id is '上级章节ID（为空 = 卷级目录节点；非空 = 该卷下可阅读的章，存所属卷的 rule_chapter_id）';
+comment on column public.t_rule_chapter.chapter_no is '章节编号文案（如「第一卷」「第一章」）';
+comment on column public.t_rule_chapter.chapter_title is '章节标题';
+comment on column public.t_rule_chapter.chapter_content is '章节正文（Markdown 子集；卷级目录节点为空）';
+comment on column public.t_rule_chapter.sort_no is '排序号（同级内从小到大）';
+comment on column public.t_rule_chapter.created_at is '创建时间';
+comment on column public.t_rule_chapter.updated_at is '最后修改时间';
+comment on column public.t_rule_chapter.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_rule_chapter.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_rule_chapter.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_rule_chapter add constraint if not exists pk_t_rule_chapter primary key (rule_chapter_id);
+
+create index if not exists idx_rule_chapter_tree on public.t_rule_chapter (rule_book_id, parent_id, sort_no);
 
 -- ======== t-scenario-forbidden.json ========
 create table if not exists public.t_scenario_forbidden (

@@ -443,7 +443,12 @@ public final class CampaignBoardDtos {
             /** 视野距离（D167 / 契约 §140.3）：NPC / 固定物建筑读镜像、玩家卡读实际卡；空按 5。 */
             Integer visionRange,
             /** 视野是否共享给玩家（D167 / 契约 §140.3）：0 / 1，空按 0。 */
-            Integer visionSharedToPlayers) {
+            Integer visionSharedToPlayers,
+            /**
+             * 主持人指定参与行动排序（用户 2026-12-19）：0 = 未指定，1 = 指定；空按 0。
+             * 只对 NPC 有意义；主持人面板据此显示开关。
+             */
+            Integer turnDesignated) {
     }
 
 

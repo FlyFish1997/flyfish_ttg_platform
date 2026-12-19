@@ -43,7 +43,7 @@ class CampaignSnapshotMirrorFlowTest extends AbstractCampaignActionTest {
                 "background", "玩家建卡介绍"), playerToken)).get("characterId").toString();
         post("/api/characters/" + playerCard + "/enable", null, playerToken);
         String playerCc = data(post("/api/campaigns/" + world.campaignId() + "/characters",
-                Map.of("characterId", playerCard), playerToken)).get("campaignCharacterId").toString();
+                Map.of("characterId", playerCard), world.token())).get("campaignCharacterId").toString();
 
         // 拉卡之后改两张实际卡：NPC 桌面值应仍是镜像值，玩家卡桌面值应跟着实际卡变
         setChar(npcCard, "strength", 9);

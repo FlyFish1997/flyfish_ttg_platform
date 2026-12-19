@@ -1687,6 +1687,8 @@ class SchemaInitTest {
                         "战役层行动顺序（1 最小、先行动；按先手规则算定后固定不变；为空 = 先手尚未结算。契约 §57.2 起回合只在战役层，开始战役时按先手规则写入）",
                         // （D167 / 契约 §140.1）：视野共享开关列（设计源 desc 逐字）
                         "视野是否共享给玩家（0 = 不共享，1 = 共享；只对 NPC 与固定物建筑有意义，玩家卡恒 0；缺省 0，D167）",
+                        // （用户 2026-12-19）：主持人指定参与行动排序
+                        "主持人指定参与行动排序（0 = 未指定，1 = 指定；只对 NPC 有意义，玩家卡恒 0；缺省 0。用户 2026-12-19）",
                         "加入本战役的时间", "最后修改时间",
                         "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
                 new ExpectedTable("T_PROFESSION_LEVEL_EXP",
@@ -3369,7 +3371,8 @@ class SchemaInitTest {
                 // （D168 / 批次 150 遗留）：删除战斗三表 T_BATTLE / T_BATTLE_PARTICIPANT / T_BATTLE_BUFF
                 // → 表 85 − 3 = 82。
                 // （批次 159 / 契约 §149.2）：新增 1 张表 T_CAMPAIGN_BUILDING_SNAPSHOT（14 列）→ 表 82 + 1 = 83。
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(83);
+                // （业务规则书）：新增 2 张表 T_RULE_BOOK（9 列）+ T_RULE_CHAPTER（12 列）→ 表 83 + 2 = 85。
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(85);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
@@ -3385,7 +3388,9 @@ class SchemaInitTest {
                 // （批次 159 / 契约 §149.2）：T_CAMPAIGN_BUILDING_SNAPSHOT 14 列 → 1070 + 14 = 1084。
                 // （批次 159 追加 / 契约 §149.2）：T_CAMPAIGN_MAP_CELL_SNAPSHOT 加
                 // source_map_building_cell_id 1 列 → 1084 + 1 = 1085。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1085);
+                // （业务规则书）：T_RULE_BOOK 9 列 + T_RULE_CHAPTER 12 列 = 21 列 → 1085 + 21 = 1106。
+                // （用户 2026-12-19）：T_CAMPAIGN_CHARACTER 加 turn_designated 1 列 → 1106 + 1 = 1107。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1107);
     }
 
     /**
@@ -3879,6 +3884,45 @@ class SchemaInitTest {
         assertThat(offenders)
                 .as("T_CHARACTER_POSITION 上不该有 (map_id, row_no, col_no) 唯一约束")
                 .isEmpty();
+    }
+
+    /** 规则书两张新表的中文说明逐字核对（表注释 + 全部字段注释）。 */
+    @Test
+    void ruleBookChineseCommentsLandedVerbatim() {
+        assertThat(tableRemark("T_RULE_BOOK"))
+                .isEqualTo("规则书（系统内置的规则手册书籍，启动时由内置正文幂等入库）");
+        assertThat(columnRemarks("T_RULE_BOOK")).containsExactly(
+                "规则书ID",
+                "书名",
+                "书籍简介（封面页展示）",
+                "版本标识（如「2026-12-18 现行版」）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+
+        assertThat(tableRemark("T_RULE_CHAPTER"))
+                .isEqualTo("规则书章节（卷级目录节点 + 可阅读的章节点，两级树）");
+        assertThat(columnRemarks("T_RULE_CHAPTER")).containsExactly(
+                "规则章节ID",
+                "所属规则书（存规则书的 rule_book_id）",
+                "上级章节ID（为空 = 卷级目录节点；非空 = 该卷下可阅读的章，存所属卷的 rule_chapter_id）",
+                "章节编号文案（如「第一卷」「第一章」）",
+                "章节标题",
+                "章节正文（Markdown 子集；卷级目录节点为空）",
+                "排序号（同级内从小到大）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+    }
+
+    /** 规则书两张表真的被建出来，且目录树索引在（运行时库，不只是 schema 文件）。 */
+    @Test
+    void ruleBookTablesAndTreeIndexAreCreatedByStartupScript() {
+        assertThat(tableExists("T_RULE_BOOK")).isTrue();
+        assertThat(tableExists("T_RULE_CHAPTER")).isTrue();
+
+        List<String> indexes = jdbc.queryForList(
+                "select index_name from information_schema.indexes where table_name = 'T_RULE_CHAPTER'",
+                String.class);
+        assertThat(indexes).anyMatch(name -> "IDX_RULE_CHAPTER_TREE".equalsIgnoreCase(name));
     }
 
 }

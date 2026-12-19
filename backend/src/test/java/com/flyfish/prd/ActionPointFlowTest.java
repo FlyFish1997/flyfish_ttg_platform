@@ -466,7 +466,8 @@ class ActionPointFlowTest extends AbstractApiTest {
                 "it_b86_pl_" + suffix + "_" + UUID.randomUUID().toString().substring(0, 6), Roles.PLAYER);
         addMemberOk(world.token(), world.campaignId(), playerToken);
         String characterId = newPlayerCard(playerToken, name);
-        String cc = addCardOk(playerToken, world.campaignId(), characterId);
+        // 用户 2026-12-19：玩家不能自助放卡，由店家拉卡
+        String cc = addCardOk(world.token(), world.campaignId(), characterId);
         return new PlayerActor(playerToken, characterId, cc);
     }
 
@@ -490,7 +491,11 @@ class ActionPointFlowTest extends AbstractApiTest {
     }
 
     private String addNpcCardOk(String shopToken, String campaignId, String characterId) {
-        return addCardOk(shopToken, campaignId, characterId);
+        String id = addCardOk(shopToken, campaignId, characterId);
+        // 旧回合夹具：NPC 由主持人指定参与排序（用户 2026-12-19 新默认口径见 Batch125）
+        jdbc.update("update public.t_campaign_character set turn_designated = 1"
+                + " where campaign_character_id = ?", id);
+        return id;
     }
 
     private Map<String, Object> awardExp(World world, String campaignCharacterId, int amount) {

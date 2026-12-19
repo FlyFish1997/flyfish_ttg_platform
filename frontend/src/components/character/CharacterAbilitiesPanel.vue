@@ -77,6 +77,12 @@ const props = defineProps<{
   campaignCharacterId?: string | null
   /** 固定战役的战役名（只用于目标下拉文案，可缺省）。 */
   campaignName?: string
+  /**
+   * 只读查阅（默认 false，不影响既有调用方）：战役中的角色卡在「卡详情」里仍可查看天赋 / 技能，
+   * 但不得调整。为 true 时不渲染授予 / 解除授予控件，刷新同步按钮禁用，各写函数也直接返回、
+   * 不发请求；列表与点名称 / 图标看只读详情照常可用。
+   */
+  readonly?: boolean
 }>()
 
 /**
@@ -201,8 +207,11 @@ const campaignNpcMirror = computed(
   () => !!props.campaignId && !!props.campaignCharacterId && (props.characterKind ?? 'NPC') !== 'PLAYER'
 )
 
+/** 只读查阅：不渲染授予控件、不渲染解除授予操作列、刷新同步禁用；函数入口同样拦截。 */
+const readOnly = computed(() => props.readonly === true)
+
 const canDirectGrant = computed(
-  () => (props.characterKind ?? 'NPC') !== 'PLAYER' && !campaignNpcMirror.value
+  () => (props.characterKind ?? 'NPC') !== 'PLAYER' && !campaignNpcMirror.value && !readOnly.value
 )
 
 /**
@@ -217,6 +226,9 @@ const canDirectGrant = computed(
 const revokeLocked = computed(
   () => (((props.characterKind ?? 'NPC') === 'PLAYER' && !!props.campaignId) || campaignNpcMirror.value)
 )
+
+/** 解除授予入口是否隐藏：战役内玩家卡 / 镜像 NPC 卡（原有口径）或本面板处于只读查阅。 */
+const revokeBlocked = computed(() => revokeLocked.value || readOnly.value)
 
 /** 技能槽已满提示的文案：战役中「解除授予」不可用，不能再叫人「先解除腾名额」。 */
 const slotFullTitle = computed(() =>
@@ -284,6 +296,9 @@ async function loadOptions(): Promise<void> {
 
 /** 刷新 = 按种族 / 职业自带清单同步（§37.4 / §94.3）；返回与 GET 同一形状，直接用回包渲染。 */
 async function refresh(): Promise<void> {
+  if (readOnly.value) {
+    return
+  }
   // （批次 139 / D161 续）战役内查看 NPC 卡时禁止刷新同步：它改实际卡，而战役内读镜像副本。
   if (props.campaignCharacterId) {
     errorText.value = '战役内不可执行刷新同步（镜像卡不可调整）：请到角色卡详情页刷新'
@@ -319,6 +334,9 @@ async function refresh(): Promise<void> {
 
 async function grantTalent(): Promise<void> {
   errorText.value = ''
+  if (readOnly.value) {
+    return
+  }
   if (!talentGrantId.value) {
     errorText.value = '请先选择要授予的天赋（下拉只列启用项）'
     return
@@ -340,6 +358,9 @@ async function grantTalent(): Promise<void> {
 
 async function grantSkill(): Promise<void> {
   errorText.value = ''
+  if (readOnly.value) {
+    return
+  }
   if (!skillGrantId.value) {
     errorText.value = '请先选择要授予的技能（下拉只列启用项）'
     return
@@ -366,6 +387,9 @@ async function grantSkill(): Promise<void> {
 
 async function revokeTalent(row: CharacterTalentView): Promise<void> {
   errorText.value = ''
+  if (readOnly.value) {
+    return
+  }
   if (revokeLocked.value) {
     // 前端兜底（按钮此时已禁用）：服务端同样回 40960
     errorText.value = '战役中不允许解除天赋 / 技能：等战役结束后再到「我的角色卡」详情里操作'
@@ -387,6 +411,9 @@ async function revokeTalent(row: CharacterTalentView): Promise<void> {
 
 async function revokeSkill(row: CharacterSkillView): Promise<void> {
   errorText.value = ''
+  if (readOnly.value) {
+    return
+  }
   if (revokeLocked.value) {
     // 前端兜底（按钮此时已禁用）：服务端同样回 40960
     errorText.value = '战役中不允许解除天赋 / 技能：等战役结束后再到「我的角色卡」详情里操作'
@@ -425,8 +452,14 @@ onMounted(() => {
           </span>
           <el-button
             :loading="loading || acting"
-            :disabled="!!campaignCharacterId"
-            :title="campaignCharacterId ? '战役内不可执行刷新同步（镜像卡不可调整）：请到角色卡详情页刷新' : ''"
+            :disabled="!!campaignCharacterId || readOnly"
+            :title="
+              readOnly
+                ? '只读查看：战役中的卡不能在战役外刷新同步；调整请到战役桌面「技能 / 天赋」页签'
+                : campaignCharacterId
+                  ? '战役内不可执行刷新同步（镜像卡不可调整）：请到角色卡详情页刷新'
+                  : ''
+            "
             data-testid="ability-refresh"
             @click="refresh"
           >刷新</el-button>
@@ -444,7 +477,7 @@ onMounted(() => {
     />
 
     <el-alert
-      v-if="slotFull && skills.length > 0"
+      v-if="slotFull && skills.length > 0 && !readOnly"
       type="warning"
       :closable="false"
       class="alert"
@@ -453,12 +486,22 @@ onMounted(() => {
     />
 
     <el-alert
-      v-if="revokeLocked"
+      v-if="revokeLocked && !readOnly"
       type="warning"
       :closable="false"
       class="alert"
       data-testid="ability-campaign-revoke-locked"
       title="战役中不允许解除天赋 / 技能：等战役结束后，到「我的角色卡」详情里操作（业务规则 §43 R2 / §54）。"
+    />
+
+    <!-- 只读查阅（战役中的卡在详情页）：明确说明为什么没有授予 / 解除授予 / 刷新同步入口 -->
+    <el-alert
+      v-if="readOnly"
+      type="info"
+      :closable="false"
+      class="alert"
+      data-testid="player-abilities-readonly-note"
+      title="只读查看：这张卡在战役中，天赋 / 技能只能查看（点名称或图标可看详情），不能授予 / 解除授予 / 刷新同步；调整请到战役桌面「技能 / 天赋」页签。"
     />
 
     <el-text size="small" type="info" class="hint">
@@ -523,7 +566,7 @@ onMounted(() => {
         </template>
       </el-table-column>
       <!-- 批次 110 补充：战役中玩家卡不能解除授予 → 操作列整列不渲染（只有「刷新」仍可用） -->
-      <el-table-column v-if="!revokeLocked" label="操作" width="130" fixed="right">
+      <el-table-column v-if="!revokeBlocked" label="操作" width="130" fixed="right">
         <template #default="{ row }">
           <el-button
             link
@@ -631,7 +674,7 @@ onMounted(() => {
         </template>
       </el-table-column>
       <!-- 批次 110 补充：战役中玩家卡不能解除授予 → 操作列整列不渲染 -->
-      <el-table-column v-if="!revokeLocked" label="操作" width="130" fixed="right">
+      <el-table-column v-if="!revokeBlocked" label="操作" width="130" fixed="right">
         <template #default="{ row }">
           <el-button
             link

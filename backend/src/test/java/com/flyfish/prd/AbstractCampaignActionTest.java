@@ -152,7 +152,9 @@ abstract class AbstractCampaignActionTest extends AbstractApiTest {
         ResponseEntity<Map> resp = post("/api/campaigns/" + world.campaignId() + "/characters",
                 Map.of("characterId", characterId), world.token());
         assertThat(resp.getStatusCode()).as("拉卡进战役应当成功：%s", resp.getBody()).isEqualTo(HttpStatus.OK);
-        return data(resp).get("campaignCharacterId").toString();
+        String id = data(resp).get("campaignCharacterId").toString();
+        designateNpcForLegacyTurnTests(id, characterId);
+        return id;
     }
 
     /** 战役角色卡直插库（不镜像；数值读写都落实际卡，适合只验战役层规则的用例）。 */
@@ -163,7 +165,23 @@ abstract class AbstractCampaignActionTest extends AbstractApiTest {
                         + " (campaign_character_id, campaign_id, character_id, status, combat_status,"
                         + " created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)",
                 id, world.campaignId(), characterId, ACTIVE, FIGHTABLE, now, now);
+        designateNpcForLegacyTurnTests(id, characterId);
         return id;
+    }
+
+    /**
+     * 旧用例只需验证回合 / 动作机制（不是行动排序范围）：把夹具里的 NPC 记为「主持人指定参与」，
+     * 使它在没有玩家同图时仍参与排序。用户 2026-12-19 的新默认口径由
+     * {@code Batch125TurnScopeFlowTest} 专门覆盖（那里不经本辅助，保持未指定）。
+     */
+    private void designateNpcForLegacyTurnTests(String campaignCharacterId, String characterId) {
+        Integer npc = jdbc.queryForObject(
+                "select count(*) from public.t_character where character_id = ? and character_kind = 'NPC'",
+                Integer.class, characterId);
+        if (npc != null && npc > 0) {
+            jdbc.update("update public.t_campaign_character set turn_designated = 1"
+                    + " where campaign_character_id = ?", campaignCharacterId);
+        }
     }
 
     protected void setTurnOrder(String campaignCharacterId, int turnOrder) {

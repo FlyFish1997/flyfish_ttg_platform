@@ -4,6 +4,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { buffApi } from '../../api/endpoints'
 import { auth } from '../../stores/auth'
 import { dict } from '../../stores/dict'
+import ListPagination from '../../components/common/ListPagination.vue'
+import { useClientPagination } from '../../composables/useClientPagination'
 import type { BuffEffectView, BuffView, SaveBuffRequest } from '../../api/types'
 import {
   ATTR_TARGET,
@@ -94,6 +96,8 @@ const rowViews = computed(() =>
     createdText: fmtTime(b.createdAt)
   }))
 )
+
+const { currentPage, pageSize, total, pagedRows, resetPage } = useClientPagination(rowViews)
 
 /** 启用 ∪ 停用，按 `buffId` 去重合并（维护列表要含停用项，§70.3）。 */
 async function load(): Promise<void> {
@@ -402,7 +406,7 @@ onMounted(() => {
         效果方向由数值的正负表达（§28 R3）。
       </el-text>
 
-      <el-table v-loading="loading" :data="rowViews" border data-testid="buff-table">
+      <el-table v-loading="loading" :data="pagedRows" border data-testid="buff-table">
         <el-table-column label="名称" min-width="180">
           <template #default="{ row }">
             <!-- 行锚点：契约 §70.10 冻结的 `buff-row`（每行一个，供冒烟按名称定位） -->
@@ -476,6 +480,14 @@ onMounted(() => {
           <el-empty :description="listError ? '加载失败，点上面的「刷新」重试' : '还没有增减益，点右上角「新建增减益」'" />
         </template>
       </el-table>
+
+      <ListPagination
+        v-model:current-page="currentPage"
+        v-model:page-size="pageSize"
+        :total="total"
+        testid="buff-pagination"
+        @size-change="resetPage"
+      />
 
       <el-text size="small" type="info" class="note">
         增减益定义（`T_BUFF` + 效果行写 `T_BUFF_EFFECT`）：**只停用、不删除**。

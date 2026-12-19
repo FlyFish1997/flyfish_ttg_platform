@@ -590,16 +590,6 @@ async function openMyCardsDialog(pageRef, campaignName) {
   await dialog.waitFor({ state: 'visible', timeout: 15000 })
   return dialog
 }
-/** 在对话框里放一张卡，等这一行出现。 */
-async function addCardInDialog(pageRef, dialog, characterName) {
-  const select = dialog.locator('[data-testid="my-cards-add-select"]')
-  await select.click()
-  await pickDropdownItemByText(pageRef, characterName)
-  await select.press('Escape')
-  await dialog.locator('[data-testid="my-cards-add-button"]').click()
-  await waitForRowText(dialog, characterName)
-}
-
 /**
  * 一次直连接口的探针（令牌从 localStorage 取，与页面同源同代理）。
  *
@@ -1005,7 +995,7 @@ await check('批次11：店家建 NPC 卡并放卡，停用→启用可来回，
 
 
 // ---- 判据 4：玩家带卡进团（新开 browser context，照「权限分离」那条的写法） ----
-await check('批次11：玩家带自己的玩家卡进团，第二张降级为已停用，启用被拒 40921', async () => {
+await check('批次11/用户2026-12-19：玩家不能自助放卡（无下拉与按钮，直调 40300）；店家拉两张玩家卡，第二张降级为已停用，启用被拒 40921', async () => {
   await ensureShopSession()
   const playerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const playerPage = await playerContext.newPage()
@@ -1034,8 +1024,17 @@ await check('批次11：玩家带自己的玩家卡进团，第二张降级为�
       created.push({ characterId: made.body.data.characterId, characterName: name })
     }
 
-    // ② 「我的战役」→ 带卡进团
-    const dialog = await openMyCardsDialog(playerPage, CAMPAIGN_NAME)
+    // ② 「我的战役」→ 我的角色卡（本战役）：只读查看 + 启停，不再有放卡入口
+    let dialog = await openMyCardsDialog(playerPage, CAMPAIGN_NAME)
+    must(
+      (await dialog.locator('[data-testid="my-cards-add-select"]').count()) === 0 &&
+        (await dialog.locator('[data-testid="my-cards-add-button"]').count()) === 0,
+      '玩家侧「我的角色卡（本战役）」不得再有放卡下拉与「放进这个战役」按钮'
+    )
+    must(
+      !(await dialog.innerText()).includes('放进这个战役'),
+      '玩家侧弹窗不应再出现「放进这个战役」文案'
+    )
 
     // 先把这个战役里**已有的**我的卡全部停用（重跑时上一轮会留下在用卡，否则第一张就不是「在用」）
     const existingMine = await apiProbe(playerPage, `/api/campaigns/${e2eCampaignId}/characters/mine`, 'GET')
@@ -1051,23 +1050,46 @@ await check('批次11：玩家带自己的玩家卡进团，第二张降级为�
     }
 
     const firstCard = created[0]
-    await addCardInDialog(playerPage, dialog, firstCard.characterName)
+    // 玩家绕过界面直调加卡接口：必须被拒 403 / 40300（只允许店家拉卡）
+    const selfAddDenied = await apiProbe(playerPage, `/api/campaigns/${e2eCampaignId}/characters`, 'POST', {
+      characterId: firstCard.characterId
+    })
+    must(
+      selfAddDenied.status === 403 && selfAddDenied.body?.code === 40300,
+      `玩家直调加卡接口应被拒 403/40300：实际 ${selfAddDenied.status}/${JSON.stringify(selfAddDenied.body)}`
+    )
+    // 店家拉第一张玩家卡 → 在用
+    const pulledFirst = await apiProbe(page, `/api/campaigns/${e2eCampaignId}/characters`, 'POST', {
+      characterId: firstCard.characterId
+    })
+    must(
+      pulledFirst.status === 200 && pulledFirst.body?.code === 0 && pulledFirst.body.data?.status === 'ACTIVE',
+      `店家拉第一张玩家卡应成功且在用：实际 ${pulledFirst.status}/${JSON.stringify(pulledFirst.body)}`
+    )
+    dialog = await openMyCardsDialog(playerPage, CAMPAIGN_NAME)
     let firstRow = dialog.locator('.el-table__row').filter({ hasText: firstCard.characterName }).first()
+    await firstRow.waitFor({ state: 'visible', timeout: 15000 })
     must(
       (await firstRow.locator('[data-testid="my-cards-status"]').first().innerText()).trim() === '在用',
-      '第一张玩家卡放进战役后应是「在用」'
+      '店家拉入的第一张玩家卡应是「在用」'
     )
 
-    // ③ 再放第二张 → 服务端降级为「已停用」（校验 19），界面要看得出来
+    // ③ 店家再拉第二张 → 服务端降级为「已停用」（校验 19），玩家侧界面要看得出来
     const secondCard = created[1]
-    await addCardInDialog(playerPage, dialog, secondCard.characterName)
+    const pulledSecond = await apiProbe(page, `/api/campaigns/${e2eCampaignId}/characters`, 'POST', {
+      characterId: secondCard.characterId
+    })
+    must(
+      pulledSecond.status === 200 && pulledSecond.body?.code === 0 && pulledSecond.body.data?.status === 'INACTIVE',
+      `同战役已有在用卡时，店家拉第二张玩家卡应落「已停用」（校验 19）：实际 ${pulledSecond.status}/${JSON.stringify(pulledSecond.body)}`
+    )
+    dialog = await openMyCardsDialog(playerPage, CAMPAIGN_NAME)
     const secondRow = dialog.locator('.el-table__row').filter({ hasText: secondCard.characterName }).first()
+    await secondRow.waitFor({ state: 'visible', timeout: 15000 })
     must(
       (await secondRow.locator('[data-testid="my-cards-status"]').first().innerText()).trim() === '已停用',
-      '同战役已有在用卡时，第二张玩家卡应被降级为「已停用」（校验 19）'
+      '同战役已有在用卡时，第二张玩家卡应显示「已停用」（校验 19）'
     )
-    const hint = (await dialog.locator('[data-testid="my-cards-added-hint"]').innerText()).trim()
-    must(hint.includes('已停用'), `降级必须给得出原因，实际提示：${hint}`)
 
     // ④ 点第二张的「启用」→ 后端 40921 → 界面给可读中文
     await secondRow.locator('[data-testid="my-cards-activate"]').click()
@@ -6379,7 +6401,18 @@ await check(
       const enabled = await apiProbe(playerPage, `/api/characters/${playerCharacterId}/enable`, 'POST')
       must(enabled.body?.code === 0, `启用玩家卡失败：${JSON.stringify(enabled.body)}`)
       const myCardsDialog = await openMyCardsDialog(playerPage, B26_P_CAMPAIGN_NAME)
-      await addCardInDialog(playerPage, myCardsDialog, B26_P_CARD_NAME)
+      must(
+        (await myCardsDialog.locator('[data-testid="my-cards-add-button"]').count()) === 0,
+        '玩家侧弹窗不应再有「放进这个战役」按钮（用户 2026-12-19：只允许店家拉卡）'
+      )
+      // 用户 2026-12-19：玩家不能自助放卡，由店家把这张玩家卡拉进战役
+      const pulledCard = await apiProbe(page, `/api/campaigns/${inCampaign.campaignId}/characters`, 'POST', {
+        characterId: playerCharacterId
+      })
+      must(
+        pulledCard.status === 200 && pulledCard.body?.code === 0,
+        `店家拉玩家卡失败：${pulledCard.status}/${JSON.stringify(pulledCard.body)}`
+      )
       await myCardsDialog.locator('.el-dialog__headerbtn').first().click()
       await myCardsDialog.waitFor({ state: 'hidden', timeout: 15000 })
 
@@ -8796,6 +8829,14 @@ async function b31PlaceCard(pageRef, campaignId, characterId, label) {
     'POST',
     { characterId },
     `${label} 放进战役`
+  )
+  // 用户 2026-12-19：NPC 默认只有与玩家同图才参与行动排序。这里的历史判据只测回合 / 动作机制，
+  // 统一用主持人「指定参与」把夹具里的 NPC 拉回排序（玩家卡 / 固定物建筑调用会按契约返回业务错误，忽略）。
+  await apiProbe(
+    pageRef,
+    `/api/campaigns/${campaignId}/characters/${row.campaignCharacterId}/turn-designation`,
+    'POST',
+    { designated: true }
   )
   return row.campaignCharacterId
 }
@@ -15857,32 +15898,36 @@ await check(
     await b70AddForbiddenViaUi('TALENT', B70.cardTalent.name)
     await b70AddForbiddenViaUi('ITEM', B70.cardItem.name)
 
-    // ---------- ③ 玩家在「我的战役」里带这张验收卡进团 → 后端 40955 ----------
+    // ---------- ③ 店家拉这张验收卡进团 → 后端 40955（用户 2026-12-19：只允许店家拉卡） ----------
+    const blockedPull = await apiProbe(page, `/api/campaigns/${B70.campaignId}/characters`, 'POST', {
+      characterId: loadout.characterId
+    })
+    must(
+      blockedPull.status === 409 && blockedPull.body?.code === 40955,
+      `被禁用清单拦下的拉卡应回 409/40955：实际 ${blockedPull.status}/${JSON.stringify(blockedPull.body)}`
+    )
+    // 错误文案（后端 message 原样展示：§69.5.2 的格式带卡名 + 三个类别词 + 名字）
+    const blockedText = String(blockedPull.body?.message ?? '')
+    for (const word of ['技能', '天赋', '物品']) {
+      must(blockedText.includes(word), `提示里应出现类别词「${word}」（三类都要列，§69.5.2）：实际「${blockedText}」`)
+    }
+    for (const name of [B70.cardSkill.name, B70.cardTalent.name, B70.cardItem.name]) {
+      must(blockedText.includes(name), `提示里应出现被禁定义的**名字**「${name}」：实际「${blockedText}」`)
+    }
+    must(
+      blockedText.includes(loadout.characterName),
+      `提示里应出现卡名「${loadout.characterName}」：实际「${blockedText}」`
+    )
+
+    // 玩家侧弹窗：不再有放卡入口，也不该出现这张被拦的卡
     const playerSession = await b35NewSession('批次70拦卡玩家')
     try {
       await loginOn(playerSession.page, PLAYER_USER, PLAYER_USER_PASSWORD)
       const dialog = await openMyCardsDialog(playerSession.page, B70_CAMPAIGN_NAME)
-      const select = dialog.locator('[data-testid="my-cards-add-select"]')
-      await select.click()
-      await pickDropdownItemByText(playerSession.page, loadout.characterName)
-      await select.press('Escape')
-      await dialog.locator('[data-testid="my-cards-add-button"]').click()
-
-      // 错误位出现（后端 message 原样展示：§69.5.2 的格式带卡名 + 三个类别词 + 名字）
-      const errBox = dialog.locator('[data-testid="my-cards-error"]')
-      await errBox.waitFor({ state: 'visible', timeout: 20000 })
-      const errText = (await errBox.innerText()).replace(/\s+/g, ' ').trim()
-      must(errText.includes('40955'), `提示里应带错误码 40955：实际「${errText}」`)
-      // ⚠️ 这三条是 §69.5.2 的**逐字**要求：三类命中项都要列，不能只报第一条
-      for (const word of ['技能', '天赋', '物品']) {
-        must(errText.includes(word), `提示里应出现类别词「${word}」（三类都要列，§69.5.2）：实际「${errText}」`)
-      }
-      for (const name of [B70.cardSkill.name, B70.cardTalent.name, B70.cardItem.name]) {
-        must(errText.includes(name), `提示里应出现被禁定义的**名字**「${name}」：实际「${errText}」`)
-      }
       must(
-        errText.includes(loadout.characterName),
-        `提示里应出现卡名「${loadout.characterName}」：实际「${errText}」`
+        (await dialog.locator('[data-testid="my-cards-add-select"]').count()) === 0 &&
+          (await dialog.locator('[data-testid="my-cards-add-button"]').count()) === 0,
+        '玩家侧弹窗不得再渲染放卡下拉与按钮'
       )
 
       // ④ 该卡**没有**出现在战役角色卡列表里（拦下了，不是"进来了但标记成停用"）
@@ -15964,16 +16009,18 @@ await check(
       )
     }
 
-    // ---------- ② 玩家再拉同一张卡 → 这次成功，并出现在战役角色卡列表里 ----------
+    // ---------- ② 店家再拉同一张卡 → 这次成功，并出现在玩家「我的角色卡（本战役）」里 ----------
+    const allowedPull = await apiProbe(page, `/api/campaigns/${B70.campaignId}/characters`, 'POST', {
+      characterId: B70.playerCardId
+    })
+    must(
+      allowedPull.status === 200 && allowedPull.body?.code === 0,
+      `移出禁用清单后店家拉同一张卡应成功：实际 ${allowedPull.status}/${JSON.stringify(allowedPull.body)}`
+    )
     const playerSession = await b35NewSession('批次70放行玩家')
     try {
       await loginOn(playerSession.page, PLAYER_USER, PLAYER_USER_PASSWORD)
       const dialog = await openMyCardsDialog(playerSession.page, B70_CAMPAIGN_NAME)
-      const select = dialog.locator('[data-testid="my-cards-add-select"]')
-      await select.click()
-      await pickDropdownItemByText(playerSession.page, B70_ACCEPTANCE_CARD)
-      await select.press('Escape')
-      await dialog.locator('[data-testid="my-cards-add-button"]').click()
       await waitForRowText(dialog, B70_ACCEPTANCE_CARD)
 
       const mine = await apiProbe(playerSession.page, `/api/campaigns/${B70.campaignId}/characters/mine`, 'GET')
@@ -19338,7 +19385,8 @@ await check(
         { userId: b84b.playerUserId },
         '把玩家拉进战役'
       )
-      b84b.ccPlayer = await b31PlaceCard(playerSession.page, b84b.campaignId, b84b.playerCardId, '玩家把自己的卡')
+      // 用户 2026-12-19：玩家不能自助放卡，由店家拉玩家的卡进战役
+      b84b.ccPlayer = await b31PlaceCard(page, b84b.campaignId, b84b.playerCardId, '店家拉玩家的卡')
 
       // 店家补 100 经验（写实际卡；只累加、不自动升级）
       const expAdjust = await b84AdjustExp(page, b84b.campaignId, b84b.ccPlayer, 100, '批次84玩家卡补100')
@@ -20403,7 +20451,8 @@ await check(
         { userId: me.userId },
         '把玩家拉进战役'
       )
-      const ccPlayer = await b31PlaceCard(playerPage, campaignId, playerCardId, '玩家卡')
+      // 用户 2026-12-19：玩家不能自助放卡，由店家拉玩家的卡进战役
+      const ccPlayer = await b31PlaceCard(page, campaignId, playerCardId, '店家拉玩家卡')
       await b84OpenStatePanel(page, '/campaigns', campaignId)
       const roleSelect = page.locator('[data-testid="board-panel-role-select"]')
       await roleSelect.waitFor({ state: 'visible', timeout: 20000 })
@@ -22507,12 +22556,20 @@ await check(
       const b99CardId = made.body.data.characterId
       const enabled = await apiProbe(playerPage, `/api/characters/${b99CardId}/enable`, 'POST')
       must(enabled.body?.code === 0, `启用玩家卡失败：${JSON.stringify(enabled.body)}`)
-      const added = await apiProbe(playerPage, `/api/campaigns/${e2eCampaignId}/characters`, 'POST', {
+      // 用户 2026-12-19：玩家不能自助放卡（40300），由店家拉卡进战役
+      const selfAdded = await apiProbe(playerPage, `/api/campaigns/${e2eCampaignId}/characters`, 'POST', {
+        characterId: b99CardId
+      })
+      must(
+        selfAdded.status === 403 && selfAdded.body?.code === 40300,
+        `玩家自助放卡应被拒 403/40300：实际 ${selfAdded.status}/${JSON.stringify(selfAdded.body)}`
+      )
+      const added = await apiProbe(page, `/api/campaigns/${e2eCampaignId}/characters`, 'POST', {
         characterId: b99CardId
       })
       must(
         added.status === 200 && added.body?.code === 0,
-        `玩家卡放进战役失败（本条前提：卡要在未结束战役里 ACTIVE）：${added.status}/${JSON.stringify(added.body)}`
+        `店家拉玩家卡进战役失败（本条前提：卡要在未结束战役里 ACTIVE）：${added.status}/${JSON.stringify(added.body)}`
       )
 
       // ---------- ② 店家发一个背包到该玩家仓库（取货判据的物品来源） ----------
@@ -22547,7 +22604,7 @@ await check(
         .find((row) => row.itemId === b99Backpack.itemId)?.warehouseItemId
       must(!!b99WarehouseRowId, '玩家仓库里应有刚发的背包行（取货判据的前提）')
 
-      // ---------- ③ 战役外「我的角色卡」：列表显示「战役中」标签；详情页三个写入口禁用 ----------
+      // ---------- ③ 战役外「我的角色卡」：列表显示「战役中」标签；详情页写入口禁用、查阅入口可用 ----------
       await playerPage.goto(`${BASE}/my-characters`, { waitUntil: 'domcontentloaded' })
       await playerPage.waitForSelector('.el-table__row', { timeout: 15000 })
       const cardRow = playerPage.locator('.el-table__row').filter({ hasText: B99_CARD_NAME }).first()
@@ -22572,10 +22629,38 @@ await check(
       ]) {
         const btn = b99Detail.locator(`[data-testid="${testid}"]`).first()
         must(
-          await btn.isDisabled(),
-          `战役中的卡在战役外「${label}」必须禁用（否则点开就是必然 40960 的死路）`
+          !(await btn.isDisabled()),
+          `战役中的卡在卡详情仍须能点开「${label}」只读查阅（用户 2026-12-19）`
         )
       }
+      // 持有物品：可打开、只读提示可见、写入口（操作列 / 从仓库取出）不渲染
+      await b99Detail.locator('[data-testid="my-card-detail-items"]').click()
+      const b99ItemsDialog = b99Detail.locator('[data-testid="player-items-dialog"]')
+      await b99ItemsDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await b99ItemsDialog.locator('[data-testid="player-items-readonly-note"]').waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await b99ItemsDialog.locator('[data-testid="player-items-from-warehouse"]').count()) === 0 &&
+          (await b99ItemsDialog.locator('[data-testid="npc-items-equip"]').count()) === 0 &&
+          (await b99ItemsDialog.locator('[data-testid="npc-items-unequip"]').count()) === 0 &&
+          (await b99ItemsDialog.locator('[data-testid="npc-items-remove"]').count()) === 0,
+        '战役中卡详情的持有物品弹窗必须是只读：不得渲染从仓库取出 / 装备 / 卸下 / 移除按钮'
+      )
+      await b99ItemsDialog.locator('.el-dialog__headerbtn').first().click()
+      await b99ItemsDialog.waitFor({ state: 'hidden', timeout: 15000 })
+      // 天赋 / 技能：可打开、只读提示可见、写入口（解除授予 / 授予）不渲染
+      await b99Detail.locator('[data-testid="my-card-detail-abilities"]').click()
+      const b99AbilitiesDialog = b99Detail.locator('[data-testid="player-abilities-dialog"]')
+      await b99AbilitiesDialog.waitFor({ state: 'visible', timeout: 15000 })
+      await b99AbilitiesDialog.locator('[data-testid="player-abilities-readonly-note"]').waitFor({ state: 'visible', timeout: 15000 })
+      must(
+        (await b99AbilitiesDialog.locator('[data-testid="talent-revoke"]').count()) === 0 &&
+          (await b99AbilitiesDialog.locator('[data-testid="skill-revoke"]').count()) === 0 &&
+          (await b99AbilitiesDialog.locator('[data-testid="talent-grant-button"]').count()) === 0 &&
+          (await b99AbilitiesDialog.locator('[data-testid="skill-grant-button"]').count()) === 0,
+        '战役中卡详情的天赋 / 技能弹窗必须是只读：不得渲染授予 / 解除授予按钮'
+      )
+      await b99AbilitiesDialog.locator('.el-dialog__headerbtn').first().click()
+      await b99AbilitiesDialog.waitFor({ state: 'hidden', timeout: 15000 })
       // 立绘上传也必须禁用（data-disabled="1" 是 ImageUploadField 的只读标记）
       must(
         (await b99Detail
@@ -24060,7 +24145,8 @@ await check(
 
       // ---------- ⑥ 真实接口路径把经验弄够再解锁：
       //     玩家把卡放进战役（在用）→ 店家在战役内补 100 经验 → 玩家把该行停用（战役不再锁这张卡） ----------
-      const ccId = await b31PlaceCard(playerPage, fresh.campaignId, cardId, '升级前的玩家卡')
+      // 用户 2026-12-19：玩家不能自助放卡，由店家拉卡进战役
+      const ccId = await b31PlaceCard(page, fresh.campaignId, cardId, '店家拉升级前的玩家卡')
       const mineRows = await apiProbe(
         playerPage,
         '/api/campaigns/' + fresh.campaignId + '/characters/mine',
@@ -24820,7 +24906,8 @@ await check(
       )
       cardId = made.body.data.characterId
       await b31Ok(playerPage, '/api/characters/' + cardId + '/enable', 'POST', undefined, '启用批次109玩家卡')
-      await b31PlaceCard(playerPage, fresh.campaignId, cardId, '批次109战役锁玩家卡')
+      // 用户 2026-12-19：玩家不能自助放卡，由店家拉卡进战役
+      await b31PlaceCard(page, fresh.campaignId, cardId, '店家拉批次109战役锁玩家卡')
       const lockedView = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
       must(
         lockedView.campaignLocked === true,
@@ -25048,7 +25135,8 @@ await check(
       const skillRowId = skillRow.characterSkillId
 
       // ---------- ④ 把卡放进战役（ACTIVE）→ campaignLocked = true ----------
-      await b31PlaceCard(playerPage, fresh.campaignId, cardId, '批次110战役锁玩家卡')
+      // 用户 2026-12-19：玩家不能自助放卡，由店家拉卡进战役
+      await b31PlaceCard(page, fresh.campaignId, cardId, '店家拉批次110战役锁玩家卡')
       const lockedView = (await apiProbe(playerPage, '/api/characters/' + cardId, 'GET')).body.data || {}
       must(
         lockedView.campaignLocked === true,
@@ -27027,11 +27115,11 @@ await check('批次148：固定物建筑遮挡后方视线（生命归 0 后不�
     )
     await b31Ok(playerPage, `/api/characters/${card.characterId}/enable`, 'POST', undefined, '启用玩家卡')
     await b31Ok(
-      playerPage,
+      page,
       `/api/campaigns/${fresh.campaignId}/characters`,
       'POST',
       { characterId: card.characterId },
-      '玩家卡进团'
+      '店家拉玩家卡进团'
     )
     const readPlayerVision = async () => {
       const resp = await apiProbe(playerPage, `/api/campaigns/${fresh.campaignId}/board`, 'GET')
@@ -30113,6 +30201,317 @@ await check('D184 减少动态效果（prefers-reduced-motion）：跳过位移�
   const errs = pageErrors.slice(before)
   must(errs.length === 0, 'D184 reduced-motion 链路不该有未捕获异常：' + errs.join(' | '))
 })
+
+await check('业务规则书：内容创作菜单下有入口；进页先展示章节目录（名词解释为第一章），点章节才展示正文并可用上一章/下一章翻阅', async () => {
+  // 先回带侧栏的店家页面再恢复会话：ensureShopSession 在令牌仍有效时直接返回（不会离开 /login），
+  // 所以不能先停在 /login 再调它，否则后续找不到侧栏菜单。
+  await page.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+  await ensureShopSession()
+  const before = pageErrors.length
+
+  const menuText = await menuTextOf(page)
+  must(menuText.includes('内容创作'), '侧栏应保留「内容创作」分组标题')
+  must(menuText.includes('业务规则书'), '内容创作菜单下缺少「业务规则书」入口')
+  await clickMenuItem(page, '业务规则书')
+  await page.waitForURL((u) => u.pathname === '/rule-book', { timeout: 15000 })
+  await page.locator('[data-testid="rulebook-toc"]').waitFor({ state: 'visible', timeout: 15000 })
+
+  // 进页先展示目录，不自动打开任何章节
+  must((await page.locator('[data-testid="rulebook-welcome"]').isVisible()) === true, '进入规则书应先显示欢迎/阅读提示')
+  must((await page.locator('[data-testid="rulebook-article"]').count()) === 0, '点击章节之前不得显示正文')
+  const volumes = page.locator('[data-testid="rulebook-volume"]')
+  const volumeCount = await volumes.count()
+  must(volumeCount >= 8, `规则书目录应至少 8 卷，实际 ${volumeCount}`)
+  const volumeTitles = []
+  for (let i = 0; i < volumeCount; i += 1) {
+    volumeTitles.push(String((await volumes.nth(i).locator('.rb-volume-title').textContent()) ?? '').trim())
+  }
+  must(volumeTitles[0].includes('第一卷') && volumeTitles[0].includes('总则'), `第一卷应为总则：实际 ${volumeTitles[0]}`)
+  must(volumeTitles.some((t) => t.includes('天赋与技能')), '目录应包含「天赋与技能」卷：' + volumeTitles.join(' | '))
+  const links = page.locator('[data-testid="rulebook-chapter-link"]')
+  const linkCount = await links.count()
+  must(linkCount >= 25, `规则书目录应成册（至少 25 章），实际 ${linkCount}`)
+  const firstLink = links.first()
+  const firstId = await firstLink.getAttribute('data-chapter-id')
+  must(!!firstId, '目录章节点缺少 data-chapter-id')
+  const firstText = String((await firstLink.textContent()) ?? '').replace(/\s+/g, ' ').trim()
+  must(firstText.includes('第一章') && firstText.includes('名词解释'), `第一卷第一章应为「名词解释」：实际 ${firstText}`)
+
+  // 点第一章 → 右侧出现正文
+  await firstLink.click()
+  await page.locator('[data-testid="rulebook-article"]').waitFor({ state: 'visible', timeout: 15000 })
+  const title = String((await page.locator('[data-testid="rulebook-article-title"]').textContent()) ?? '').trim()
+  must(title === '名词解释', `正文标题应为「名词解释」，实际「${title}」`)
+  const content = String(await page.locator('[data-testid="rulebook-article-content"]').innerText())
+  must(content.length >= 300, `名词解释正文应有实质内容，实际仅 ${content.length} 字`)
+  must(content.includes('剧本') && content.includes('战役') && content.includes('角色卡'), '名词解释正文应至少解释剧本/战役/角色卡等术语')
+  must((await page.locator('[data-testid="rulebook-article-content"] li').count()) >= 10, '名词解释的条目应由 Markdown 子集渲染为列表项 li')
+  must((await page.locator('[data-testid="rulebook-article-content"] strong').count()) >= 10, '名词解释的术语名应渲染为加粗 strong')
+  must((await page.locator('[data-testid="rulebook-prev"]').isDisabled()) === true, '第一章的「上一章」应禁用')
+
+  // 下一章 → 标题变化，上一章恢复可点；再点上一章回到名词解释
+  const nextBtn = page.locator('[data-testid="rulebook-next"]')
+  must(!(await nextBtn.isDisabled()), '第一章的「下一章」应可点')
+  const nextName = String((await nextBtn.textContent()) ?? '')
+  await nextBtn.click()
+  await page.waitForFunction(
+    (old) => {
+      const el = document.querySelector('[data-testid="rulebook-article-title"]')
+      return !!el && (el.textContent ?? '').trim() !== old
+    },
+    title,
+    { timeout: 15000 }
+  )
+  const title2 = String((await page.locator('[data-testid="rulebook-article-title"]').textContent()) ?? '').trim()
+  must(nextName.includes(title2), `下一章按钮应预告下一章标题「${title2}」：实际按钮 ${nextName}`)
+  must(!(await page.locator('[data-testid="rulebook-prev"]').isDisabled()), '第二章的「上一章」应可点')
+  await page.locator('[data-testid="rulebook-prev"]').click()
+  await page.waitForFunction(
+    (want) => {
+      const el = document.querySelector('[data-testid="rulebook-article-title"]')
+      return !!el && (el.textContent ?? '').trim() === want
+    },
+    '名词解释',
+    { timeout: 15000 }
+  )
+  await page.screenshot({ path: path.join(OUT, 'rulebook-01-read.png') })
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, '规则书阅读链路不该有未捕获异常：' + errs.join(' | '))
+})
+
+await check('业务规则书：模糊查询命中标题子串 → 显示条数与高亮片段 → 点结果打开该章；多词 AND 无结果给空态；清空回到目录', async () => {
+  const before = pageErrors.length
+  await page.locator('[data-testid="rulebook-search-input"]').fill('名词')
+  await page.locator('[data-testid="rulebook-search-button"]').click()
+  await page.locator('[data-testid="rulebook-search-results"]').waitFor({ state: 'visible', timeout: 15000 })
+
+  const totalText = String((await page.locator('[data-testid="rulebook-search-total"]').textContent()) ?? '')
+  const totalMatch = /共 (\d+) 条/.exec(totalText)
+  must(!!totalMatch && Number(totalMatch[1]) >= 1, '搜索结果应显示命中条数：' + totalText)
+  const hits = page.locator('[data-testid="rulebook-search-hit"]')
+  const hitCount = await hits.count()
+  must(hitCount === Number(totalMatch[1]), `结果条数应等于命中数：标题=${totalMatch[1]}，实际条目=${hitCount}`)
+  must(hitCount >= 1, '模糊查询「名词」应至少命中标题为名词解释的章节')
+  const firstHit = hits.first()
+  const firstHitText = String((await firstHit.textContent()) ?? '').replace(/\s+/g, ' ')
+  must(firstHitText.includes('名词解释') && firstHitText.includes('标题命中'), '首条命中应标出标题命中（名词解释）：' + firstHitText.slice(0, 120))
+  must((await page.locator('[data-testid="rulebook-toc"]').count()) === 0, '搜索结果态下不应同时显示目录')
+
+  // 点搜索结果 → 右侧打开整章正文，搜索结果保留
+  const hitId = await firstHit.getAttribute('data-chapter-id')
+  must(!!hitId, '搜索命中的章节点缺少 data-chapter-id')
+  await firstHit.click()
+  await page.locator('[data-testid="rulebook-article"]').waitFor({ state: 'visible', timeout: 15000 })
+  const hitArticleId = await page.locator('[data-testid="rulebook-search-hit"].active').first().getAttribute('data-chapter-id')
+  must(hitArticleId === hitId, '搜索结果里的当前章应处于选中态')
+  const hitTitle = String((await page.locator('[data-testid="rulebook-article-title"]').textContent()) ?? '').trim()
+  must(hitTitle === '名词解释', '点搜索结果应打开对应章节（名词解释）：实际 ' + hitTitle)
+  must((await page.locator('[data-testid="rulebook-article-content"]').innerText()).includes('剧本'), '从搜索结果打开的章节应带完整正文')
+
+  // 正文子串模糊查询：玩家（只出现在正文、不在任何章标题里）→ 有命中且片段里关键词被 mark 高亮
+  await page.locator('[data-testid="rulebook-search-input"]').fill('玩家')
+  await page.locator('[data-testid="rulebook-search-button"]').click()
+  await page.locator('[data-testid="rulebook-search-results"]').waitFor({ state: 'visible', timeout: 15000 })
+  await page.waitForFunction(
+    () =>
+      Array.from(document.querySelectorAll('[data-testid="rulebook-search-hit"] mark')).some(
+        (m) => (m.textContent ?? '') === '玩家'
+      ),
+    undefined,
+    { timeout: 15000 }
+  )
+  const bodyTotalText = String((await page.locator('[data-testid="rulebook-search-total"]').textContent()) ?? '')
+  const bodyTotalMatch = /共 (\d+) 条/.exec(bodyTotalText)
+  must(!!bodyTotalMatch && Number(bodyTotalMatch[1]) >= 1, '正文子串查询「玩家」应显示命中条数：' + bodyTotalText)
+  const bodyHits = page.locator('[data-testid="rulebook-search-hit"]')
+  const bodyHitCount = await bodyHits.count()
+  must(bodyHitCount === Number(bodyTotalMatch[1]), `结果条数应等于命中数：标题=${bodyTotalMatch[1]}，实际条目=${bodyHitCount}`)
+  const bodyFirst = bodyHits.first()
+  must((await bodyFirst.locator('mark').count()) >= 1, '正文命中条目的上下文片段里应有高亮 mark')
+  const bodyFirstMark = String((await bodyFirst.locator('mark').first().textContent()) ?? '')
+  must(bodyFirstMark === '玩家', `高亮文字应为「玩家」：实际「${bodyFirstMark}」`)
+  must((await bodyFirst.getAttribute('data-chapter-id')) === hitId, '正文命中首条应为目录顺序最前的名词解释')
+  await page.screenshot({ path: path.join(OUT, 'rulebook-03-search-hit.png') })
+
+  // 多词 AND：玩家 + 不存在的词 → 0 条空态
+  await page.locator('[data-testid="rulebook-search-input"]').fill('玩家 zzq查无此词')
+  await page.locator('[data-testid="rulebook-search-input"]').press('Enter')
+  await page.locator('[data-testid="rulebook-search-empty"]').waitFor({ state: 'visible', timeout: 15000 })
+  const zeroText = String((await page.locator('[data-testid="rulebook-search-total"]').textContent()) ?? '')
+  must(zeroText.includes('共 0 条'), '多词 AND 无结果时应显示「共 0 条」：' + zeroText)
+  must((await page.locator('[data-testid="rulebook-search-hit"]').count()) === 0, '无结果时不应有命中条目')
+  await page.screenshot({ path: path.join(OUT, 'rulebook-02-search-empty.png') })
+
+  // 清空搜索 → 回到目录（已打开的章节仍在右侧）
+  await page.locator('[data-testid="rulebook-search-clear"]').click()
+  await page.locator('[data-testid="rulebook-toc"]').waitFor({ state: 'visible', timeout: 15000 })
+  must((await page.locator('[data-testid="rulebook-search-results"]').count()) === 0, '清空后不应残留搜索结果')
+  must((await page.locator('[data-testid="rulebook-article"]').count()) === 1, '清空搜索不应关闭已打开的章节')
+  const activeLink = page.locator('[data-testid="rulebook-chapter-link"].active')
+  must((await activeLink.count()) === 1 && (await activeLink.getAttribute('data-chapter-id')) === hitId, '回到目录后当前章应保持高亮')
+  await page.screenshot({ path: path.join(OUT, 'rulebook-04-search-clear.png') })
+  const errs = pageErrors.slice(before)
+  must(errs.length === 0, '规则书模糊查询链路不该有未捕获异常：' + errs.join(' | '))
+})
+
+// =====================================================================================
+// 用户 2026-12-19 六项改动：菜单归组 / 定义与价格分页 / 主持人指定 NPC / 只读查阅 / 仅店家拉卡 / 子面板宽度减半
+// （只读查阅与仅店家拉卡已在 B99 / 批次11 / 批次70 既有判据中更新；这里补菜单、分页、主持人面板与宽度）
+// =====================================================================================
+await check(
+  '用户2026-12-19①②：业务规则书归「运营管理」、NPC角色卡归「内容创作」；物品/技能/天赋/增减益/价格表五页均有分页',
+  async () => {
+    await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    await ensureShopSession()
+    await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="app-menu"]').waitFor({ state: 'visible', timeout: 15000 })
+
+    async function menuItemsOf(title) {
+      const group = page.locator('[data-testid="app-menu"] > .el-sub-menu').filter({ hasText: title }).first()
+      await group.waitFor({ state: 'attached', timeout: 15000 })
+      if (!(await group.evaluate((el) => el.classList.contains('is-opened')))) {
+        await group.locator(':scope > .el-sub-menu__title').click()
+        await group.waitFor({ state: 'visible', timeout: 5000 })
+        await page.waitForFunction(
+          (t) =>
+            Array.from(document.querySelectorAll('[data-testid="app-menu"] > .el-sub-menu.is-opened > .el-sub-menu__title')).some(
+              (e) => (e.textContent ?? '').includes(t)
+            ),
+          title,
+          { timeout: 5000 }
+        )
+      }
+      return (await group.locator('.el-menu-item').allInnerTexts()).map((t) => t.trim())
+    }
+
+    const content = await menuItemsOf('内容创作')
+    must(content.includes('NPC 角色卡'), `NPC 角色卡应在「内容创作」下：实际 ${JSON.stringify(content)}`)
+    must(!content.includes('业务规则书'), `业务规则书不应再在「内容创作」下：实际 ${JSON.stringify(content)}`)
+    const operations = await menuItemsOf('运营管理')
+    must(operations.includes('业务规则书'), `业务规则书应在「运营管理」下：实际 ${JSON.stringify(operations)}`)
+    must(!operations.includes('NPC 角色卡'), `NPC 角色卡不应再在「运营管理」下：实际 ${JSON.stringify(operations)}`)
+    const roles = await menuItemsOf('角色与仓库')
+    must(!roles.includes('NPC 角色卡'), `NPC 角色卡应已移出「角色与仓库」：实际 ${JSON.stringify(roles)}`)
+
+    const pages = [
+      ['/items', 'item-table', 'item-pagination'],
+      ['/skills', 'skill-table', 'skill-pagination'],
+      ['/talents', 'talent-table', 'talent-pagination'],
+      ['/buffs', 'buff-table', 'buff-pagination'],
+      ['/shop-prices', 'shop-price-table', 'shop-price-pagination']
+    ]
+    for (const [url, tableId, pagerId] of pages) {
+      await page.goto(BASE + url, { waitUntil: 'domcontentloaded' })
+      await page.locator(`[data-testid="${tableId}"]`).waitFor({ state: 'visible', timeout: 20000 })
+      const pager = page.locator(`[data-testid="${pagerId}"]`)
+      await pager.waitFor({ state: 'visible', timeout: 15000 })
+      must((await pager.count()) === 1, `${url} 应有且只有一个分页器 ${pagerId}`)
+      const totalText = ((await pager.locator('.el-pagination__total').innerText()) ?? '').trim()
+      const totalMatch = /(\d+)/.exec(totalText)
+      must(!!totalMatch, `${url} 分页器应显示总数：实际「${totalText}」`)
+      const total = Number(totalMatch[1])
+      const rowCount = await page.locator(`[data-testid="${tableId}"] .el-table__row`).count()
+      must(rowCount <= 20, `${url} 默认每页最多 20 行：实际 ${rowCount}`)
+      must(rowCount === Math.min(total, 20), `${url} 首页应显示 min(总数,20) 行：总数 ${total}，实际 ${rowCount}`)
+      if (total > 20) {
+        await pager.locator('.btn-next').click()
+        await page.waitForTimeout(250)
+        const activePage = ((await pager.locator('.el-pager li.is-active').innerText()) ?? '').trim()
+        must(activePage === '2', `${url} 点下一页后应到第 2 页：实际「${activePage}」`)
+        const secondCount = await page.locator(`[data-testid="${tableId}"] .el-table__row`).count()
+        must(secondCount > 0 && secondCount === Math.min(total - 20, 20), `${url} 第 2 页行数不对：总数 ${total}，实际 ${secondCount}`)
+      }
+    }
+  }
+)
+
+await check(
+  '用户2026-12-19③⑥：新版桌面主持人面板可指定/取消指定 NPC 参与行动排序（落库）；行动子面板宽度为原来一半（≤440px）',
+  async () => {
+    await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+    await ensureShopSession()
+    const beforeErrors = pageErrors.length
+    const fresh = await b26CreateScenarioCampaignMap({
+      scenarioName: `用户1219桌面剧本-${RUN}`,
+      chapterName: `用户1219桌面章节-${RUN}`,
+      campaignName: `用户1219桌面团-${RUN}`,
+      mapName: `用户1219桌面图-${RUN}`,
+      rowCount: 3,
+      colCount: 3
+    })
+    must(!!fresh.campaignId, '用户1219桌面战役应创建成功')
+    const npcId = await b31CreateNpc(`用户1219指定NPC-${RUN}`, undefined)
+    const ccId = await b31PlaceCard(page, fresh.campaignId, npcId, '主持人指定测试 NPC')
+    // b31PlaceCard 为历史夹具默认指定参与；本判据先清回未指定再验界面开关
+    await b31Ok(
+      page,
+      `/api/campaigns/${fresh.campaignId}/characters/${ccId}/turn-designation`,
+      'POST',
+      { designated: false },
+      '重置 NPC 行动排序指定为未指定'
+    )
+
+    await page.goto(`${BASE}/campaigns/${fresh.campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="v2-action-dock"]').waitFor({ state: 'visible', timeout: 20000 })
+    const restoreBtn = page.locator('[data-testid="v2-host-restore"]')
+    if (await restoreBtn.isVisible().catch(() => false)) {
+      await restoreBtn.click()
+    }
+    const hostPanel = page.locator('[data-testid="v2-host-panel"]')
+    await hostPanel.waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="v2-host-turn-section"]').waitFor({ state: 'visible', timeout: 15000 })
+    const switchLoc = page.locator(`[data-testid="v2-turn-designated-${ccId}"]`)
+    await switchLoc.waitFor({ state: 'visible', timeout: 15000 })
+    must(
+      !(await switchLoc.evaluate((el) => el.classList.contains('is-checked'))),
+      '主持人指定开关初始应为关闭（未指定）'
+    )
+    await switchLoc.click()
+    let designated = -1
+    for (let i = 0; i < 40; i += 1) {
+      const board = await apiProbe(page, `/api/campaigns/${fresh.campaignId}/board`, 'GET')
+      const row = (board.body?.data?.characters ?? []).find((c) => c.campaignCharacterId === ccId)
+      designated = Number(row?.turnDesignated ?? -1)
+      if (designated === 1) break
+      await page.waitForTimeout(150)
+    }
+    must(designated === 1, `点开主持人指定开关后应落库 turnDesignated=1：实际 ${designated}`)
+    await page.waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel)
+        return !!el && el.classList.contains('is-checked')
+      },
+      `[data-testid="v2-turn-designated-${ccId}"]`,
+      { timeout: 5000 }
+    )
+    await page.locator(`[data-testid="v2-turn-designated-${ccId}"]`).click()
+    let cleared = -1
+    for (let i = 0; i < 40; i += 1) {
+      const board = await apiProbe(page, `/api/campaigns/${fresh.campaignId}/board`, 'GET')
+      const row = (board.body?.data?.characters ?? []).find((c) => c.campaignCharacterId === ccId)
+      cleared = Number(row?.turnDesignated ?? -1)
+      if (cleared === 0) break
+      await page.waitForTimeout(150)
+    }
+    must(cleared === 0, `再次点击后应取消指定（turnDesignated=0）：实际 ${cleared}`)
+
+    // ⑥ 行动子面板宽度：原 880px / 92vw → 现 440px / 46vw
+    await page.locator('[data-testid="v2-dock-tab-state"]').click()
+    const floatBody = page.locator('.v2-dock-body.is-floating')
+    await floatBody.waitFor({ state: 'visible', timeout: 15000 })
+    const box = await floatBody.boundingBox()
+    const expected = await page.evaluate(() => Math.min(440, window.innerWidth * 0.46))
+    must(!!box, '行动子面板应可见并能测量宽度')
+    must(
+      Math.abs(box.width - expected) <= 2 && box.width <= 442,
+      `行动子面板宽度应减半为 min(440px, 46vw)=${expected}：实际 ${box.width}`
+    )
+    await page.locator('[data-testid="v2-dock-float-close"]').click()
+    await floatBody.waitFor({ state: 'hidden', timeout: 15000 })
+    const errs = pageErrors.slice(beforeErrors)
+    must(errs.length === 0, '主持人指定 / 子面板宽度链路不应有未捕获异常：' + errs.join(' | '))
+  }
+)
 
 await aiStub.close()
 

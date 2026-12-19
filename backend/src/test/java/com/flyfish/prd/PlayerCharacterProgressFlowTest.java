@@ -220,7 +220,7 @@ class PlayerCharacterProgressFlowTest extends AbstractApiTest {
         World world = newWorld();
         PlayerActor actor = newPlayerActor(world, defaultNumbers());
         // 玩家卡只能由**卡主本人**放进战役（§18.3 R3 / 校验 18），所以加卡用玩家的令牌
-        String cc = addCardOk(actor.token(), world.campaignId(), actor.characterId());
+        String cc = addCardOk(world.token(), world.campaignId(), actor.characterId());
         awardExp(world, world.campaignId(), cc, 100);
 
         assertThat(data(get("/api/characters/" + actor.characterId(), actor.token())).get("campaignLocked"))
@@ -242,7 +242,7 @@ class PlayerCharacterProgressFlowTest extends AbstractApiTest {
     void finishingCampaignUnlocksBothActions() {
         World world = newWorld();
         PlayerActor actor = newPlayerActor(world, defaultNumbers());
-        String cc = addCardOk(actor.token(), world.campaignId(), actor.characterId());
+        String cc = addCardOk(world.token(), world.campaignId(), actor.characterId());
         awardExp(world, world.campaignId(), cc, 100);
 
         assertThat(post("/api/campaigns/" + world.campaignId() + "/finish", null, world.token())
@@ -261,7 +261,7 @@ class PlayerCharacterProgressFlowTest extends AbstractApiTest {
     void otherCardOfSameOwnerInCampaignDoesNotLockThisCard() {
         World world = newWorld();
         PlayerActor actor = newPlayerActor(world, defaultNumbers());
-        addCardOk(actor.token(), world.campaignId(), actor.characterId());
+        addCardOk(world.token(), world.campaignId(), actor.characterId());
 
         String freeCard = newPlayerCard(actor.token(), "自留卡", defaultNumbers());
 
@@ -460,7 +460,7 @@ class PlayerCharacterProgressFlowTest extends AbstractApiTest {
      */
     private void awardExpAndDetach(World world, PlayerActor actor, int amount) {
         // 玩家卡只能由卡主本人放进战役（§18.3 R3 / 校验 18）——夹具也走这条真实路径
-        String cc = addCardOk(actor.token(), world.campaignId(), actor.characterId());
+        String cc = addCardOk(world.token(), world.campaignId(), actor.characterId());
         awardExp(world, world.campaignId(), cc, amount);
         ResponseEntity<Map> deactivated = post("/api/campaigns/" + world.campaignId()
                 + "/characters/" + cc + "/deactivate", null, actor.token());
