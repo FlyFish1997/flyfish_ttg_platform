@@ -2,7 +2,9 @@
 
 前后端分离系统。后端 Spring Boot + Maven + H2（文件模式）；前端 Vue 3 + Vite。
 
-> **当前状态：2026-12-19 用户六项改动（菜单 / 分页 / 行动排序 NPC / 只读查阅 / 仅店家拉卡 / 子面板宽度）**：契约 §165 / 业务规则 §190；待办 D188。改动在工作区（未提交）。
+> **当前状态：2026-12-19 MCP 适配层开放【内容创作】与【定义与价格】全部店家功能**：契约 §166 / 业务规则 §191；待办 D189。改动在工作区（未提交）。工具 **21 → 156 个** = 55 只读 + 23 非破坏性写 + 78 改动既有记录的写：两个菜单 13 个页面下店家可操作的全部动作（剧本 / 独立章节 / 世界观 / 书架 / 分享 / NPC 角色卡含物品·能力·人格·授权·复制 / 地图含格子·落位·格增减益·固定物·站位 / 建筑 / 物品 / 技能 / 天赋 / 增减益 / 价格表 / 图片上传）都已开放为 MCP 工具；全部工具第一行 `assertShopRole()`、身份只取令牌、规则复用既有 Service；REST / 表 / 字段 / 错误码 / 前端零改动。读数：`McpFlowTest` 15 + `McpDomainFlowTest` 4 = **19/19**；真后端 MCP 冒烟 **258 通过 / 0 失败**（`Registered tools: 156`）；全量 `mvn clean test` **1356 / 0 失败 BUILD SUCCESS**（1350 → +6）；`schema --check` 退出码 0（85 / 223 / 1107，无 schema 改动）。详见 [MCP适配层.md](./docs/MCP适配层.md) / [接口契约 §166](./docs/接口契约.md) / [批次189-验证记录](./docs/批次文档/批次189-验证记录.md)。
+>
+> **同日基线：2026-12-19 用户六项改动（菜单 / 分页 / 行动排序 NPC / 只读查阅 / 仅店家拉卡 / 子面板宽度）**：契约 §165 / 业务规则 §190；待办 D188。改动在工作区（未提交）。
 > ① **菜单归组**：「业务规则书」由「内容创作」移到「运营管理」；「NPC 角色卡」由「角色与仓库」移到「内容创作」；权限 / 路由不变。
 > ② **定义与价格分页**：物品、技能、天赋、增减益、价格表五页改为客户端分页（`ListPagination.vue` + `useClientPagination.ts`，默认每页 20，可选 10 / 20 / 50 / 100）；筛选、切换店家、刷新或数据减少后自动回退合法页；后端接口与排序不变。
 > ③ **行动排序 NPC**：只有与至少一名在用玩家角色同处一张本战役启用镜像地图的普通 NPC，或主持人指定参与的普通 NPC 才参与排序；新增列 `T_CAMPAIGN_CHARACTER.turn_designated`（字段 1106 → **1107**，表仍 85）、新端点 `POST /api/campaigns/{campaignId}/characters/{campaignCharacterId}/turn-designation`（店家 / 管理员专属，玩家 40300），主持人面板新增「行动排序 NPC 指定」开关；`BattleService` 两处读侧过滤共用同一 SQL 谓词。
@@ -572,7 +574,7 @@ flyfish_prd/
 │       │   ├── map/                           地图与地图格子（应用层校验第 21、22 条的落点）
 │       │   ├── building/                      建筑 / 落位 / 授权复制（应用层校验第 23–26、28 条的落点）
 │       │   ├── demo/DemoDataSeeder.java        演示数据（仅 app.demo.enabled=true 时生效）
-│       │   ├── mcp/McpTools.java               MCP 适配层：暴露给 AI 客户端的工具（12 只读 + 8 新建）
+│       │   ├── mcp/                            MCP 适配层：暴露给 AI 客户端的 156 个工具（55 只读 + 23 非破坏性写 + 78 改动既有记录的写）
 │       │   ├── mcp/McpCreateTools.java         新建类写工具（8 个 create_*，只新建、不改删）
 │       │   ├── mcp/McpToolInputs.java          专用入参 record（每个组件显式标 required）
 │       │   ├── config/WebCorsConfig.java      前后端分离的 CORS 白名单
@@ -1091,10 +1093,10 @@ node frontend/e2e/smoke.mjs           # 13 条：登录/错密码/7 个页面无
 - **测试基座抽出来了**（`AbstractApiTest`）：所有端到端测试共用同一个 Spring 上下文，
   内容链那 20 条用例只花 5.8 秒；后面还有四个模块，不必再复制一遍 HTTP 辅助方法
 - **MCP 适配层已接入**（Spring AI 2.0.1 + `spring-ai-starter-mcp-server-webmvc`，协议 `STREAMABLE`，端点 `POST /mcp`）：
-  暴露 **21 个工具**（**13 个只读**：`whoami` + 3 个既有 + 9 个发现；**8 个新建**：`create_scenario` /
+  暴露 **156 个工具**（**55 个只读** + **23 个非破坏性写** + **78 个改动既有记录的写**；2026-12-19 起以【内容创作】与【定义与价格】两个菜单下店家能操作的全部功能为准）；其中 8 个 `create_*`：`create_scenario` /
   `create_scenario_chapter` / `create_map` / `create_building` / `create_npc_character` / `create_item` /
   `create_skill` / `create_talent`），全部是既有 Service 的一层包装，**规则不重写**。
-  **只开放新建，不开放改 / 删 / 启停 / 转让 / 发布 / 上架 / 分享**（2026-11-09 拍板；角色只开 NPC 卡，玩家卡不开）。
+  全部是既有 Service 的一层包装，**规则不重写**（旧的「只开放新建」口径已被 2026-12-19 的 D189 覆盖；角色只开 NPC 线卡，玩家卡不开）。
   官方文档明确这个 starter **自己不提供任何鉴权**（默认"任何能连到端口的客户端都能调用全部工具"），
   所以鉴权由 `SecurityConfig` 兜住——实测**匿名 401**。
   反向验证一条：把 `/mcp` 加进 `permitAll` 名单 → `anonymousCannotReachMcpEndpoint` **红**。

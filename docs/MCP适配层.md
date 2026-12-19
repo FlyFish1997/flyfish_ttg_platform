@@ -3,7 +3,7 @@
 > 让 AI 客户端（Claude Desktop、IDE 里的 agent、自研 MCP 宿主等）调用本系统的业务动作。
 >
 > **本文只写当前版本的口径与用法**，不记开发过程。演进历史见 [`批次文档/`](./批次文档/README.md)。
-> 边界与安全口径的契约正本见 [接口契约.md](./接口契约.md) **§86 / §87**。
+> 边界与安全口径的契约正本见 [接口契约.md](./接口契约.md) **§86 / §87 / §166**。
 
 ## 1. 概况
 
@@ -12,11 +12,16 @@
 | 依赖 | `spring-ai-starter-mcp-server-webmvc`（2.0.1，随 Spring AI BOM） |
 | 传输 | `STREAMABLE`（Streamable HTTP；**不是** SSE，SSE 自 Spring AI 2.0 起已弃用） |
 | 端点 | `POST /mcp` |
-| 工具 | **21 个** = 13 个只读（`whoami` + 3 个既有 + 9 个发现类）+ 8 个新建写入（`create_*`） |
+| 工具 | **156 个** = **55 个只读** + **23 个非破坏性写**（新建 / 复制 / 发放 / 落位 / 上传 / upsert）+ **78 个改动既有记录的写** |
+| 范围 | **2026-12-19 口径（以本次为准）**：【内容创作】与【定义与价格】两个菜单下**店家能操作的全部功能**都已开放为 MCP 工具，含改 / 删 / 启停 / 发布 / 归档 / 转让 / 授权 / 撤回 / 定价 / 发放 / 上传；此前「只开新建」的口径被本次覆盖 |
 | 鉴权 | 必须带令牌：匿名 **401**，伪造令牌 **401**，玩家令牌 **40300**（工具只对店家 / 管理员开放） |
 | 身份 | 一律取**调用者令牌**，不引入服务账号（见第 5 节） |
-| 写能力 | **只有新建**；改 / 删 / 启停 / 转让 / 发布 / 上架 / 分享都不开放（见第 6 节） |
-| 测试 | `McpFlowTest` **13 条**端到端 + `tools/smoke/mcp-handshake.mjs` **18 项**断言（不依赖 SDK） |
+| 测试 | `McpFlowTest` **15 条** + `McpDomainFlowTest` **4 条**端到端；`tools/smoke/mcp-handshake.mjs` **258 项**断言（不依赖 SDK，真后端实跑） |
+
+**为什么范围这么大**：用户 2026-12-19 拍板「把【内容创作】和【定义与价格】菜单下的所有店家能操作的功能都开放成 MCP」。
+所以 MCP 现在不再只是「发现 + 新建」——页面上店家点得到的每个动作都有同名工具（命名与映射见第 3 节）。
+**同一道边界不变**：MCP 只是既有 Service 的又一层入口，权限、归属、可见性、状态机、全部业务校验都由 Service 判定，
+MCP 层不重写规则、不借用服务账号、不接受请求体里的 `creatorId` / `ownerId` / `userId`（业务目标如 `toUserId` / `shopId` 除外）。
 
 ## 2. 依赖与版本
 
@@ -35,170 +40,299 @@
 </dependency>
 ```
 
-**为什么是 webmvc 版**：本项目是 Spring MVC，不是 WebFlux。
+**为什么是 webmvc 版**：本项目是 Spring MVC，不是 WebFlux。**为什么是 `STREAMABLE`**：SSE 自 2.0.0 起弃用；
+STATELESS 在 WebMVC 下不支持回问客户端（elicitation / sampling）。Spring AI 2.0.x 支持 Boot 4.0.x / 4.1.x（本项目 4.1.1）。
 
-**为什么是 `STREAMABLE`**：SSE 自 2.0.0 起弃用；`STATELESS` 在 WebMVC 下虽然也有，但**不支持回问客户端**
-（elicitation / sampling），将来要用就换不回来。
+## 3. 暴露了哪些工具（156 个）
 
-**版本配套**：Spring AI 2.0.x 支持 Spring Boot 4.0.x / 4.1.x，本项目 Boot **4.1.1**。
-依赖树里所有 `org.springframework:*` 只有一个版本（7.0.9）、所有 `org.springframework.boot:*` 只有 4.1.1，
-MCP SDK 用 Jackson 3（`mcp-json-jackson3`），与 Boot 4 自带的一致。
+**入参形态**只有两种：
 
-## 3. 暴露了哪些工具
+- **`input` 形态**：工具只收一个专用入参 record，`arguments` 写成 `{"input": {...}}`。所有 `create_*` / `update_*`、
+  带嵌套数组或可选字段的写操作（如 `save_scenario_forbidden`、`upsert_map_cells`、`set_shop_price`、`upload_image`）都用这种。
+- **扁平形态**：纯标量参数（无参、单个 id、或几个动作参数），`arguments` 直接写 `{"scenarioId":"..."}`。
+  个别可选标量（如 `leave_map` 的 `mapId`、`unequip_npc_item` 的 `confirm`）在同一层标 `required=false`。
 
-**21 个，分四组**：1 个身份自检（whoami）→ 3 个既有只读 → 9 个发现类只读（让客户端先拿到建内容要用的 id）→ 8 个新建写入。
+每张表里「形态」列标 `input` 的即 `{"input":{…}}`，标 `扁平` 的把列出的参数键直接放在 `arguments` 顶层。
 
-### 3.1 身份自检（1 个）
+### 3.1 内容创作 — 剧本（20 个）
 
-| 工具 | 参数 | 说明 |
+| 工具 | 形态 | 说明 |
 |---|---|---|
-| `whoami` | 无 | 返回当前令牌所属账号：`userId` / `nickname` / `userType`。建议客户端连接后先调一次 |
+| `list_my_scenarios` | 扁平（无参） | 当前身份创建的剧本（含状态） |
+| `get_scenario` | 扁平 `scenarioId` | 剧本详情（可见性同 REST：拥有者看全部，其他人只看到已发布） |
+| `create_scenario` | input：`scenarioName` 必填；`scenarioSummary` / `worldviewId` / `coverUrl` 可选 | 新建剧本（草稿） |
+| `update_scenario` | input：`scenarioId` 必填；`scenarioName` / `scenarioSummary` / `coverUrl` 可选 | **部分更新**：`null`/不传 = 不改；`coverUrl=""` = 清空自定义封面回默认 |
+| `publish_scenario` | 扁平 `scenarioId` | 草稿 → 已发布（要求下属章节都已发布） |
+| `unpublish_scenario` | 扁平 `scenarioId` | 已发布 → 草稿 |
+| `archive_scenario` | 扁平 `scenarioId` | 已发布 → 已归档 |
+| `unarchive_scenario` | 扁平 `scenarioId` | 已归档 → 已发布 |
+| `transfer_scenario` | 扁平 `scenarioId`、`toUserId` | 转让已发布剧本（章节一并跟随；接收方须为店家） |
+| `set_scenario_worldview` | 扁平 `scenarioId`、`worldviewId`（可为 null/不传 = 解挂） | 挂载 / 换挂 / 解挂世界观（首次发布后冻结） |
+| `get_scenario_worldview` | 扁平 `scenarioId` | 剧本世界观区（`source` = `NONE` / `LIVE` / `SNAPSHOT`） |
+| `get_scenario_forbidden` | 扁平 `scenarioId` | 三份禁用清单（技能 / 天赋 / 物品，带定义视图） |
+| `list_scenario_forbidden_candidates` | 扁平 `scenarioId`、`forbiddenType`（`SKILL` / `TALENT` / `ITEM`） | 可加入清单的候选定义（服务端已按候选范围过滤） |
+| `save_scenario_forbidden` | input：`scenarioId`、`talentIds`、`skillIds`、`itemIds` **四项均必填** | **整体替换**三份清单；清空某列必须显式传 `[]` |
+| `list_scenario_shares` | 扁平 `scenarioId` | 该剧本的分享记录（含已撤回） |
+| `share_scenario` | 扁平 `scenarioId`、`toUserId` | 分享给同组店家 |
+| `revoke_scenario_share` | 扁平 `scenarioId`、`shareId` | 撤回分享 |
+| `list_shares_to_me` | 扁平（无参） | 别人分享给我的剧本 |
+| `create_scenario_chapter` | input：`scenarioId`、`chapterNo`、`chapterName` 必填；`chapterContent` 可选 | 在自有剧本下新建章节 |
+| `list_scenario_chapters` | 扁平 `scenarioId` | 某剧本下的章节（不含正文，只有摘要） |
 
-**为什么需要它**：OAuth 授权时身份由**浏览器里登录的账号**决定（协议里没有「选择店家」这一步），
-客户端自己看不见是哪个账号。没有这个工具，客户端只能从 `list_my_*` 返回的内容反推身份，容易把
-「当前授权账号」报错——尤其在**同一台机器给多个店家轮流授权**时（客户端按 server URL 存凭据，
-后授权会覆盖前授权）。
+### 3.2 内容创作 — 独立章节（9 个）
 
-只回三个字段：登录名与令牌原文不出 MCP（登录名属于账号凭据，MCP 侧没有理由外带）。
-玩家令牌调它同样得到 `40300`（与其他工具同一道闸门）。
-
-### 3.2 既有只读（3 个）
-
-| 工具 | 参数 | 说明 |
+| 工具 | 形态 | 说明 |
 |---|---|---|
-| `list_my_scenarios` | 无 | 当前身份创建的剧本（含状态） |
-| `list_scenario_chapters` | `scenarioId` | 某剧本下的章节（**不含正文**） |
-| `list_shelvable_scenarios` | 无 | 我能上架的剧本 = 自己创作的 ∪ 别人分享给我的 |
+| `create_standalone_chapter` | input：`chapterName` 必填；`chapterContent` 可选 | 新建独立章节（未挂剧本） |
+| `list_my_standalone_chapters` | 扁平（无参） | 我创建的、未挂载的独立章节 |
+| `get_chapter` | 扁平 `chapterId` | 章节详情（含正文） |
+| `update_chapter` | input：`chapterId` 必填；`chapterName` / `chapterContent` 可选 | 部分更新（`null` = 不改） |
+| `attach_chapter` | input：`chapterId`、`scenarioId`、`chapterNo` 均必填 | 把独立章节挂到自有剧本 |
+| `detach_chapter` | 扁平 `chapterId` | 摘成独立章节（已发布 / 已归档的剧本不允许摘） |
+| `publish_chapter` | 扁平 `chapterId` | 草稿 → 已发布 |
+| `unpublish_chapter` | 扁平 `chapterId` | 已发布 → 草稿 |
+| `transfer_chapter` | 扁平 `chapterId`、`toUserId` | 单独转让**已发布的独立章节** |
 
-### 3.3 发现类只读（9 个）
+### 3.3 内容创作 — 世界观（12 个）
 
-`create_*` 依赖的 id 都要从这里拿：建章节要 `scenarioId`、建地图要 `chapterId`、建 NPC 要 `raceId`。
-
-| 工具 | 参数 | 说明 |
+| 工具 | 形态 | 说明 |
 |---|---|---|
-| `list_my_maps` | 无 | 当前身份创建的地图 |
-| `list_my_buildings` | 无 | 当前身份创建的建筑 |
-| `list_my_npc_characters` | 无 | 当前身份的 **NPC 卡**（不含玩家卡） |
-| `list_items` | `itemType` / `status`（均可选） | 可见的物品定义 |
-| `list_skills` | `status`（可选） | 可见的技能定义 |
-| `list_talents` | `status`（可选） | 可见的天赋定义 |
-| `list_races` | `status`（可选） | 种族定义（含种族值） |
-| `list_professions` | `status`（可选） | 职业定义 |
-| `list_dicts` | `dictType`（可选） | 字典；不传类型返回分组后的全量 |
+| `list_my_worldviews` | 扁平（无参） | 我创建的世界观（含停用） |
+| `list_shared_worldviews` | 扁平（无参） | 有效授权给我的世界观 |
+| `list_attachable_worldviews` | 扁平（无参） | 可挂载候选（我创建的 ∪ 被授权的，仅启用） |
+| `get_worldview` | 扁平 `worldviewId` | 详情（创建者或被授权者） |
+| `create_worldview` | input：`worldviewTitle` 必填；`worldviewContent` / `coverUrl` 可选 | 新建 |
+| `update_worldview` | input：`worldviewId` 必填；`worldviewTitle` / `worldviewContent` / `coverUrl` 可选 | 部分更新；`coverUrl=""` 清空自定义封面 |
+| `enable_worldview` / `disable_worldview` | 扁平 `worldviewId` | 启用 / 停用（幂等） |
+| `list_worldview_shares` | 扁平 `worldviewId` | 授权记录（含已撤回，仅创建者） |
+| `share_worldview` | 扁平 `worldviewId`、`toUserId` | 授权同组店家 |
+| `revoke_worldview_share` | 扁平 `worldviewId`、`shareId` | 撤回授权 |
+| `transfer_worldview` | 扁平 `worldviewId`、`toUserId` | 转让给同组店家（管理员不接、不能发起） |
 
-可见性 / `canManage` / 管理员判定全部按**调用者身份**算，与对应 REST 端点同源
-（`CurrentUser.isShop()`、`Roles.ADMIN.equals(CurrentUser.type())`），这里不另立判据。
+### 3.4 内容创作 — 书架 / 别人分享给我的（9 个）
 
-### 3.4 新建类写入（8 个）
-
-**只新建**：每个工具造一条新记录，没有一个是改既有记录。参数一律不含
-`creatorId` / `userId` / `ownerId` / `status` / `characterKind`——这些由服务端定。
-
-| 工具 | 必填 / 可选 | 说明 |
+| 工具 | 形态 | 说明 |
 |---|---|---|
-| `create_scenario` | `scenarioName` / `scenarioSummary`、`worldviewId`、`coverUrl` | 新建剧本（草稿） |
-| `create_scenario_chapter` | `scenarioId`、`chapterNo`、`chapterName` / `chapterContent` | 在某剧本下新建章节 |
-| `create_map` | `chapterId`、`mapName`、`rowCount`、`colCount`、`mapType` / `effectDesc` | 给某章节新建地图（含格子） |
-| `create_building` | `buildingName`、`cells`（每格 `rowNo`/`colNo`/`cellType` 必填）/ `buildingDesc`、`destructible`、逐格 `passable`/`moveCost`/`effectDesc`/`isEntrance` | 新建建筑形状 |
-| `create_npc_character` | `characterName`、`gender`、`raceId` / `professionId`、`portraitUrl`、`background`、`level`、`professionLevel` 与五项属性 | **只建 NPC 卡**（玩家卡不开放）。批次 97 / 契约 §90.4：`level` 须 ≥ 0；五项属性合计**不得超过**额度 `10 + 5 × max(0, 等级 − 1)`（超出 → `400/40010`）；**无职业（不传 `professionId`）不得传 `professionLevel`**（`400/40000`） |
-| `create_item` | `itemName`、`itemType`、`volume` / 其余 17 项（`armorPart`、`capacity`、`weaponDamage`、`effects`、`buffs` …） | 新建物品定义 |
-| `create_skill` | `skillName`、`skillType`、`skillLevel` / 其余 13 项（`costPointType`、`useRange`、`effects`、`buffs` …） | 新建技能定义 |
-| `create_talent` | `talentName` / 其余 5 项（`talentDesc`、`effectDesc`、`firstStrike`、`iconUrl`、`effects`） | 新建天赋定义（批次 116 / 契约 §108：没有类型 / 等级） |
+| `list_my_bookshelves` | 扁平（无参） | 我的书架 |
+| `get_bookshelf` | 扁平 `bookshelfId` | 书架详情（含上架条目） |
+| `create_bookshelf` | 扁平 `bookshelfName` | 新建书架 |
+| `update_bookshelf` | 扁平 `bookshelfId`、`bookshelfName` | 重命名 |
+| `enable_bookshelf` / `disable_bookshelf` | 扁平 `bookshelfId` | 启用 / 停用（幂等） |
+| `shelve_scenario` | 扁平 `bookshelfId`、`scenarioId` | 上架剧本（仅已发布且我能上架的） |
+| `delist_scenario` | 扁平 `bookshelfId`、`scenarioId` | 下架条目 |
+| `list_shelvable_scenarios` | 扁平（无参） | 我能上架的剧本 = 自创 ∪ 别人分享的（已发布） |
 
-入参用**专用 record**（`McpToolInputs`）而不是业务 DTO，硬约束见第 10 节。
+### 3.5 内容创作 — NPC 角色卡（26 个）
 
-**这一层刻意做得很薄**：每个工具都是既有 Service 的一层包装，权限、可见性、状态机一条都不在这里重写——
-那套规则已有整套自动化测试盯着，在这里再实现一遍就是第二套真源，早晚漂移。
+| 工具 | 形态 | 说明 |
+|---|---|---|
+| `list_my_npc_characters` | 扁平（无参） | 我名下的 NPC 线角色卡（NPC + 固定物建筑模板，不含玩家卡） |
+| `get_npc_character` | 扁平 `characterId` | NPC 卡详情 |
+| `create_npc_character` | input：`characterName` 必填；`gender` / `raceId`（**NPC 必填**，固定物建筑卡可不填）、`characterKind`（缺省 `NPC`，可 `FIXED_BUILDING`）、`professionId`、`portraitUrl`、`portraitLowUrl`、`portraitDeadUrl`、`background`、`level`、`professionLevel`、五项属性可选 | 只建 NPC 线卡（玩家卡不开放）。等级 ≥ 0；属性合计 ≤ 额度 `10 + 5 × max(0, 等级−1)`；无职业不得给职业等级（服务层判） |
+| `update_npc_character` | input：`characterId` 必填；`characterName` / `gender` / `raceId` / `professionId` / `portraitUrl` / `portraitLowUrl` / `portraitDeadUrl` / `background` / `level` / `professionLevel` / 五项属性 均可选 | **只改非空项**；`portraitLowUrl` / `portraitDeadUrl` 传空串清空回默认；数值校验与派生重算在服务层 |
+| `enable_npc_character` / `disable_npc_character` | 扁平 `characterId` | 启用 / 停用 |
+| `transfer_npc_character` | 扁平 `characterId`、`toUserId` | 转让给店家 |
+| `list_copyable_npc_characters` | 扁平（无参） | 被授权给我复制的 NPC（授权 ACTIVE） |
+| `share_npc_character` | 扁平 `characterId`、`toUserId` | 授权同组店家 |
+| `list_npc_shares` | 扁平 `characterId` | 授权记录 |
+| `revoke_npc_share` | 扁平 `characterId`、`shareId` | 撤回授权 |
+| `copy_npc_character` | 扁平 `characterId` | 复制卡（卡主自复制不占授权；被授权者复制后授权置 USED） |
+| `get_npc_items` | 扁平 `characterId` | 持有物品列表 + 汇总 |
+| `add_npc_item` | 扁平 `characterId`、`itemId`、`quantity`（可选，缺省 1） | 加物品（新行散放；先装备背包才能散放非背包物品——服务层判） |
+| `equip_npc_item` | 扁平 `characterId`、`characterItemId`、`equipSlot` | 装备到指定槽 |
+| `unequip_npc_item` | 扁平 `characterId`、`characterItemId`、`confirm`（可选 Boolean，缺省 false） | 卸下回散放；已装备背包且卡上有散放物品时须 `confirm=true` |
+| `remove_npc_item` | 扁平 `characterId`、`characterItemId`、`confirm`（可选） | 移除（状态 REMOVED 并清槽）；确认口径同上 |
+| `get_npc_abilities` | 扁平 `characterId` | 卡上天赋 / 技能面板（含 `characterTalentId` / `characterSkillId`） |
+| `grant_character_talent` | 扁平 `characterId`、`talentId` | 授予天赋（即装配，定义须启用） |
+| `revoke_character_talent` | 扁平 `characterId`、`characterTalentId` | 解除授予（幂等） |
+| `grant_character_skill` | 扁平 `characterId`、`skillId` | 授予技能（即装配，受职业技能槽上限约束） |
+| `revoke_character_skill` | 扁平 `characterId`、`characterSkillId` | 解除授予（幂等，腾出槽位） |
+| `refresh_character_abilities` | 扁平 `characterId` | 刷新同步（按种族 / 职业自带清单补行并授予；MANUAL 行不动） |
+| `get_character_effective_attrs` | 扁平 `characterId` | 有效属性（基础 + 天赋 / 被动技能 / 物品 / 状态） |
+| `get_npc_persona` | 扁平 `characterId` | 读 AI 人格绑定 |
+| `bind_npc_persona` | 扁平 `characterId`、`personaId`（必填 String；**空串 = 解绑**） | 绑定 / 解绑人格（只有 NPC 可绑） |
+
+### 3.6 内容创作 — 地图（21 个）
+
+| 工具 | 形态 | 说明 |
+|---|---|---|
+| `list_my_maps` | 扁平（无参） | 我名下章节的地图元信息 |
+| `create_map` | input：`chapterId`、`mapName`、`rowCount`、`colCount`、`mapType` 必填；`effectDesc` 可选 | 建图（一次性生成 n×m 格） |
+| `get_map` | 扁平 `mapId` | 地图元信息（不含格子） |
+| `update_map` | input：`mapId` 必填；`mapName` / `mapType` / `effectDesc` 可选 | 改属性（尺寸不可改；`null` = 不改） |
+| `delete_map` | 扁平 `mapId` | 物理删除地图并级联清理（格子 / 落位 / 格增减益 / 探索记忆；位置行离场；战役快照不动） |
+| `list_map_cells` | 扁平 `mapId` | 全部格子（含 `mapCellId`） |
+| `upsert_map_cells` | input：`mapId` 必填；`cells` 必填数组，每项 `rowNo` / `colNo` 必填，`cellType` / `passable` / `moveCost` / `effectDesc` 可选 | 批量 upsert 格子，返回 `{updated:N}` |
+| `list_map_characters` | 扁平 `mapId` | 图上角色标记（`status = ON_MAP` 的位置行） |
+| `list_map_cell_buffs` | 扁平 `mapId` | 该图全部格增减益挂靠 |
+| `attach_map_cell_buff` | input：`mapId`、`mapCellId`、`buffId` 必填；`durationRounds` 可选（1~99，缺省取定义值） | 格挂靠增减益（幂等：重复挂靠 = 刷新持续回合） |
+| `remove_map_cell_buff` | 扁平 `mapId`、`mapCellId`、`buffId` | 取消挂靠（对不存在的挂靠幂等成功） |
+| `list_map_buildings` | 扁平 `mapId` | 该图建筑落位列表（含物化格） |
+| `place_map_building` | input：`mapId`、`buildingId`、`originRow`、`originCol` 均必填 | 建筑落位（游戏建筑模板，物化格子） |
+| `remove_map_building` | 扁平 `mapId`、`mapBuildingId` | 撤下落位（让位、露出底色） |
+| `destroy_map_building` | 扁平 `mapId`、`mapBuildingId` | 整栋摧毁（格子降级为废墟） |
+| `ruin_map_building_cell` | input：`mapId`、`mapBuildingId`、`rowNo`、`colNo` 必填；`passable` 可选 Integer（缺省 0） | 逐格变废墟；**`rowNo` / `colNo` 是地图绝对坐标** |
+| `restore_map_building_cell` | input：`mapId`、`mapBuildingId`、`rowNo`、`colNo` 必填 | 逐格恢复（地图绝对坐标） |
+| `restore_map_building` | 扁平 `mapId`、`mapBuildingId` | 整栋复原（只允许 `DESTROYED` 的落位，写操作日志） |
+| `place_fixed_building` | input：`mapId`、`characterId`、`rowNo`、`colNo` 均必填 | 在地图编辑里放置固定物建筑卡（每次调用从模板新建一个实例） |
+| `place_character_on_map` | input：`characterId`、`mapId`、`rowNo`、`colNo` 均必填 | 放置 / 移动角色到地图（自动判定进出建筑） |
+| `leave_map` | 扁平 `characterId`、`mapId`（可选；不传 = 所有地图离场） | 角色离场（状态 `OFF_MAP`，行保留） |
+
+### 3.7 内容创作 — 建筑（14 个）
+
+| 工具 | 形态 | 说明 |
+|---|---|---|
+| `list_my_buildings` | 扁平（无参） | 我创建的、未删除的建筑元信息 |
+| `create_building` | input：`buildingName`、`cells` 必填；`buildingDesc` / `destructible` 可选；每格 `rowNo` / `colNo` / `cellType` 必填，`passable` / `moveCost` / `effectDesc` / `isEntrance` 可选 | 新建建筑形状（服务层校验：至少一个出入口、出入口在边缘且相连可通行格等） |
+| `get_building` | 扁平 `buildingId` | 建筑详情（含逐格） |
+| `update_building` | input：`buildingId` 必填；`buildingName` / `buildingDesc` / `destructible` 可选 | 改属性（形状不可改；`null` = 不改） |
+| `enable_building` / `disable_building` | 扁平 `buildingId` | 启用 / 停用（幂等） |
+| `transfer_building` | 扁平 `buildingId`、`toUserId` | 转让给店家 |
+| `list_copyable_buildings` | 扁平（无参） | 被授权给我复制的建筑（含 `shareId`） |
+| `share_building` | 扁平 `buildingId`、`toUserId` | 授权同组店家复制（持久授权） |
+| `list_building_shares` | 扁平 `buildingId` | 授权记录 |
+| `revoke_building_share` | 扁平 `buildingId`、`shareId` | 作者撤回授权 |
+| `abandon_building_share` | 扁平 `buildingId`、`shareId` | 被授权者放弃授权（已复制副本不受影响） |
+| `copy_building` | 扁平 `buildingId` | 复制成自己的新建筑（须有有效授权） |
+| `delete_building` | 扁平 `buildingId` | 删除（状态 `DELETED`；有生效落位时被拒 `40907`） |
+
+### 3.8 定义与价格 — 物品定义（6 个）
+
+| 工具 | 形态 | 说明 |
+|---|---|---|
+| `list_items` | 扁平 `itemType`（可选）、`status`（可选 `ENABLED` / `DISABLED`） | 可见的物品定义（含 effects / buffs） |
+| `get_item` | 扁平 `itemId` | 物品详情（任意状态可读） |
+| `create_item` | input：`itemName`、`itemType`、`volume` 必填；`armorPart`、`capacity`、`itemDesc`、`effectDesc`、`healAmount`、`weaponDamage`、`handHoldMode`、`stackable`、`isCurrency`、`firstStrike`、`reviveEffect`、`attackRange`、`useRange`、`effectRange`、`iconUrl`、`effects[{attrCode,numValue}]`、`buffs[{buffId,durationRounds,targetType,timingType}]` 可选 | 新建物品（恒启用，创建者 = 当前身份） |
+| `update_item` | input：`itemId` 必填 + 与 `create_item` 相同的全部字段 | **整体替换**（PUT）：先 `get_item` 读当前完整值再提交完整期望状态；未传的可选字段会被清空 |
+| `enable_item` / `disable_item` | 扁平 `itemId` | 启用 / 停用（幂等；店家只能动自己创建的，管理员不限） |
+
+### 3.9 定义与价格 — 技能（11 个）
+
+| 工具 | 形态 | 说明 |
+|---|---|---|
+| `list_skills` | 扁平 `status`（可选） | 可见的技能定义 |
+| `get_skill` | 扁平 `skillId` | 技能详情 |
+| `create_skill` | input：`skillName`、`skillType` 必填；`damageValue`、`skillDesc`、`effectDesc`、`costDesc`、`costs[{costType,costAmount,amountMode,itemId,itemType}]`、`buffDurationRounds`、`firstStrike`、`reviveEffect`、`useRange`、`effectRange`、`iconUrl`、`effects[{attrCode,numValue}]`、`buffs[{buffId,durationRounds,targetType}]`、`rangeType`（`SINGLE` / `AREA`，缺省按 effectRange 推断）、`cooldownRounds`（0~99，缺省 0）可选 | 新建技能（恒启用） |
+| `update_skill` | input：`skillId` 必填 + 与 `create_skill` 相同的全部字段（含 `rangeType`、`cooldownRounds`） | **整体替换**：先 `get_skill` 再提交完整状态 |
+| `enable_skill` / `disable_skill` | 扁平 `skillId` | 启用 / 停用（幂等） |
+| `grant_skill_to_players` | 扁平 `skillId`、`playerIds`（List<String>，1~200） | 把技能发放给玩家 → 落入玩家的「我已拥有」PENDING 凭据（不直接装卡、不扣货币；店家只能发给同组玩家） |
+| `list_skill_prices` | 扁平 `skillId` | 该技能的全部价格行（含下架） |
+| `set_skill_price` | input：`skillId`、`currencyItemId`、`price` 均必填（price 1..999999） | upsert 定价并置 `ENABLED` |
+| `enable_skill_price` / `disable_skill_price` | 扁平 `skillId`、`currencyItemId` | 上架 / 下架价格行（幂等；不物理删除） |
+
+### 3.10 定义与价格 — 天赋（11 个）
+
+| 工具 | 形态 | 说明 |
+|---|---|---|
+| `list_talents` | 扁平 `status`（可选） | 可见的天赋定义 |
+| `get_talent` | 扁平 `talentId` | 天赋详情 |
+| `create_talent` | input：`talentName` 必填；`talentDesc`、`effectDesc`、`firstStrike`、`iconUrl`、`effects[{attrCode,numValue}]` 可选 | 新建天赋（没有类型 / 等级 / 增减益行） |
+| `update_talent` | input：`talentId`、`talentName` 必填；`talentDesc` / `effectDesc` / `firstStrike` / `iconUrl` / `effects` 可选 | **整体替换**：未传的可选字段会被清空 / 回默认 |
+| `enable_talent` / `disable_talent` | 扁平 `talentId` | 启用 / 停用（幂等） |
+| `grant_talent_to_players` | 扁平 `talentId`、`playerIds`（List<String>，1~200） | 把天赋发放给玩家（同技能的发放口径） |
+| `list_talent_prices` | 扁平 `talentId` | 该天赋的全部价格行 |
+| `set_talent_price` | input：`talentId`、`currencyItemId`、`price` 均必填 | upsert 定价并置 `ENABLED` |
+| `enable_talent_price` / `disable_talent_price` | 扁平 `talentId`、`currencyItemId` | 上架 / 下架价格行 |
+
+### 3.11 定义与价格 — 增减益（6 个）
+
+| 工具 | 形态 | 说明 |
+|---|---|---|
+| `list_buffs` | 扁平 `status`（可选 `ENABLED` / `DISABLED`；缺省只出启用项） | 可见的增减益定义（含 effects） |
+| `get_buff` | 扁平 `buffId` | 增减益详情 |
+| `create_buff` | input：`buffName`、`buffCategory`、`effects` 必填；`buffDesc`、`durationRounds`（1~99，缺省 1）、`effectDesc`、`affectBuilding` 可选；`effects` 每项 `effectTarget`、`effectValue` 必填、`attrCode` 可选（`ATTR` 目标必填） | 新建增减益（恒启用） |
+| `update_buff` | input：`buffId` 必填 + 与 `create_buff` 相同字段 | **整体替换**（effects 先删后插）；先 `get_buff` 再提交完整状态 |
+| `enable_buff` / `disable_buff` | 扁平 `buffId` | 启用 / 停用（幂等） |
+
+### 3.12 定义与价格 — 价格表（3 个）
+
+| 工具 | 形态 | 说明 |
+|---|---|---|
+| `list_shop_prices` | 扁平 `shopId`（可选） | 该店家的全部店铺价格行。不传 / 空白 = 当前登录账号自己的店；管理员可传任意 SHOP 的 userId（目标非 SHOP → `40000`）；店家查别人的店 → `40302` |
+| `set_shop_price` | input：`shopId`（可选，同上缺省 = 自己的店）、`itemId`、`currencyItemId`、`price`（1..999999）均其他必填 | upsert 一条价（改价即覆盖、无删除）。物品须启用、货币须 `isCurrency=1`（服务层判）；店家只能改自己（`40302`） |
+| `list_pricing_shops` | 扁平（无参） | **仅管理员**：列出可代定价的 SHOP 账号（与价格表页「选择店家」下拉同源 `GET /api/admin/users?userType=SHOP`）；普通店家调用 → `40300` |
+
+### 3.13 通用 / 只读辅助 / 上传（8 个）
+
+| 工具 | 形态 | 说明 |
+|---|---|---|
+| `whoami` | 扁平（无参） | 当前令牌账号：`userId` / `nickname` / `userType`（不回登录名与令牌）。建议连接后先调 |
+| `list_races` | 扁平 `status`（可选） | 种族定义（含种族值），建 NPC 取 `raceId` |
+| `list_professions` | 扁平 `status`（可选） | 职业定义，建 NPC 取 `professionId` |
+| `list_race_attrs` | 扁平（无参） | 各种族五项数值（建卡表单的「种族值」） |
+| `list_dicts` | 扁平 `dictType`（可选） | 字典码值；不传返回全部分组，传则返回该类型数组 |
+| `list_shop_players` | 扁平（无参） | 本组玩家名单（发放技能 / 天赋弹窗的玩家下拉） |
+| `list_cell_type_stamina` | 扁平（无参） | 格类型体力表（地图编辑页显示用） |
+| `upload_image` | input：`fileName`、`contentBase64` 均必填 | 上传图片到 `/api/assets/uploads/<fileId>` 并返回 `{url}`；支持 PNG / JPEG / WebP、≤2MB（与 `POST /api/assets/images` 同一套 `AssetStorage.store` 校验；Base64 可带 `data:image/png;base64,` 前缀）。上传后的 URL 可填进 `coverUrl` / `portraitUrl` / `portraitLowUrl` / `portraitDeadUrl` / `iconUrl` |
+
+**可见性 / `canManage` / 管理员判定全部按调用者身份算**，与对应 REST 端点同源（`CurrentUser.isShop()`、`Roles.ADMIN.equals(CurrentUser.type())`），这里不另立判据。
+`list_pricing_shops` 是唯一带「仅管理员」附加闸门的工具（REST 同端点就是 `hasRole('ADMIN')`），普通店家调用得到 `40300`。
 
 ## 4. 鉴权
 
 ### 4.1 starter 自己不鉴权
 
-**【文档】** Spring AI 官方原文：
-
-> The starters **do not apply any authentication or authorization on their own**...
-> With the default configuration the MCP endpoint (`POST /mcp` by default) **accepts all requests**,
-> allowing any network-accessible client to enumerate and invoke your registered tools.
-
-也就是：光加依赖，等于把业务动作无鉴权地敞开。
+**【文档】** Spring AI 官方原文：The starters **do not apply any authentication or authorization on their own**...
+With the default configuration the MCP endpoint (`POST /mcp` by default) **accepts all requests**。
 
 ### 4.2 本项目怎么兜住的
 
-`SecurityConfig` 里 `anyRequest().authenticated()` 本来就覆盖 `/mcp`，另外显式写了一行：
-
-```java
-.requestMatchers("/mcp", "/mcp/**").authenticated()
-```
-
-它是**冗余**的，写出来是为了让这条边界显式、能被测试盯住、也不会被人误加进 `permitAll` 名单。
+`SecurityConfig` 的 `anyRequest().authenticated()` 本来就覆盖 `/mcp`，另外显式写了 `.requestMatchers("/mcp", "/mcp/**").authenticated()`。
+它是冗余的，写出来是为了让这条边界显式、能被测试盯住、也不会被人误加进 `permitAll` 名单。
 
 | 场景 | 结果 |
 |---|---|
 | 匿名 `initialize` | **HTTP 401**（项目统一包装 `{"code":40100,...}`） |
 | 伪造令牌 | **HTTP 401**（走 Spring Security 验签，MCP 层没有另开一条路） |
-| 玩家令牌调任何工具 | `isError=true` + 文案含 `40300`（工具第一行 `assertShopRole()`） |
-
-⚠️ **一个反直觉的点**：把 `/mcp` 改成 `permitAll`，**伪造令牌仍然会被拒**（资源服务器过滤器先拦），
-但**匿名就进去了**。所以「伪造令牌被拒」这条测试照不到这个回归，必须有一条专门的匿名测试
-（`McpFlowTest.anonymousCannotReachMcpEndpoint`）。
+| 玩家令牌调任何工具 | `isError=true` + 文案含 `40300`（**全部 156 个工具第一行 `assertShopRole()`**；`McpFlowTest.playerTokenIsRejectedByEveryRegisteredTool` 按 `tools/list` + inputSchema 生成占位参数逐个真调） |
 
 ### 4.3 上线前还要补的
 
 | 事项 | 状态 |
 |---|---|
 | MCP 端点只在内网 / 反代白名单后面 | **未做** |
-| 工具调用的审计日志 | **未做**（只有业务日志） |
+| 工具调用的审计日志 | **未做**（只有业务日志；各业务的写操作留痕沿用 Service 既有逻辑） |
 | 按令牌限流 | **未做** |
 | 客户端来源校验 | **未做** |
 
 ## 5. 身份模型：以调用者令牌行事
 
 工具里取身份用 `CurrentUser`，读的是 Spring Security 上下文——也就是调用方在 `/mcp` 上出示的那张令牌。
-权限规则与 REST 完全一致：玩家调 `list_shelvable_scenarios` 拿不到东西，调 `list_my_scenarios` 只看得到自己的。
-
-**刻意不引入服务账号**：用高权限身份代跑等于在业务规则旁边开一条后门，
+权限规则与 REST 完全一致。**刻意不引入服务账号**：用高权限身份代跑等于在业务规则旁边开一条后门，
 而这条后门正是 MCP 最容易出的问题——**AI 客户端能做的事比调用者本人多**。
 
 ### 5.1 线程模型约束
 
 在 `protocol=STREAMABLE` + `type=SYNC` + Servlet 线程模型下，`SecurityContextHolder` 会传播到工具调用线程，
-`CurrentUser.id()` 直接可用，不需要 `TransportContextExtractor`。
+`CurrentUser.id()` 直接可用，不需要 `TransportContextExtractor`。换成 `type=ASYNC`、WebFlux 或别的传输方式后**必须重测**。
 
-⚠️ **这条结论有作用域**：换成 `type=ASYNC`、WebFlux 或别的传输方式后**必须重测**——
-线程模型变了可能就拿不到。重测方法是 `node tools/smoke/mcp-handshake.mjs`。
+## 6. 写操作开放口径（2026-12-19 起，以本次为准）
 
-## 6. 写操作开放到什么程度
+**开放范围 =【内容创作】与【定义与价格】两个菜单下店家能操作的全部功能**，共 156 个工具：
 
-**开放范围：只有「新建」8 项**（`create_scenario` / `create_scenario_chapter` / `create_map` /
-`create_building` / `create_npc_character` / `create_item` / `create_skill` / `create_talent`）。
-角色只开 NPC 卡，玩家卡不开放。**其余写操作一律不开放。**
+| 分类 | 数量 | 标注 |
+|---|---|---|
+| 只读 | 55 | `readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false` |
+| 非破坏性写（新建 / 复制 / 发放 / 落位 / 上传 / upsert） | 23 | `readOnlyHint=false, destructiveHint=false`（新建类 `idempotentHint=false`） |
+| 改动既有记录的写（改 / 删 / 启停 / 发布 / 归档 / 转让 / 授权 / 撤回 / 定价 / 绑定 / 结算动作） | 78 | `readOnlyHint=false, destructiveHint=true`（幂等性按各 Service 语义如实标注） |
 
-### 6.1 为什么只开「新建」
+**与旧口径的关系**：批次 89 的「只开放新建 8 项，改 / 删 / 启停 / 转让 / 发布 / 上架 / 分享一律不开放」已被本次用户指令覆盖；
+旧 21 个工具名全部保留（`create_*` 的入参有同步扩展：`create_npc_character` 增 `characterKind` / `portraitLowUrl` / `portraitDeadUrl`，
+`create_skill` 增 `rangeType` / `cooldownRounds`），并新增 135 个工具。
 
-新建是**追加语义**：写成功只多一条新记录，不改动任何既有内容，最坏结果是多出一条垃圾数据——人可以删掉。
-它不会让 AI 撤销不了什么，也不会让别人的东西变样。加上入参里没有 `status` / 归属字段，
-新建出来的东西必然是「当前身份私有 + 初始状态」，可见性范围天然收窄。
+**靠什么兜底**——不是靠「不开工具」，而是靠结构与既有规则：
 
-`destructiveHint=false` 因此是准确标注：**新建不毁既有数据**（`McpFlowTest.createToolsAreMarkedNotDestructive` 盯着这条）。
+1. **权限同源**：每个工具第一行 `assertShopRole()`；之后所有归属 / 可见性 / 管理员放行 / 状态机都由既有 Service 判定（`requireOwnedBy`、`canManage`、组闸等），MCP 层不重写；
+2. **身份不可伪造**：`creatorId` / `ownerId` / `userId` / `fromUserId` / `status` / `characterKind`（除建卡时显式选种类）等一律不由请求体决定；只有业务目标（`toUserId`、`shopId`、`currencyItemId`）是入参，目标合法性由 Service 判；
+3. **标注如实**：78 个会改动既有记录的工具都标 `destructiveHint=true`，AI 宿主据此决定是否先询问用户；`idempotentHint` 按 Service 文档如实标注；
+4. **整体替换有警告**：`update_item` / `update_skill` / `update_talent` / `update_buff` 是 PUT 全量替换语义，description 明确警告「先 `get_*` 读当前完整值，再提交完整期望状态；未传的可选字段会被清空 / 回默认」；`save_scenario_forbidden` 四个字段全必填（清空必须显式 `[]`，防漏传误清空）；
+5. **部分更新语义如实描述**：`update_scenario` / `update_chapter` / `update_worldview` / `update_map` / `update_building` / `update_npc_character` 是部分更新（`null` = 不改），description 写明；
+6. **`destructiveHint=false` 只给真正不毁既有数据的写**：新建 / 复制 / 发放凭据 / 落位 / 上传 / upsert；其余一律 `true`。
+7. **失败原因可读**：异常一律外抛，由 MCP 转成 `isError=true` 可读文本；权限闸门文案带 `40300`（其他业务码不进文案，见第 13 节）。
 
-### 6.2 不开放的写操作与理由
-
-| 动作 | 问题 |
-|---|---|
-| **转让** | 不可逆且即刻生效，没有二次确认 |
-| **发布** | 改变对外可见性（发布前无人可见，发布后所有人可见） |
-| **撤回分享** | 影响别的店家已经上架的内容 |
-| **上架** | 与发布同类的对外可见性变更，且影响书架与分享链 |
-| **改** | 更新是**全量替换语义**（`PUT`）：AI 漏传一个字段就等于把该字段改掉 / 清空 |
-| **删** | 破坏性且不可逆；删的往往不是 AI 自己刚建的东西 |
-| **启停** | 动的是状态机，一次误调就让别人的内容消失或重新可见 |
-
-**这是产品判断，不是技术问题。** 技术通道已经跑通，开一个写工具就是加一个 `@McpTool` 方法；
-但每开一个都要它自己的理由，而不是「顺手一起开」。
-
-> **AI 中心不走 MCP**：NPC 托管的 AI 中心是外部决策服务，走项目侧的专用出站决策通道；
-> 它产出的是「待审建议」，执行由项目校验并（默认）经主持人审核后落地。
-> 设计正本见 [`AI托管设计.md`](./AI托管设计.md)。因此「不开放改 / 删 / 启停 / 转让 / 发布」的口径对 AI 中心继续成立。
+> **AI 中心仍不走 MCP**：NPC 托管的 AI 中心是外部决策服务，走项目侧的专用出站决策通道；
+> 它产出的是「待审建议」，执行由项目校验并（默认）经主持人审核后落地。设计正本见 [`AI托管设计.md`](./AI托管设计.md)。
+> MCP 工具开放的是**店家本人**（令牌身份）能做的动作，不改变 AI 中心的通道口径。
 
 ## 7. 验证
 
@@ -206,41 +340,46 @@ MCP SDK 用 Jackson 3（`mcp-json-jackson3`），与 Boot 4 自带的一致。
 
 ```powershell
 cd backend
-mvn -B -ntp -s ../.sandbox/settings.xml test -Dtest=McpFlowTest
+mvn -B -ntp -s ../.sandbox/settings.xml test -Dtest=McpFlowTest,McpDomainFlowTest
 ```
 
-`McpFlowTest` 共 **13 条**：
+`McpFlowTest` 共 **15 条**：
 
 | 用例 | 盯什么 |
 |---|---|
-| `anonymousCannotReachMcpEndpoint` | **匿名必须 401**（安全边界） |
-| `forgedTokenIsRejected` | 伪造令牌也不行 |
-| `authenticatedClientCanInitializeAndListTools` | 握手 + 工具清单 `hasSize(20)` + 逐个点名 12 个 `list_*` 与 8 个 `create_*` |
-| `listToolsAreMarkedReadOnly` | 13 个只读工具（含 `whoami`）的 `readOnlyHint=true` |
-| `createToolsAreMarkedNotDestructive` | 8 个 `create_*` 都是 `readOnlyHint=false` + `destructiveHint=false` + `idempotentHint=false` |
-| `whoamiReportsTheTokenOwner` | `whoami` 三个字段与库/令牌对得上（`userId` = `T_USER.user_id`、`nickname`、`userType`） |
-| `toolResultsObeyTheSameVisibilityRules` | 别人的草稿剧本，通过 MCP 也看不到 |
-| `playerTokenIsRejectedByEveryReadTool` | 玩家令牌调**每一个** `list_*` → `isError=true` + `40300` |
-| `playerTokenIsRejectedByEveryCreateTool` | 玩家令牌调**每一个** `create_*` → `isError=true` + `40300` |
-| `shopTokenStillUsesEveryReadTool` | **正对照**：店家令牌下 13 个只读工具都正常返回 |
-| `createScenarioViaMcpLandsInDatabase` | MCP 建剧本 + 章节 → 用 **REST** 读回核对名字 / `DRAFT` / `chapterNo=1` / `scenarioId` |
-| `createToolsObeyTheSameBusinessRules` | 非法 `itemType` 调 `create_item` → MCP 侧被拒且**零落库**；REST 侧同入参 `code=40000` 且文案一致 |
-| `createToolsRespectOwnership` | 店家 B 往店家 A 的剧本里建章节 → MCP 被拒、零落库；REST 侧是 `40302`（不是 `40300`） |
+| `anonymousCannotReachMcpEndpoint` / `forgedTokenIsRejected` | 匿名 / 伪造令牌 401 |
+| `authenticatedClientCanInitializeAndListTools` | 握手 + `tools/list` 得到的工具集合与三张清单（55 只读 + 23 非破坏性写 + 78 改动既有记录的写 = 156）**完全一致**（不抽样） |
+| `listToolsAreMarkedReadOnly` / `createToolsAreMarkedNotDestructive` / `everyToolHasTruthfulAnnotations` | 所有 156 个工具的 `readOnlyHint` / `destructiveHint` 标注与分类一致 |
+| `whoamiReportsTheTokenOwner` | `whoami` 三字段与库 / 令牌对得上 |
+| `toolResultsObeyTheSameVisibilityRules` | 别人的草稿剧本通过 MCP 也看不到 |
+| `playerTokenIsRejectedByEveryReadTool` / `playerTokenIsRejectedByEveryCreateTool` | 玩家令牌调旧 13 个只读 + 8 个新建 → `isError=true` + `40300` |
+| `playerTokenIsRejectedByEveryRegisteredTool` | **全部 156 个工具**：按 `tools/list` 的 inputSchema 递归生成满足 required 的占位参数逐个真调 → 每个都必须到达 `assertShopRole()` 拿到 `40300` |
+| `shopTokenStillUsesEveryReadTool` | 店家令牌下核心只读工具正常返回（正对照） |
+| `createScenarioViaMcpLandsInDatabase` / `createToolsObeyTheSameBusinessRules` / `createToolsRespectOwnership` | 新建落库 + REST 回读、业务码与文案同源、归属 `40302` |
+
+`McpDomainFlowTest` 共 **4 条**（本轮新增，按页面业务链真调并 REST 回读）：
+
+| 用例 | 覆盖 |
+|---|---|
+| `contentCreationToolsAreFullyOpen` | 世界观建/改/查/授权/撤回/停启/转让；剧本建/改/挂解挂世界观/禁用清单候选与保存/分享与撤回/发布/撤回/归档/恢复/转让；章节建/改/发布/撤回；独立章建/改/挂/摘/发布/转让；书架建/改/上下架/停启/详情 |
+| `definitionAndPriceToolsAreFullyOpen` | 物品建/读/改/停启；技能建（含 rangeType/cooldownRounds）/读/改/定价/上架下架/停启/发放给玩家；天赋建/读/改/定价/发放/停启；增减益建/读/列表/改/停启；玩家名单；店铺价格读写与管理员代定价；`upload_image`；`list_pricing_shops` 仅管理员 |
+| `npcToolsAreFullyOpen` | 建卡（含三态立绘与种类）/读/改身份与 7 项数值/停启/转让；人格读绑定解绑；有效属性；种族数值；物品加（背包前置）/装备/卸下/移除；天赋与技能授予/解除/刷新；授权/撤回/可复制列表/复制给同组店家 |
+| `mapAndBuildingToolsAreFullyOpen` | 地图建/读/改/格子 upsert/列表/图上角色/格增减益挂靠与取消；建筑建/读/改/停启/授权/撤回/放弃/复制/转让/删除；落位/废墟与恢复/摧毁与整栋复原/撤下；固定物建筑建卡与落位；角色站位与离场；删除地图 |
 
 ### 7.2 不依赖 SDK 的冒烟脚本
 
 ```powershell
-.\start.ps1 -Demo          # 另一个窗口把后端起起来
+.\start.ps1 -Smoke -Reset     # 独立冒烟库 data-smoke，端口 9091，演示数据
+$env:BASE='http://localhost:9091'
 node tools/smoke/mcp-handshake.mjs
 ```
 
 它手写 Streamable-HTTP 的 JSON-RPC，不引任何 MCP 客户端 SDK，退出码 0 表示全过。
-**18 项断言**（脚本里 `check(` 调用 18 处）：21 个工具都在且逐个点名 + 13 个只读工具（含 `whoami`）的只读标注 + 8 个 `create_*` 非破坏性标注 +
-`whoami` 返回当前账号 + 真建一个剧本 / 章节并用 `list_my_scenarios` 读回。
+**258 项断言**：匿名 401 + WWW-Authenticate、握手、156 个工具与标注（55 只读 / 101 写 / 8 个 `create_*` 非破坏性 / 写工具 `destructiveHint` 如实）、`whoami`、旧只读、
+以及本轮新工具的真后端实调（内容 / 定义 / 定价 / 上传 / NPC / 地图 / 建筑逐项读写回读）。
 
-**注意两种响应形状**（详见第 12 节）：`initialize` 回 `application/json`，
-而 `tools/list` 与 `tools/call` 回 **`text/event-stream`**；那条流的**首行是 `id:<uuid>`**、
-响应头**不带 charset**。只按 JSON 解析会静默拿到空串，按 `String` 解码会把中文读成乱码。
+**注意两种响应形状**（详见第 12 节）：`initialize` 回 `application/json`，而 `tools/list` 与 `tools/call` 回 **`text/event-stream`**；
+首行是 `id:<uuid>`、响应头不带 charset。
 
 ## 8. 已知限制
 
@@ -248,24 +387,35 @@ node tools/smoke/mcp-handshake.mjs
 |---|---|
 | 1 | 具体的**产品客户端**（Claude Desktop / Cursor 等）内的 UI 层行为未逐个验证（配置界面能否保存自定义 header、模型是否主动调工具）；协议层已用官方 SDK 客户端验通 |
 | 2 | 换 `type=ASYNC` 或 WebFlux 后 `CurrentUser` 是否还拿得到（第 5.1 节的作用域） |
-| 3 | 改 / 删 / 启停类写工具未开放（第 6 节） |
-| 4 | MCP 端点加固未做：内网限制、审计日志、限流（第 4.3 节） |
-| 5 | 工具返回**字符串化的 JSON**，没有输出 schema（`generateOutputSchema` 没开） |
-| 6 | MCP 的错误结果**不带业务码**，只有文案（第 13 节）；客户端只能按文案分支 |
-| 7 | `create_*` 入参嵌套 `{"input":{…}}`，与 `list_*` 的扁平形状并存（第 11 节） |
-| 8 | 手工令牌 **12 小时过期**，客户端配置是静态的（第 14.4 节）；正路是 OAuth 自动续期（第 15 节） |
+| 3 | MCP 端点加固未做：内网限制、审计日志、限流（第 4.3 节） |
+| 4 | 工具返回**字符串化的 JSON**，没有输出 schema（`generateOutputSchema` 没开） |
+| 5 | MCP 的错误结果**不带业务码**，只有文案（第 13 节）；客户端只能按文案分支。`40300`（权限闸门）是唯一例外 |
+| 6 | `input` 形态与扁平形态并存（第 11 节）；以 `tools/list` 的 `inputSchema` 为准 |
+| 7 | 手工令牌 **12 小时过期**，客户端配置是静态的（第 14.4 节）；正路是 OAuth 自动续期（第 15 节） |
+| 8 | `update_item` / `update_skill` / `update_talent` / `update_buff` 是整体替换：忘记回传的可选字段会被清空。AI 必须按 description 的警告先读后写 |
+| 9 | `upload_image` 走 Base64 文本入参（≤2MB 原图），比浏览器 multipart 上传更占上下文；大图建议先压缩 |
+| 10 | 帧率 / 实时战斗桌面（回合行动、地图移动以外）不在本次两个菜单范围内，未新增对应工具 |
 
 ## 9. 相关文件
 
 | 路径 | 说明 |
 |---|---|
-| `backend/src/main/java/com/flyfish/prd/mcp/McpTools.java` | 13 个只读工具（`whoami` + 3 既有 + 9 发现）+ `assertShopRole()` |
-| `backend/src/main/java/com/flyfish/prd/mcp/McpCreateTools.java` | 8 个新建类写工具（`create_*`） |
-| `backend/src/main/java/com/flyfish/prd/mcp/McpToolInputs.java` | 新建工具的专用入参 record（逐组件标 `required`，见第 10 节） |
-| `backend/src/test/java/com/flyfish/prd/McpFlowTest.java` | 端到端测试（13 条） |
-| `tools/smoke/mcp-handshake.mjs` | 不依赖 SDK 的冒烟脚本（18 项） |
+| `backend/src/main/java/com/flyfish/prd/mcp/McpTools.java` | 旧只读：`whoami` + 3 既有 + 9 发现类（13 个） |
+| `backend/src/main/java/com/flyfish/prd/mcp/McpCreateTools.java` | 8 个 `create_*` 新建工具（入参已扩展：NPC 种类与三态立绘、技能 rangeType / cooldownRounds） |
+| `backend/src/main/java/com/flyfish/prd/mcp/McpToolInputs.java` | 8 个新建工具的专用入参 record |
+| `backend/src/main/java/com/flyfish/prd/mcp/McpContentTools.java` + `McpContentInputs.java` | 内容创作：剧本 / 独立章节 / 世界观 / 书架 / 分享（45 个） |
+| `backend/src/main/java/com/flyfish/prd/mcp/McpNpcTools.java` + `McpNpcInputs.java` | NPC 角色卡：改卡 / 启停 / 转让 / 授权 / 复制 / 物品 / 能力 / 有效属性 / 人格（25 个） |
+| `backend/src/main/java/com/flyfish/prd/mcp/McpMapTools.java` + `McpMapInputs.java` | 地图：格子 / 地图落位 / 格增减益 / 固定物 / 站位 / 删除（20 个） |
+| `backend/src/main/java/com/flyfish/prd/mcp/McpBuildingTools.java` + `McpBuildingInputs.java` | 建筑：改 / 启停 / 转让 / 授权 / 撤回 / 放弃 / 复制 / 删除（12 个） |
+| `backend/src/main/java/com/flyfish/prd/mcp/McpDefinitionTools.java` + `McpDefinitionInputs.java` | 物品 / 技能 / 天赋 / 增减益的改、启停、定价、发放与读辅助（29 个） |
+| `backend/src/main/java/com/flyfish/prd/mcp/McpPriceAssetTools.java` + `McpPriceAssetInputs.java` | 店铺价格表（查 / 改 / 管理员选店）与图片上传（4 个） |
+| `backend/src/test/java/com/flyfish/prd/McpFlowTest.java` | 协议 / 鉴权 / 标注 / 发现新建（15 条） |
+| `backend/src/test/java/com/flyfish/prd/McpDomainFlowTest.java` | 四域写操作端到端 + REST 回读（4 条） |
+| `tools/smoke/mcp-handshake.mjs` | 不依赖 SDK 的冒烟脚本（258 项） |
 | `backend/src/main/java/com/flyfish/prd/security/SecurityConfig.java` | `/mcp` 的鉴权规则、双算法验签、`aud` 校验、吊销查库 |
 | `backend/src/main/resources/application.yml` | `spring.ai.mcp.server.*`、`app.jwt.ttl-minutes`、`app.oauth.*` |
+
+工具数与来源核对（源码 `@McpTool(name=...)` 计数）：`McpTools` 13 + `McpCreateTools` 8 + `McpContentTools` 45 + `McpNpcTools` 25 + `McpMapTools` 20 + `McpBuildingTools` 12 + `McpDefinitionTools` 29 + `McpPriceAssetTools` 4 = **156**。
 
 ## 10. 入参 schema 的硬约束
 
@@ -273,94 +423,72 @@ Spring AI 2.0.1 的 MCP schema 生成器里常量 `PROPERTY_REQUIRED_BY_DEFAULT 
 **入参 record 的每个组件默认都是「必填」**，`tools/list` 回出来的 `inputSchema.required` 会全部列进去。
 只有显式标 `@McpToolParam(description = "…", required = false)` 的组件才变成可选。
 
-**后果**：直接拿业务 DTO 当工具入参，几乎所有可选字段都会被宣告成必填——客户端只传业务上必需的字段，
-就会被 schema 校验拒掉，看起来像「工具坏了」，其实是入参契约错了。业务 DTO 还常带
-`creatorId` / `status` / `ownerId` 这类不该由调用方决定的字段，暴露出去等于把身份与状态机入口交给 AI。
+**本项目的规矩**（本轮新工具全部遵守，`McpFlowTest.playerTokenIsRejectedByEveryRegisteredTool` 会按 schema 造参数验每个工具的 schema 可满足）：
 
-**本项目的规矩**：
-
-1. 新加工具必须写**专用入参 record**（集中在 `McpToolInputs.java`），不复用业务 DTO；
+1. 新加工具必须写**专用入参 record**，不复用业务 DTO；标量工具参数也逐个 `@McpToolParam`；
 2. 每个组件显式写 `required`：该填的 `true`，可缺省的 `false`。不标 = 必填，这个默认值**对本项目是反的**；
-3. 嵌套 record（建筑的 `cells`、物品 / 技能的 `effects` / `buffs`）**里层组件也要逐个标**；
+3. 嵌套 record（建筑的 `cells`、物品 / 技能的 `effects` / `buffs` / `costs`、地图的 `cells`、增减益的 `effects`）**里层组件也要逐个标**；
 4. 「没传 ≠ 0」的数值一律用**包装类型**（`Integer` 而非 `int`），否则缺省会被解码成 `0`；
-5. 入参 record 只放业务入参：不放 `creatorId` / `userId` / `ownerId` / `status` / `characterKind`。
+5. 入参 record 只放业务入参：不放 `creatorId` / `userId` / `ownerId` / `status`（业务目标 `toUserId` / `shopId` 除外）。
 
-## 11. 调用形状：record 入参是嵌套的
+## 11. 调用形状：两种并存
 
-`create_*` 的 `tools/call` arguments 必须写成 **`{"input": {...}}`**，**不是扁平**。
+**`input` 形态**（一个专用 record 入参，参数名 `input`）：
 
 ```jsonc
 // ✅ 对
-{"name": "create_scenario", "arguments": {"input": {"scenarioName": "灯塔之夜"}}}
+{"name": "update_scenario", "arguments": {"input": {"scenarioId": "s1", "scenarioName": "灯塔之夜改"}}}
+{"name": "upsert_map_cells", "arguments": {"input": {"mapId": "m1", "cells": [{"rowNo": 0, "colNo": 0, "cellType": "GRASS"}]}}}
+{"name": "upload_image", "arguments": {"input": {"fileName": "cover.png", "contentBase64": "iVBOR..."}}}
 
-// ❌ 错：客户端侧 schema 校验当场拦下，不会执行到工具内部
-{"name": "create_scenario", "arguments": {"scenarioName": "灯塔之夜"}}
+// ❌ 错：客户端侧 schema 校验当场拦下
+{"name": "update_scenario", "arguments": {"scenarioId": "s1", "scenarioName": "灯塔之夜改"}}
 ```
 
-写扁平时报的是**客户端侧入参校验失败**，不是工具内 NPE：
+写扁平时报 `未找到所需属性"input"`；`input` 写成字符串报 `/input: 已找到 string，必须是 object`。
 
-```
-Tool (create_scenario) input validation failed: Validation failed:
-  JSON schema validation errors: [: 未找到所需属性"input"]
-```
+**扁平形态**（标量参数直接放 `arguments` 顶层）：
 
-把 `input` 的值写成字符串而不是对象则报：
-
-```
-JSON schema validation errors: [/input: 已找到 string，必须是 object]
+```jsonc
+{"name": "get_scenario", "arguments": {"scenarioId": "s1"}}
+{"name": "share_scenario", "arguments": {"scenarioId": "s1", "toUserId": "u2"}}
+{"name": "leave_map", "arguments": {"characterId": "c1"}}          // mapId 可省
+{"name": "update_bookshelf", "arguments": {"bookshelfId": "b1", "bookshelfName": "新名"}}
 ```
 
-> 真正会导致工具侧 NPE 的是另一件事：`input` 是对象但**漏了内层必填字段**（如漏 `scenarioName`），
+**以 `tools/list` 返回的 `inputSchema` 为准**：`required` 里是 `["input"]` 就是 `input` 形态；是参数名就是扁平形态。
+
+> 真正会导致工具侧 NPE 的是另一件事：`input` 是对象但**漏了内层必填字段**（如漏 `scenarioId`），
 > 这时 schema 校验能过（漏的是内层必填），才轮到工具内报错。
-
-**为什么是 `input`**：`tools/list` 回的 `inputSchema` 是 `{"properties":{"input":{…}},"required":["input"]}`。
-Spring AI 对每个方法参数取 `Parameter.getName()` 当键去 `arguments` 里查，
-`McpCreateTools.createScenario(McpToolInputs.CreateScenarioInput input)` 的参数名就是 `input`
-（`javac -parameters` 已开）。
-
-**`list_*` 不同**：方法参数是扁平标量（`String status`），arguments 直接写 `{"status":"DISABLED"}`，
-没有外层 `input`。两种形状并存是**参数个数决定的**，不是风格不统一。
 
 ## 12. 客户端实现的两个坑（自己写客户端时才会遇到）
 
 ### 12.1 响应不带 `charset`，按 ISO-8859-1 解码必乱码
 
-`/mcp` 的 `tools/list` / `tools/call` 回 `text/event-stream`，但**响应头里没有 `charset`**。
-按 ISO-8859-1 解码会把中文读成乱码，看起来像业务错了。
-
+`/mcp` 的 `tools/list` / `tools/call` 回 `text/event-stream`，但**响应头里没有 `charset`**。按 ISO-8859-1 解码会把中文读成乱码。
 **修法**：取 `byte[]`，自己 `new String(body, StandardCharsets.UTF_8)`。
 
 ### 12.2 SSE 首行是 `id:<uuid>`，不是 `event:` / `data:`
 
 同一条流的第一行是 **`id:<uuid>`**（Streamable HTTP 恢复用），后面才是 `event:` / `data:` 行。
-
-**修法**：判「首字符是 `{` 才算 JSON，否则按 SSE 逐行取 `data:`」。用「是否以 `event:` / `data:` 开头」
-判断响应类型会失败（报 `Unrecognized token 'id'`）。
+**修法**：判「第一个非空白字符是 `{` 才算 JSON，否则按 SSE 逐行取 `data:`」。用「是否以 `event:` / `data:` 开头」判断响应类型会失败。
 
 ## 13. 错误码不会出现在 MCP 的错误文案里
 
-Spring AI 的 `createErrorMessage` 只做 `"Error invoking method: " + throwable.getMessage()`
-（`createSyncErrorResult` 再拼根因 message）。工具抛 `BizException(PARAM_INVALID)` 时，
-客户端只拿到业务文案，**拿不到 `40000`**。
+Spring AI 的 `createErrorMessage` 只做 `"Error invoking method: " + throwable.getMessage()`（`createSyncErrorResult` 再拼根因 message）。
+工具抛 `BizException(PARAM_INVALID)` 时，客户端只拿到业务文案，**拿不到 `40000`**。
 
-**唯一例外**：权限闸门 `assertShopRole()` 刻意把码写进文案——`"没有权限（40300）：…"`，
-所以玩家令牌被拒时客户端能读到 `40300`。这是有意为之，别把它「统一」掉。
-
-**影响**：第三方 AI 客户端只能按**文案**分支，不能按错误码分支。若将来要按码分派，
-得在 MCP 层把错误包成带码的结构化结果。
+**唯一例外**：权限闸门 `assertShopRole()` 刻意把码写进文案——`"没有权限（40300）：…"`，所以玩家令牌被拒时客户端能读到 `40300`。
+`list_pricing_shops` 的「仅管理员」文案也带 `40300`。这是有意为之，别把它「统一」掉。
 
 ## 14. 客户端接入
 
 ### 14.1 端点与传输
 
-端点固定 `POST http://<后端地址>:8080/mcp`（本机 `http://localhost:8080/mcp`），
+端点固定 `POST http://<后端地址>:8080/mcp`（本机 `http://localhost:8080/mcp`；`-Smoke` 是 9091）。
 传输方式必须选 **Streamable HTTP**（选成 SSE 的表现是「连上了但工具列表为空」）。
 
-```powershell
-.\start.ps1 -Demo
-```
-
-启动日志里应看到 **`Registered tools: 20`**。看不到这行就是没生效。
+启动日志里应看到 **`Registered tools: 156`**。看不到这行就是没生效。
 
 ### 14.2 认证：两种方式，优先 OAuth
 
@@ -372,7 +500,6 @@ Spring AI 的 `createErrorMessage` 只做 `"Error invoking method: " + throwable
 手工令牌取自登录接口（代表该账号，所有工具按这个身份判权限）：
 
 ```powershell
-# 取令牌（node fetch；PowerShell 7 下也可直接用 Invoke-RestMethod）
 node -e "fetch('http://localhost:8080/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({loginName:'demo_shop',password:'Demo12345'})}).then(r=>r.json()).then(j=>console.log(j.data.token))"
 ```
 
@@ -386,110 +513,69 @@ node -e "fetch('http://localhost:8080/api/auth/login',{method:'POST',headers:{'C
     "flyfish-prd": {
       "type": "http",
       "url": "http://localhost:8080/mcp",
-      "headers": {
-        "Authorization": "Bearer <把令牌粘这里>"
-      }
+      "headers": { "Authorization": "Bearer <把令牌粘这里>" }
     }
   }
 }
 ```
 
-用 OAuth 的客户端通常只需要 `type` + `url`，`headers` 留空。
+**B. 官方 Inspector 手点**：`npx -y @modelcontextprotocol/inspector` → Transport 选 `Streamable HTTP` → URL 填 `http://localhost:8080/mcp` → Headers 加 `Authorization: Bearer <令牌>` → Connect → `List Tools` 应看到 **156 个**。
 
-Claude Desktop 配置文件（Windows）：`%APPDATA%\Claude\claude_desktop_config.json`。
-改完**必须完全退出再启动**（托盘也要退），它不是热加载的。
-
-**B. 官方 Inspector 手点**（最适合先确认通不通）
-
-```powershell
-npx -y @modelcontextprotocol/inspector
-```
-
-浏览器打开它给的地址 → Transport 选 **`Streamable HTTP`** → URL 填 `http://localhost:8080/mcp` →
-**Headers** 里加 `Authorization: Bearer <令牌>` → Connect → `List Tools` 应看到 21 个。
-
-**C. 命令行一次跑完**（脚本化 / CI）
-
-```powershell
-$tok = '<令牌>'
-npx -y @modelcontextprotocol/inspector --cli --transport http `
-  --server-url http://localhost:8080/mcp `
-  --header "Authorization: Bearer $tok" `
-  --method tools/list
-```
+**C. 命令行一次跑完**：`npx -y @modelcontextprotocol/inspector --cli --transport http --server-url http://localhost:8080/mcp --header "Authorization: Bearer $tok" --method tools/list`
 
 ### 14.4 手工令牌 12 小时过期
 
-`app.jwt.ttl-minutes: 720`。客户端配置是**静态**的，令牌一过期，所有工具调用立刻变 401，
-客户端通常只报一句含糊的连接失败。
-
-| 做法 | 适用 |
-|---|---|
-| 过期后重新取令牌、改配置、重启客户端 | 临时调试 |
-| 调大 `app.jwt.ttl-minutes` 后再启动 | 长期自用（令牌越长越不该外泄） |
-| **改用 OAuth 自动授权** | **对外使用的正路**（第 15 节） |
+`app.jwt.ttl-minutes: 720`。客户端配置是**静态**的，令牌一过期所有工具调用立刻变 401。过期后重新取令牌改配置，或改用 OAuth 自动续期（第 15 节）。
 
 ### 14.5 调用形状速查
 
 ```jsonc
-// 只读：参数是扁平的
-{"name": "list_races", "arguments": {}}
+// 只读 / 标量动作：扁平
+{"name": "get_item", "arguments": {"itemId": "i1"}}
+{"name": "enable_item", "arguments": {"itemId": "i1"}}
 {"name": "list_items", "arguments": {"status": "DISABLED"}}
 
-// 新建：必须包一层 input
+// 新建 / 改 / 带嵌套数组的写：包一层 input
 {"name": "create_scenario", "arguments": {"input": {"scenarioName": "灯塔之夜"}}}
+{"name": "update_scenario", "arguments": {"input": {"scenarioId": "s1", "scenarioName": "新名"}}}
+{"name": "update_item", "arguments": {"input": {"itemId": "i1", "itemName": "新名", "itemType": "OTHER", "volume": 1}}}
 ```
-
-写错时客户端会当场报 schema 校验失败，不会静默：`未找到所需属性"input"`
-或 `/input: 已找到 string，必须是 object`。完整说明见第 11 节。
 
 ### 14.6 第一次接入的验收顺序
 
-0. `whoami` —— 先确认「这枚令牌是谁的」（`nickname` / `userType`）；账号不对就先解除授权、换账号重来；
-1. `list_races` —— 无参、只读，通了说明令牌与传输都对；
-2. `list_my_scenarios` —— 确认身份映射正确（看到的是自己的剧本）；
-3. `create_scenario` —— 传 `{"input":{"scenarioName":"测试"}}`，确认写能力；
-4. `list_my_scenarios` —— 读回上一步建的剧本，确认真的落库。
-
-四步都过再让 AI 接手。AI 客户端不会自己按这个顺序试，可能一上来就调错形状。
+0. `whoami` —— 确认当前令牌账号；
+1. `list_races` —— 无参、只读，通说明令牌与传输都对；
+2. `list_my_scenarios` —— 确认身份映射正确；
+3. `create_scenario` → `update_scenario` → `get_scenario` —— 确认写与改都能通；
+4. `list_my_scenarios` —— 读回上一步改后的名字，确认真的落库。
 
 ### 14.7 故障对照
 
 | 现象 | 原因 | 对应节 |
 |---|---|---|
 | 客户端连不上 / 401 | 没带令牌，或令牌已过期 | 14.2 / 14.4 |
-| 看到的内容是别人的 / 建的东西不在自己名下 | 授权账号不对（浏览器里登的是另一个账号）→ 调 `whoami` 确认，解除授权后用正确账号重新授权 | 3.1 / 14.2 / 15.2 |
+| 看到的内容是别人的 / 建的东西不在自己名下 | 授权账号不对 → 调 `whoami` 确认、解除授权后重新授权 | 3.13 / 15.2 |
 | 连上了但工具列表是空 | 传输类型选错（选成 SSE） | 14.1 |
-| `未找到所需属性"input"` | `create_*` 参数写成扁平 | 11 / 14.5 |
+| `未找到所需属性"input"` | 该工具是 `input` 形态，参数写成扁平 | 11 / 14.5 |
 | `/input: 已找到 string，必须是 object` | `input` 的值当成了字符串 | 11 / 14.5 |
-| 工具调用报 `40300` | 用的是玩家令牌（工具只对店家 / 管理员开放） | 4.2 / 6 |
-| 报「只能修改自己创建的内容」 | 往别人的内容里建子项（`40302`） | 13 |
+| 工具调用报 `40300` | 玩家令牌，或普通店家调了仅管理员的 `list_pricing_shops` | 4.2 / 6 |
+| 报「只能修改自己创建的内容」 | 动别人的内容（`40302`） | 13 |
+| `update_item` / `update_*` 后某些字段没了 | 整体替换语义：未传的可选字段被清空 | 3.8–3.11 / 6 |
 | 中文返回乱码 | 客户端按 ISO-8859-1 解码了 | 12.1 |
 
 ## 15. OAuth 接入方式
 
-手工令牌是**兜底**：取一枚 JWT 粘进配置，12 小时后重来。OAuth 是**正路**：
-客户端自己走授权流程拿令牌并自动续期。两种方式并存（手工令牌没被删，前端与 `/api/auth/login` 一字未改）。
+手工令牌是**兜底**；OAuth 是**正路**：客户端自己走授权流程拿令牌并自动续期。两种方式并存。
 
 ### 15.1 客户端侧不需要手工做任何事
 
-符合 MCP 2025-06-18 Authorization 章的客户端自己完成整条链：
-
-1. 无令牌请求 `/mcp` → **401**，响应头带
-   `WWW-Authenticate: Bearer resource_metadata="http://localhost:8080/.well-known/oauth-protected-resource/mcp"`
-   （带资源路径的是 RFC 9728 §3.1 的**规范地址**；根形式 `…/oauth-protected-resource` 同样可读，两份内容逐字段一致）
-2. 读该元数据 → 拿到 `authorization_servers` 与 `scopes_supported`
-3. 读 `/.well-known/oauth-authorization-server`（RFC 8414）→ 拿到各端点地址与 `token_endpoint_auth_methods_supported`（**含 `none`**，MCP 注册成公钥客户端）
-4. `POST /oauth2/register` 动态注册，拿到 `client_id`（RFC 7591，无需人工建客户端）；**可以带 `scope`**（官方 SDK 会带），服务端落库时归一化为 `mcp`
-5. 打开浏览器 → `/oauth2/authorize`（**强制 PKCE**）→ 用户在同意页点「同意」
-6. 换到 access token（**15 分钟**）+ refresh token（**30 天**）
-7. 之后自动用 refresh 续期；解除授权后立刻失效
+符合 MCP 2025-06-18 Authorization 章的客户端自己完成：无令牌请求 `/mcp` → 401 + `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"` → 读 PRM（`authorization_servers` / `scopes_supported`）→ 读 AS 元数据（`token_endpoint_auth_methods_supported` 含 `none`）→ `POST /oauth2/register` 动态注册（可带 `scope`，落库归一化为 `mcp`）→ 打开 `/oauth2/authorize`（**强制 PKCE**）→ 同意页点「同意」→ 换 access token（**15 分钟**）+ refresh token（**30 天**）→ 自动续期；解除授权后立刻失效。
 
 ### 15.2 用户要做的只有两件
 
 | 场景 | 动作 |
 |---|---|
-| 第一次接入 | 在浏览器里**登录并点「同意」**（OAuth 的意义：不让客户端接触密码） |
+| 第一次接入 | 在浏览器里**登录并点「同意」** |
 | 想撤销某个客户端的访问 | 「我的授权」页 →「解除授权」；管理员可在「OAuth 客户端」页禁用整个客户端 |
 
 > 「我的授权」只对**店家 / 管理员**开放：MCP 工具只给他们用，玩家没有「授权」这回事。
@@ -498,125 +584,110 @@ npx -y @modelcontextprotocol/inspector --cli --transport http `
 
 | 项 | 口径 |
 |---|---|
-| 令牌存储 | 服务端**只存 SHA-256 摘要**，不存原文——库被读走也无法冒用 |
-| 签名算法 | OAuth access token = **RS256**（公钥经 `/oauth2/jwks` 公开）；登录令牌仍是 **HS256** |
-| 签名密钥 | 启动时生成、进程内持有、**不落盘**：重启后重启前签发的 access token 验签失败（最多 15 分钟内的事，客户端用 refresh 换新的即可） |
-| 解除授权粒度 | 到「授权」=「一个用户 × 一个客户端」，不提供「撤销单枚令牌」 |
-| 留痕 | 同意 / 用户解除 / 管理员解除 / 客户端被禁用四种动作都留痕（操作人、IP、UA、连带吊销令牌数）；**只增不改不删** |
-| 动态注册 | 开放（RFC 7591）。这是**有意**的：MCP 客户端无法预知本服务器地址，不开放就得让用户手工填 `client_id`。风险由「授权时必须用户点同意」与「管理员可禁用客户端」兜住 |
-| 玩家账号 | 同意页对玩家显示「无法授权」；REST 授权管理端点对玩家 `40300`；即使拿到令牌，每个工具也会 `40300` |
+| 令牌存储 | 服务端只存 SHA-256 摘要，不存原文 |
+| 签名算法 | OAuth access token = RS256（公钥经 `/oauth2/jwks` 公开）；登录令牌 = HS256 |
+| 签名密钥 | 启动时生成、进程内持有、不落盘：重启后旧 access token 验签失败（客户端用 refresh 换新的） |
+| 解除授权粒度 | 到「授权」=「一个用户 × 一个客户端」，不提供撤销单枚令牌 |
+| 留痕 | 同意 / 用户解除 / 管理员解除 / 客户端被禁用四种动作都留痕，只增不改不删 |
+| 动态注册 | 开放（RFC 7591），由「授权时用户点同意」与「管理员可禁用客户端」兜住 |
+| 玩家账号 | 同意页显示「无法授权」；REST 授权管理端点 `40300`；令牌调每个工具也 `40300` |
 
-### 15.4 什么时候还用 14 节的手工令牌
+### 15.4 什么时候还用手工令牌
 
-- 排查时想绕开浏览器流程直接打 `/mcp`
-- 客户端不支持 MCP 的 OAuth 发现流程（老客户端）
-- CI / 脚本里跑冒烟（`tools/smoke/mcp-handshake.mjs` 就是这条）
+排查时绕开浏览器流程、客户端不支持 OAuth 发现流程、CI / 脚本冒烟（`tools/smoke/mcp-handshake.mjs` 就是这条）。
 
-> ⚠️ 手工令牌与 OAuth 令牌**都能过 `/mcp`**，但吊销路径不同：手工令牌靠改密 / 禁用账号（`ver` 机制），
-> OAuth 令牌靠解除授权（查 `T_OAUTH_TOKEN`）。排查「令牌突然失效」先分清是哪种。
+## 16. 给客户端模型的提示词（通用）
 
-## 16. 给客户端模型的提示词（通用，不绑定某个具体产品）
-
-客户端**不一定是 Claude Desktop**：任何支持 MCP 的宿主（Cursor、Cline、Windsurf、自研 agent、
-Inspector 之类）都能接。**宿主只负责转发工具调用**，它是否会用对工具，取决于你给它的一段说明。
-本节的提示词就是这段说明。
-
-### 16.1 通用提示词（复制进宿主的「系统提示 / 自定义指令 / 项目说明」）
-
-> 粘贴位置因产品而异：有的叫 custom instructions，有的叫 system prompt，有的读项目里的
-> `AGENTS.md` / `CLAUDE.md`。**无论哪个入口，内容都用下面这一段**——它不依赖具体产品。
+### 16.1 通用提示词（复制进宿主的系统提示 / 自定义指令 / 项目说明）
 
 ```text
 你是「flyfish_prd」战棋桌游跑团系统的内容助手。你通过 MCP 工具操作用户账号下的内容库。
-所有工具只对店家账号（含管理员）开放。
+所有工具只对店家账号（含管理员）开放。你可以使用【内容创作】与【定义与价格】两个菜单下的全部店家功能：
+剧本 / 独立章节 / 世界观 / 书架 / 别人分享给我的 / NPC 角色卡 / 地图 / 建筑，
+以及物品定义 / 技能 / 天赋 / 增减益 / 价格表。
 
-【一、调用形状】
-- list_* 的参数是扁平的：{"status":"ENABLED"}
-- create_* 的参数必须包一层 input：{"input":{"scenarioName":"灯塔之夜"}}
-  写成扁平会被客户端当场拒：未找到所需属性"input"。这是形状问题，不是服务端坏了。
+【一、调用形状（以 tools/list 的 inputSchema 为准）】
+- 标量参数的工具（list_* / get_* / 大多数动作）是扁平的：{"scenarioId":"..."}
+- 收一个 input 对象的工具（所有 create_* / update_* / upsert_map_cells / save_scenario_forbidden /
+  attach_map_cell_buff / place_map_building / place_character_on_map / set_shop_price / upload_image 等）
+  必须包一层：{"input":{...}}。写成扁平会被客户端当场拒：未找到所需属性"input"。
 
 【二、先读后写，不要编 ID】
-建内容前先用 list_* 拿真实 ID：
-- 建章节 → scenarioId 来自 list_my_scenarios
-- 建地图 → chapterId 来自 list_scenario_chapters
-- 建 NPC → raceId 来自 list_races；professionId（可选）来自 list_professions
-- 枚举码值 → list_dicts（ITEM_TYPE / SKILL_TYPE / TALENT_TYPE / MAP_TYPE / MAP_CELL_TYPE / GENDER / CHAR_ATTR 等）
+- 建章节 → scenarioId 来自 list_my_scenarios；建地图 → chapterId 来自 list_scenario_chapters / get_chapter
+- 建 NPC → raceId 来自 list_races；professionId（可选）来自 list_professions；种族值看 list_race_attrs
+- 改卡上的物品 / 天赋 / 技能 → characterItemId / characterTalentId / characterSkillId 来自
+  get_npc_items / get_npc_abilities；物品定义 id 来自 list_items，天赋/技能 id 来自 list_talents / list_skills
+- 地图格子 id 来自 list_map_cells；建筑落位 id 来自 list_map_buildings
+- 增减益 id 来自 list_buffs；货币物品 id 来自 list_items（itemType=CURRENCY 或 isCurrency=1）
+- 分享 / 转让 / 定价的 toUserId / shopId 必须来自 whoami / list_shop_players / list_pricing_shops 等真实返回
 任何 ID 都必须来自工具返回；查不到就停下来问用户，不要造。
-需要确认「我是谁」时调 whoami（userId / nickname / userType）；建议连接后先调一次，把账号报给用户确认。
 
-【三、能做什么 / 不能做什么】
-能新建：剧本、章节、地图、建筑、NPC 角色卡、物品、技能、天赋。
-不能：修改、删除、启用/停用、发布、上架、分享；也不能建玩家角色卡。
-用户要求这些时，直接说「当前 MCP 只开放新建」，不要假装已经改好。
+【三、整体替换与部分更新的区别】
+- update_item / update_skill / update_talent / update_buff 是整体替换：先 get_* 读当前完整值，
+  改完要改的字段后把完整期望状态提交；未传的可选字段会被清空或回默认（尤其 effects/buffs/costs）。
+- save_scenario_forbidden 是整体替换三份清单，四个字段全必填；清空某类要显式传 []。
+- update_scenario / update_chapter / update_worldview / update_npc_character / update_map / update_building
+  是部分更新：null 或不传 = 不改该项（封面类字段传空串 = 清空自定义图回默认）。
+- 标了 destructiveHint=true 的工具会改动既有记录；执行删除 / 转让 / 停用 / 撤回 / 归档前先向用户确认。
 
-【四、必填字段】
-create_scenario：scenarioName
-create_scenario_chapter：scenarioId、chapterNo、chapterName
-create_map：chapterId、mapName、rowCount、colCount、mapType
-create_building：buildingName、cells（每格 rowNo / colNo / cellType）
-create_npc_character：characterName、gender、raceId
-create_item：itemName、itemType、volume
-create_skill：skillName、skillType、skillLevel
-create_talent：talentName
-其余字段可选。不要传 creatorId / userId / ownerId / status / characterKind（由服务端定）。
-
-【四之二、create_npc_character 的数值口径】（批次 97 / 契约 §90.4）
-level 必须 ≥ 0（为负 → 40000）。
-五项属性要传就五项一起传；合计不得超过额度 10 + 5 × max(0, 等级 − 1)（等级不传按 0 → 额度 10），
-超出 → 400/40010。少于额度是允许的（后端宽松，界面才会要求刚好用完）。
-professionLevel 只有传了 professionId 时才能传（无职业给职业等级 → 400/40000）。
+【四、常见流程】
+- 发布剧本：先确保其下所有章节已发布 → publish_scenario；已发布剧本才可转让 / 上架 / 归档。
+- 上架书架：剧本先发布 → shelve_scenario；书架停用后玩家看不到。
+- 发放技能/天赋给玩家：grant_skill_to_players / grant_talent_to_players → 进入玩家「我已拥有」凭据（不直接装卡）。
+- 给技能/天赋定价：set_skill_price / set_talent_price（物品/货币须启用、货币须 isCurrency=1）；
+  店铺物品价格用 set_shop_price / list_shop_prices（管理员可传 shopId 代定价，先 list_pricing_shops）。
+- 卡上物品：无背包时散放非背包物品会被拒；先加背包（itemType=BACKPACK）→ equip_npc_item(BACKPACK) → 再加物品。
+- 地图建筑逐格废墟/恢复的 rowNo/colNo 是地图绝对坐标；place_map_building 的 originRow/originCol 是左上角。
+- 图片：先 upload_image（fileName + contentBase64）拿到 /api/assets/uploads/... 的 url，再填 coverUrl / portraitUrl / iconUrl。
 
 【五、写完要读回】
-每次 create_* 成功后，用对应的 list_* 读一遍，把返回的**真实 ID 与名称**报给用户。
-失败时错误文案通常只有中文原因、没有业务码（唯一例外见下）。
+每次写操作成功后用对应的 get_* / list_* 读回，把真实 ID 与结果报给用户。
+失败时错误文案通常只有中文原因、没有业务码（唯一例外：40300）。
 
 【六、看到 40300 就停】
-工具返回含「没有权限（40300）」= 当前账号是玩家，不是店家。
-告诉用户「MCP 只对店家账号开放」，不要换别的工具硬试。
+含「没有权限（40300）」= 当前账号是玩家（或普通店家调了仅管理员的 list_pricing_shops）。
+告诉用户对应原因，不要换别的工具硬试。
 
 【七、内容语言】
-名称、简介、正文、说明一律用中文。枚举码值必须是字典里的码（如 FLOOR / WALL、ACTIVE / PASSIVE），
-不要自造码值。
+名称、简介、正文、说明一律用中文。枚举码值必须是字典里的码（如 FLOOR / WALL、ACTIVE / PASSIVE、BUFF / DEBUFF），
+不要自造码值；不确定时调 list_dicts。
 ```
 
-### 16.2 连接配置（提示词之外，宿主里必须填对的两项）
+### 16.2 连接配置（宿主里必须填对的两项）
 
 | 项 | 值 |
 |---|---|
 | URL | `http://<后端地址>:8080/mcp`（本机 `http://localhost:8080/mcp`） |
 | Transport | **Streamable HTTP**（不是 SSE；选错的表现是「连上了但工具列表为空」） |
-| 认证（正路） | 支持 MCP OAuth 的宿主**只填 URL**：首次调用会 401 → 读 `/.well-known/oauth-protected-resource` → 自动注册 → 开浏览器让你登录并点「同意」（见第 15 节） |
-| 认证（兜底） | 老客户端 / 排查：手工填头 `Authorization: Bearer <JWT>`，取自 `POST /api/auth/login`。**12 小时过期**，过期后所有调用变 401（见 14.2 / 14.4） |
+| 认证（正路） | 支持 MCP OAuth 的宿主**只填 URL**（见第 15 节） |
+| 认证（兜底） | 手工填头 `Authorization: Bearer <JWT>`（`POST /api/auth/login`）。**12 小时过期** |
 
 ### 16.3 第一次接入的验收顺序
 
-宿主里先让模型按这个顺序做，都过再交给它自由发挥：
+0. `whoami` → 确认 `nickname` 是打算用的店家账号；
+1. `list_races` → 能返回种族列表 = 令牌与传输都对；
+2. `list_my_scenarios` → 看到自己的剧本 = 身份映射正确；
+3. `create_scenario`（`{"input":{"scenarioName":"MCP 测试"}}`）→ 返回 `scenarioId`；
+4. `update_scenario`（`{"input":{"scenarioId":"…","scenarioName":"MCP 测试改"}}`）→ `get_scenario` 读回新名。
 
-0. `whoami` → 返回的 `nickname` 就是你打算用的那个店家账号；不对就先换账号重新授权；
-1. `list_races`（无参、只读）→ 能返回种族列表 = 令牌与传输都对；
-2. `list_my_scenarios` → 看到的是你自己的剧本 = 身份映射正确；
-3. `create_scenario`，参数 `{"input":{"scenarioName":"MCP 测试"}}` → 返回 `scenarioId` = 写能力通；
-4. `list_my_scenarios` → 能读到刚建的剧本 = 写入真的落库。
-
-### 16.4 精简版（宿主上下文很小、塞不下 16.1 时用）
+### 16.4 精简版
 
 ```text
-用 MCP 操作 flyfish_prd 内容库（仅店家账号）。连接后先调 whoami 确认当前账号。
-create_* 参数必须包一层 input，例如 {"input":{"scenarioName":"..."}}；list_* 参数是扁平的。
-建东西前先用 list_* 拿真实 ID（章节要 scenarioId、地图要 chapterId、NPC 要 raceId），不要编 ID。
-只能新建（剧本/章节/地图/建筑/NPC/物品/技能/天赋），不能改 / 删 / 发布 / 上架 / 分享。
-写完用 list_* 读回，把真实 ID 报给我。看到「40300」就停，说明账号不是店家。
+用 MCP 操作 flyfish_prd 内容库（仅店家账号）。连接后先调 whoami 确认账号。
+参数形状看 tools/list 的 inputSchema：create_*/update_*/带数组的写工具包一层 {"input":{...}}，其余扁平。
+先读后写、不要编 ID；update_item/update_skill/update_talent/update_buff 是整体替换，先 get 再提交完整状态。
+看到「40300」就停，说明账号不是店家或该工具仅管理员可用。写完用 get_*/list_* 读回并报告真实 ID。
 ```
 
 ### 16.5 常见故障 → 提示词里对应的那条
 
 | 现象 | 提示词里的对应条 | 根因（本文档） |
 |---|---|---|
-| `未找到所需属性"input"` | 一 | 第 11 节（`create_*` 嵌套形状） |
-| `/input: 已找到 string，必须是 object` | 一 | 第 11 节 |
-| 工具调用报「没有权限（40300）」 | 六 | 4.2 / 6（工具只对店家开放） |
+| `未找到所需属性"input"` / `/input: 已找到 string` | 一 | 第 11 节 |
+| 工具调用报「没有权限（40300）」 | 六 | 4.2 / 6 |
 | 客户端连上了但工具列表为空 | 16.2 Transport 选错 | 14.1 |
 | 调用突然全 401 | 16.2 令牌 12 小时过期 | 14.4 |
-| AI 编了一个查不到的 ID | 二 | 14.6（AI 不会自己按顺序试） |
-| 内容是别人的 / 建的东西不在自己名下 | 二（whoami 那句） | 3.1 / 14.2（授权账号不对） |
-| 中文结果乱码 | （客户端实现问题） | 12.1（响应头无 `charset`） |
+| AI 编了一个查不到的 ID | 二 | 14.6 |
+| 改完某些可选字段不见了 | 三 | 第 3.8–3.11 节 |
+| 内容是别人的 / 建的东西不在自己名下 | 二（whoami） | 15.2 |
+| 中文结果乱码 | （客户端实现问题） | 12.1 |

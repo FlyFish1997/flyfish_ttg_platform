@@ -132,8 +132,10 @@ public final class McpToolInputs {
      */
     public record CreateNpcCharacterInput(
             @McpToolParam(description = "角色名称（必填）", required = true) String characterName,
-            @McpToolParam(description = "性别（必填）", required = true) String gender,
-            @McpToolParam(description = "种族ID（必填，可先用 list_races 拿到）", required = true) String raceId,
+            @McpToolParam(description = "性别：NPC 必填（M / F / U）；固定物建筑卡（FIXED_BUILDING）可不填",
+                    required = false) String gender,
+            @McpToolParam(description = "种族ID：NPC 必填（可先用 list_races 拿到）；固定物建筑卡可不填",
+                    required = false) String raceId,
             @McpToolParam(description = "职业ID（可选，可先用 list_professions 拿到）", required = false)
             String professionId,
             @McpToolParam(description = "立绘地址（可选）；不传 = 用默认立绘", required = false) String portraitUrl,
@@ -146,7 +148,13 @@ public final class McpToolInputs {
             @McpToolParam(description = "体质（可选）", required = false) Integer constitution,
             @McpToolParam(description = "精神（可选）", required = false) Integer spirit,
             @McpToolParam(description = "敏捷（可选）", required = false) Integer agility,
-            @McpToolParam(description = "魅力（可选）", required = false) Integer charm) {
+            @McpToolParam(description = "魅力（可选）", required = false) Integer charm,
+            @McpToolParam(description = "残血立绘地址（可选）；不传 = 用默认残血立绘", required = false)
+            String portraitLowUrl,
+            @McpToolParam(description = "死亡立绘地址（可选）；不传 = 用默认死亡立绘", required = false)
+            String portraitDeadUrl,
+            @McpToolParam(description = "角色种类（可选，缺省 NPC）：NPC / FIXED_BUILDING（固定物建筑卡）",
+                    required = false) String characterKind) {
     }
 
     // ---------- 定义类：物品 / 技能 / 天赋 ----------
@@ -230,7 +238,12 @@ public final class McpToolInputs {
             @McpToolParam(description = "固有属性修正数组（可选）；不传 = 没有固有修正", required = false)
             List<EffectInput> effects,
             @McpToolParam(description = "增减益数组（可选）；不传 = 没有增减益行", required = false)
-            List<SkillBuffInput> buffs) {
+            List<SkillBuffInput> buffs,
+            @McpToolParam(description = "范围类型（可选）：SINGLE 单体 / AREA 范围；不传按 effectRange 推断"
+                    + "（0 → 单体、> 0 → 范围）；单体且 effectRange > 0 → 40000", required = false)
+            String rangeType,
+            @McpToolParam(description = "冷却回合（可选，0~99，缺省 0 = 不冷却）", required = false)
+            Integer cooldownRounds) {
     }
 
     /**

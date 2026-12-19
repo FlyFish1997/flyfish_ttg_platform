@@ -216,7 +216,7 @@ public class McpTools {
     }
 
     @McpTool(name = "list_my_npc_characters",
-            description = "列出**我名下的 NPC 卡**（只含 NPC 类，玩家角色不在内）：characterId / 名称 / 等级等。"
+            description = "列出**我名下的 NPC 线角色卡**（含 NPC 与固定物建筑模板，玩家角色不在内）：characterId / 名称 / 等级等。"
                     + "不需要参数。仅店家/管理员可用（与 REST 同一套权限）。",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false,
                     idempotentHint = true, openWorldHint = false))

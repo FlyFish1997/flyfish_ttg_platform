@@ -170,7 +170,8 @@ public class McpCreateTools {
     // ---------- 角色（只建 NPC 卡）----------
 
     @McpTool(name = "create_npc_character",
-            description = "新建一张 **NPC 角色卡**（玩家卡不开放）。返回角色视图。"
+            description = "新建一张 NPC 线的角色卡（characterKind 缺省 NPC，也可填 FIXED_BUILDING 建固定物建筑卡；"
+                    + "玩家卡不在本工具范围）。返回角色视图。支持三态立绘：portraitUrl / portraitLowUrl / portraitDeadUrl。"
                     + "数值七项全可不填：不填就是「不写数值」，与手动建卡口径一致。"
                     + "等级不得为负（≥ 0）；五项属性五项同给同省，"
                     + "合计不得超过额度 10 + 5 × max(0, 等级 − 1)；"
@@ -186,9 +187,9 @@ public class McpCreateTools {
                 input.level(), input.professionLevel(), input.strength(), input.constitution(),
                 input.spirit(), input.agility(), input.charm());
         CharacterDtos.NpcCharacterView view = characterService.viewOf(
-                characterService.create(CurrentUser.id(), input.characterName(), input.gender(),
-                        input.raceId(), input.professionId(), input.portraitUrl(),
-                        input.background(), numbers));
+                characterService.create(CurrentUser.id(), input.characterKind(), input.characterName(),
+                        input.gender(), input.raceId(), input.professionId(), input.portraitUrl(),
+                        input.portraitLowUrl(), input.portraitDeadUrl(), input.background(), numbers));
         return toJson(view);
     }
 
@@ -227,8 +228,7 @@ public class McpCreateTools {
                 input.buffDurationRounds(), input.firstStrike(), input.reviveEffect(),
                 input.useRange(), input.effectRange(), input.iconUrl(),
                 skillEffects(input.effects()), skillBuffs(input.buffs()),
-                // 契约 §109：MCP 暂不暴露 rangeType，由服务层按 effectRange 推断（0 = 单体、> 0 = 范围）。
-                null);
+                input.rangeType(), input.cooldownRounds());
         return toJson(skillService.create(CurrentUser.id(), request));
     }
 

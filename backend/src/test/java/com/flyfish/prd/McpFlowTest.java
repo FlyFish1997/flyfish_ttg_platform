@@ -50,21 +50,34 @@ class McpFlowTest extends AbstractApiTest {
     private static final String MCP_ENDPOINT = "/mcp";
     private static final String PROTOCOL_VERSION = "2025-06-18";
 
-    /** 只读工具名（13 个：`whoami` 身份自检 + 3 既有 + 9 发现类）。 */
+    /**
+     * 只读工具名（55 个）。范围口径（2026-12-19 用户拍板）：【内容创作】与【定义与价格】
+     * 两个菜单下店家可操作的全部功能，外加建卡/枚举所需的只读辅助（种族/职业/种族数值/字典/玩家名单）
+     * 与连接自检 whoami。
+     */
     private static final List<String> READ_TOOLS = List.of(
-            "whoami",
-            "list_my_scenarios",
-            "list_scenario_chapters",
-            "list_shelvable_scenarios",
-            "list_my_maps",
-            "list_my_buildings",
-            "list_my_npc_characters",
-            "list_items",
-            "list_skills",
-            "list_talents",
-            "list_races",
-            "list_professions",
-            "list_dicts");
+            // 内容创作：剧本 / 章节 / 世界观 / 书架 / 分享
+            "get_scenario", "get_scenario_worldview", "get_scenario_forbidden",
+            "list_scenario_forbidden_candidates", "list_scenario_shares", "list_shares_to_me",
+            "list_my_standalone_chapters", "get_chapter",
+            "list_my_worldviews", "list_shared_worldviews", "list_attachable_worldviews",
+            "get_worldview", "list_worldview_shares",
+            "list_my_bookshelves", "get_bookshelf",
+            // NPC 角色卡
+            "get_npc_character", "list_copyable_npc_characters", "list_npc_shares",
+            "get_npc_items", "get_npc_abilities", "get_character_effective_attrs",
+            "get_npc_persona", "list_race_attrs",
+            // 地图 / 建筑
+            "get_map", "list_map_cells", "list_map_characters", "list_map_cell_buffs",
+            "list_map_buildings", "list_cell_type_stamina",
+            "get_building", "list_copyable_buildings", "list_building_shares",
+            // 定义与价格
+            "get_item", "get_skill", "list_skill_prices", "get_talent", "list_talent_prices",
+            "list_buffs", "get_buff", "list_shop_players", "list_shop_prices", "list_pricing_shops",
+            // 旧有发现类 / 辅助
+            "whoami", "list_my_scenarios", "list_scenario_chapters", "list_shelvable_scenarios",
+            "list_my_maps", "list_my_buildings", "list_my_npc_characters",
+            "list_items", "list_skills", "list_talents", "list_races", "list_professions", "list_dicts");
 
     /** 新建类写工具名（8 个）。名字取自 `@McpTool(name = ...)`，不是方法名。 */
     private static final List<String> CREATE_TOOLS = List.of(
@@ -76,6 +89,56 @@ class McpFlowTest extends AbstractApiTest {
             "create_item",
             "create_skill",
             "create_talent");
+
+    /**
+     * 其余**非破坏性写工具**（23 个含上面的 8 个 create_*）：追加新记录 / 上传 / 落位 / upsert，
+     * 不毁既有内容——`readOnlyHint=false` 且 `destructiveHint=false`。
+     */
+    private static final List<String> NON_DESTRUCTIVE_WRITE_TOOLS = List.of(
+            "create_scenario", "create_scenario_chapter", "create_map", "create_building",
+            "create_npc_character", "create_item", "create_skill", "create_talent",
+            "create_standalone_chapter", "create_worldview", "create_bookshelf", "create_buff",
+            "grant_skill_to_players", "grant_talent_to_players",
+            "upsert_map_cells", "attach_map_cell_buff",
+            "place_map_building", "place_fixed_building", "place_character_on_map",
+            "copy_building", "copy_npc_character", "add_npc_item", "upload_image");
+
+    /**
+     * 会改动既有记录 / 关系的写工具（78 个）：`readOnlyHint=false` 且 `destructiveHint=true`。
+     * 这三张表合起来必须恰好等于 `tools/list` 返回的全部工具（共 156 个）。
+     */
+    private static final List<String> DESTRUCTIVE_WRITE_TOOLS = List.of(
+            // 内容创作
+            "update_scenario", "publish_scenario", "unpublish_scenario", "archive_scenario",
+            "unarchive_scenario", "transfer_scenario", "set_scenario_worldview",
+            "save_scenario_forbidden", "share_scenario", "revoke_scenario_share",
+            "update_chapter", "attach_chapter", "detach_chapter", "publish_chapter",
+            "unpublish_chapter", "transfer_chapter",
+            "update_worldview", "enable_worldview", "disable_worldview", "share_worldview",
+            "revoke_worldview_share", "transfer_worldview",
+            "update_bookshelf", "enable_bookshelf", "disable_bookshelf",
+            "shelve_scenario", "delist_scenario",
+            // NPC
+            "update_npc_character", "enable_npc_character", "disable_npc_character",
+            "transfer_npc_character", "share_npc_character", "revoke_npc_share",
+            "equip_npc_item", "unequip_npc_item", "remove_npc_item",
+            "grant_character_talent", "revoke_character_talent",
+            "grant_character_skill", "revoke_character_skill",
+            "refresh_character_abilities", "bind_npc_persona",
+            // 地图 / 建筑
+            "update_map", "delete_map", "remove_map_cell_buff",
+            "remove_map_building", "destroy_map_building", "ruin_map_building_cell",
+            "restore_map_building_cell", "restore_map_building", "leave_map",
+            "update_building", "enable_building", "disable_building", "transfer_building",
+            "share_building", "revoke_building_share", "abandon_building_share", "delete_building",
+            // 定义与价格
+            "update_item", "enable_item", "disable_item",
+            "update_skill", "enable_skill", "disable_skill",
+            "set_skill_price", "enable_skill_price", "disable_skill_price",
+            "update_talent", "enable_talent", "disable_talent",
+            "set_talent_price", "enable_talent_price", "disable_talent_price",
+            "update_buff", "enable_buff", "disable_buff",
+            "set_shop_price");
 
     /** JSON 解析用（与 Spring MVC 同一套 Jackson 3）。 */
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -96,7 +159,7 @@ class McpFlowTest extends AbstractApiTest {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
-    /** 握手 + 工具清单：20 个工具（13 只读 + 8 新建），逐个按名字核对。 */
+    /** 握手 + 工具清单：156 个工具（55 只读 + 23 非破坏性写 + 78 改动既有记录的写），逐个按名字核对。 */
     @Test
     void authenticatedClientCanInitializeAndListTools() {
         String token = createShopAndLogin("it_mcp_" + suffix);
@@ -106,13 +169,16 @@ class McpFlowTest extends AbstractApiTest {
 
         Map<String, Map<String, Object>> tools = toolsByName(rpc(token, sessionId, 2, "tools/list", "{}"));
 
-        assertThat(tools).as("工具总数 = 13 个只读（含 whoami）+ 8 个 create_* = 21").hasSize(21);
-        assertThat(tools.keySet())
-                .as("13 个只读工具都要在")
-                .containsAll(READ_TOOLS);
-        assertThat(tools.keySet())
-                .as("8 个新建工具都要在")
-                .containsAll(CREATE_TOOLS);
+        java.util.Set<String> expected = new java.util.TreeSet<>();
+        expected.addAll(READ_TOOLS);
+        expected.addAll(NON_DESTRUCTIVE_WRITE_TOOLS);
+        expected.addAll(DESTRUCTIVE_WRITE_TOOLS);
+        assertThat(READ_TOOLS).as("只读工具清单无重复").doesNotHaveDuplicates();
+        assertThat(NON_DESTRUCTIVE_WRITE_TOOLS).as("非破坏性写工具清单无重复").doesNotHaveDuplicates();
+        assertThat(DESTRUCTIVE_WRITE_TOOLS).as("破坏性写工具清单无重复").doesNotHaveDuplicates();
+        assertThat(expected).as("三张清单互不重叠且合计 156 个工具").hasSize(156);
+        assertThat(tools.keySet()).as("注册的工具集合必须与三张清单完全一致（不抽样）")
+                .containsExactlyInAnyOrderElementsOf(expected);
     }
 
     /**
@@ -197,6 +263,36 @@ class McpFlowTest extends AbstractApiTest {
         }
     }
 
+    /**
+     * 全部 156 个工具的标注都必须是事实描述：
+     * 只读 → readOnly=true、destructive=false；非破坏性写 → readOnly=false、destructive=false；
+     * 改既有记录的写 → readOnly=false、destructive=true。任何新加工具没标注解（Spring AI 默认
+     * readOnly=false、destructive=true）都会在这条里暴露成「只读/非破坏性类别的标注不符」。
+     */
+    @Test
+    void everyToolHasTruthfulAnnotations() {
+        String token = createShopAndLogin("it_mcp_anno_" + suffix);
+        String sessionId = initialize(token);
+        Map<String, Map<String, Object>> tools = toolsByName(rpc(token, sessionId, 2, "tools/list", "{}"));
+
+        for (String name : READ_TOOLS) {
+            Map<String, Object> a = annotationsOf(tools.get(name));
+            assertThat(a.get("readOnlyHint")).as("%s 只读工具 readOnlyHint=true", name).isEqualTo(Boolean.TRUE);
+            assertThat(a.get("destructiveHint")).as("%s 只读工具 destructiveHint=false", name).isEqualTo(Boolean.FALSE);
+            assertThat(a.get("openWorldHint")).as("%s openWorldHint=false", name).isEqualTo(Boolean.FALSE);
+        }
+        for (String name : NON_DESTRUCTIVE_WRITE_TOOLS) {
+            Map<String, Object> a = annotationsOf(tools.get(name));
+            assertThat(a.get("readOnlyHint")).as("%s 会写库 readOnlyHint=false", name).isEqualTo(Boolean.FALSE);
+            assertThat(a.get("destructiveHint")).as("%s 非破坏性写 destructiveHint=false", name).isEqualTo(Boolean.FALSE);
+        }
+        for (String name : DESTRUCTIVE_WRITE_TOOLS) {
+            Map<String, Object> a = annotationsOf(tools.get(name));
+            assertThat(a.get("readOnlyHint")).as("%s 会写库 readOnlyHint=false", name).isEqualTo(Boolean.FALSE);
+            assertThat(a.get("destructiveHint")).as("%s 改既有记录 destructiveHint=true", name).isEqualTo(Boolean.TRUE);
+        }
+    }
+
     /** 工具结果受**同一套可见性规则**约束：别人的草稿剧本，通过 MCP 也看不到。 */
     @Test
     void toolResultsObeyTheSameVisibilityRules() {
@@ -256,6 +352,87 @@ class McpFlowTest extends AbstractApiTest {
             assertThat(result).as("%s 应当对玩家报错", call[0]).contains("\"isError\":true");
             assertThat(result).as("%s 的错误应当可读（带 40300）", call[0]).contains("40300");
         }
+    }
+
+    /**
+     * **玩家调每一个注册的 MCP 工具都被拒**（全部 156 个，不抽样）。
+     *
+     * 参数不是手写的：按每个工具 `tools/list` 返回的 inputSchema 递归生成「满足 required 的最小
+     * 占位参数」——这样不会在 schema 校验阶段先失败（那样文案不含 40300），每条都必须到达
+     * 工具方法第一行的 `assertShopRole()` 并拿到可读的 40300。
+     */
+    @Test
+    void playerTokenIsRejectedByEveryRegisteredTool() {
+        String player = createUserAndLogin("it_mcp_allgate_" + suffix, Roles.PLAYER);
+        String session = initialize(player);
+        Map<String, Map<String, Object>> tools = toolsByName(rpc(player, session, 2, "tools/list", "{}"));
+
+        assertThat(tools).as("工具总数应为 156").hasSize(156);
+        for (Map.Entry<String, Map<String, Object>> entry : tools.entrySet()) {
+            String name = entry.getKey();
+            Map<String, Object> args = new LinkedHashMap<>();
+            Object schema = entry.getValue().get("inputSchema");
+            if (schema instanceof Map<?, ?> schemaMap) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> typed = (Map<String, Object>) schemaMap;
+                Object generated = placeholderFor(typed);
+                if (generated instanceof Map<?, ?> argMap) {
+                    for (Map.Entry<?, ?> e : argMap.entrySet()) {
+                        args.put(String.valueOf(e.getKey()), e.getValue());
+                    }
+                }
+            }
+            String argsJson = MAPPER.writeValueAsString(args);
+            String result = callTool(player, session, name, argsJson);
+            assertThat(result).as("%s 应当对玩家报错（args=%s）", name, argsJson).contains("\"isError\":true");
+            assertThat(result).as("%s 的错误应可读并带 40300（args=%s）", name, argsJson).contains("40300");
+        }
+    }
+
+    /** 按 inputSchema 生成满足 required 的最小占位值（对象递归、数组给空、标量给合法类型）。 */
+    private Object placeholderFor(Map<String, Object> schema) {
+        Object enumValues = schema.get("enum");
+        if (enumValues instanceof List<?> list && !list.isEmpty()) {
+            return list.getFirst();
+        }
+        Object type = schema.get("type");
+        if (type instanceof List<?> types) {
+            Object chosen = "string";
+            for (Object t : types) {
+                if (!"null".equals(String.valueOf(t))) {
+                    chosen = t;
+                    break;
+                }
+            }
+            type = chosen;
+        }
+        String typeName = type == null ? (schema.containsKey("properties") ? "object" : "string")
+                : String.valueOf(type);
+        return switch (typeName) {
+            case "object" -> {
+                Map<String, Object> result = new LinkedHashMap<>();
+                Object required = schema.get("required");
+                Object props = schema.get("properties");
+                if (required instanceof List<?> keys && props instanceof Map<?, ?> properties) {
+                    Map<?, ?> rawProperties = properties;
+                    for (Object key : keys) {
+                        Object propSchema = rawProperties.get(key);
+                        if (propSchema instanceof Map<?, ?> ps) {
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> typed = (Map<String, Object>) ps;
+                            result.put(String.valueOf(key), placeholderFor(typed));
+                        } else {
+                            result.put(String.valueOf(key), "x");
+                        }
+                    }
+                }
+                yield result;
+            }
+            case "array" -> new java.util.ArrayList<>();
+            case "integer", "number" -> 1;
+            case "boolean" -> Boolean.FALSE;
+            default -> "x";
+        };
     }
 
     /**
