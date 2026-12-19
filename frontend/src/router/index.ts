@@ -110,6 +110,13 @@ const routes: RouteRecordRaw[] = [
         component: () => import('../views/worldview/WorldviewListView.vue'),
         meta: { shopOnly: true }
       },
+      // 内容创作 · 人格：本地人格配置的完整 CRUD（仅店家含管理员；列表只看自己的）。
+      {
+        path: 'personas',
+        name: 'personas',
+        component: () => import('../views/content/PersonaListView.vue'),
+        meta: { shopOnly: true }
+      },
 
       {
         path: 'bookshelves',
@@ -458,6 +465,13 @@ const routes: RouteRecordRaw[] = [
         path: 'admin/oauth-clients',
         name: 'admin-oauth-clients',
         component: () => import('../views/admin/OAuthClientsView.vue'),
+        meta: { adminOnly: true }
+      },
+      // 运营管理 · AI中心配置（页面 / PUT 仅管理员；平台级单行连接，所有管理员与店家共用；Token 永不回显）。
+      {
+        path: 'admin/ai-center-config',
+        name: 'admin-ai-center-config',
+        component: () => import('../views/admin/AiCenterConfigView.vue'),
         meta: { adminOnly: true }
       }
     ]

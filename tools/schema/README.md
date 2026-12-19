@@ -165,8 +165,9 @@ node tools/schema/generate.mjs --check
 2. 唯一约束在设计源的 `indexes` 里写 `"unique": true`（见上节）；**不要建外键**（约定 7）；
 3. 需要新的字典码值时，在 `seeds/dict.json` 加一条（见上节）；
 4. `node tools/schema/generate.mjs`（同时更新 `schema.sql` 与 `docs/表设计总览.md` 的自动段）；
-5. 在 `backend/src/test/java/com/flyfish/prd/SchemaInitTest.java` 补上对应的结构断言；
-6. `cd backend && mvn test`。
+5. 若新增了字典种子，还要把同样的幂等 `insert ... where not exists` 语句追加到本次新增的 `db/migration/V{n}__*.sql`（`migration-draft.mjs` 只生成结构，不生成种子）；
+6. 在 `backend/src/test/java/com/flyfish/prd/SchemaInitTest.java` 补上对应的结构断言；
+7. `cd backend && mvn test`。
 
 **方向要说清楚**：`designs/*.json` 是 ctdutil 的**输入**，不是它的输出。它由人编写（目前就是手工写），
 `generate.mjs` 把它喂给 ctdutil，产出才是 `schema.sql`。

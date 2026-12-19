@@ -495,6 +495,89 @@ class McpDomainFlowTest extends AbstractApiTest {
         assertThat(raw(a, "list_my_maps", map())).doesNotContain(mapId);
     }
 
+    // ==================== 内容创作：人格（本地 CRUD 全部开放） ====================
+
+    @Test
+    void personaToolsAreFullyOpenAndOwnerScoped() {
+        Account a = account(Roles.SHOP, "it_mcpd_pa_" + suffix, null);
+        Account b = account(Roles.SHOP, "it_mcpd_pb_" + suffix, null);
+        String wv1 = str(ok(a, "create_worldview", in(map(
+                "worldviewTitle", "MCP人格世界观-" + suffix, "worldviewContent", "世界观一"))).get("worldviewId"));
+        String wv2 = str(ok(a, "create_worldview", in(map(
+                "worldviewTitle", "MCP人格世界观二-" + suffix, "worldviewContent", "世界观二"))).get("worldviewId"));
+
+        // 建：必须挂靠可见世界观；初始启用、creatorId 取令牌、标签归一
+        Map<String, Object> created = ok(a, "create_persona", in(map(
+                "personaName", "MCP人格-" + suffix,
+                "worldviewId", wv1,
+                "title", "守门人",
+                "description", "沉默但可靠",
+                "systemPrompt", "只回答必要的话。",
+                "tags", "守门人， 冷静, 守门人")));
+        String personaId = str(created.get("personaId"));
+        assertThat(created.get("status")).isEqualTo("ENABLED");
+        assertThat(created.get("creatorId")).isEqualTo(a.userId());
+        assertThat(created.get("tags")).isEqualTo("守门人,冷静");
+        assertThat(created.get("worldviewId")).isEqualTo(wv1);
+        assertThat(created.get("worldviewName")).isEqualTo("MCP人格世界观-" + suffix);
+        assertThat(created.get("aiCenterPersonaId")).isNull();
+
+        // 列表 / 搜索 / 详情
+        assertThat(raw(a, "list_personas", map())).contains(personaId);
+        assertThat(raw(a, "list_personas", map("keyword", "可靠 守门人"))).contains(personaId);
+        assertThat(raw(a, "list_personas", map("keyword", "不存在的词"))).doesNotContain(personaId);
+        Map<String, Object> detail = ok(a, "get_persona", map("personaId", personaId));
+        assertThat(detail.get("personaName")).isEqualTo("MCP人格-" + suffix);
+        assertThat(detail.get("systemPrompt")).isEqualTo("只回答必要的话。");
+        assertThat(detail.get("worldviewId")).isEqualTo(wv1);
+        assertThat(detail.get("worldviewName")).isEqualTo("MCP人格世界观-" + suffix);
+        assertThat(detail.get("aiCenterPersonaId")).isNull();
+
+        // 改（部分更新：null 不改，空串清空；worldviewId 可改挂到另一个可见世界观）
+        Map<String, Object> updated = ok(a, "update_persona", in(map(
+                "personaId", personaId,
+                "personaName", "MCP人格改-" + suffix,
+                "worldviewId", wv2,
+                "title", "",
+                "tags", "向导, 可靠")));
+        assertThat(updated.get("personaName")).isEqualTo("MCP人格改-" + suffix);
+        assertThat(updated.get("title")).isNull();
+        assertThat(updated.get("description")).isEqualTo("沉默但可靠");
+        assertThat(updated.get("tags")).isEqualTo("向导,可靠");
+        assertThat(updated.get("worldviewId")).isEqualTo(wv2);
+        assertThat(updated.get("worldviewName")).isEqualTo("MCP人格世界观二-" + suffix);
+        Map<String, Object> restAfterUpdate = data(get("/api/personas/" + personaId, a.token()));
+        assertThat(restAfterUpdate.get("personaName")).isEqualTo("MCP人格改-" + suffix);
+        assertThat(restAfterUpdate.get("systemPrompt")).isEqualTo("只回答必要的话。");
+        assertThat(restAfterUpdate.get("worldviewId")).isEqualTo(wv2);
+        assertThat(restAfterUpdate.get("worldviewName")).isEqualTo("MCP人格世界观二-" + suffix);
+
+        // 停 / 启（幂等）并可按状态过滤
+        assertThat(ok(a, "disable_persona", map("personaId", personaId)).get("status")).isEqualTo("DISABLED");
+        assertThat(raw(a, "list_personas", map("status", "DISABLED"))).contains(personaId);
+        assertThat(raw(a, "list_personas", map("status", "ENABLED"))).doesNotContain(personaId);
+        assertThat(ok(a, "enable_persona", map("personaId", personaId)).get("status")).isEqualTo("ENABLED");
+
+        // 他人的列表看不到；他人改删被归属规则拒绝（不是角色闸门 40300）
+        assertThat(raw(b, "list_personas", map())).doesNotContain(personaId);
+        String foreignUpdate = callTool(b.token(), b.session(), "update_persona",
+                MAPPER.writeValueAsString(in(map("personaId", personaId, "personaName", "hijack"))));
+        assertThat(foreignUpdate).contains("\"isError\":true");
+        assertThat(toolText(foreignUpdate)).contains("只能查看或修改自己创建的人格").doesNotContain("40300");
+
+        // 删（软删留痕）：列表消失，详情按 40435 报错，数据库行仍在且状态 DELETED
+        assertThat(ok(a, "delete_persona", map("personaId", personaId)).get("status")).isEqualTo("DELETED");
+        assertThat(raw(a, "list_personas", map())).doesNotContain(personaId);
+        String afterDelete = callTool(a.token(), a.session(), "get_persona",
+                MAPPER.writeValueAsString(map("personaId", personaId)));
+        assertThat(afterDelete).contains("\"isError\":true");
+        assertThat(toolText(afterDelete)).contains("人格不存在");
+        ResponseEntity<Map> restDeleted = get("/api/personas/" + personaId, a.token());
+        assertThat(restDeleted.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(jdbc.queryForObject("select status from public.t_persona where persona_id = ?",
+                String.class, personaId)).isEqualTo("DELETED");
+    }
+
     // ==================== MCP 调用辅助 ====================
 
     private Account admin(String loginName) {

@@ -7,7 +7,7 @@
  *   BASE=http://localhost:9090 node tools/smoke/mcp-handshake.mjs
  *
  * 退出码 0 表示全过。它盯四件事：**匿名必须进不来、且 401 要带 `WWW-Authenticate`**、
- * 带令牌时工具能列能调（156 个工具、标注真实），以及**写工具真的能改出东西、且能被读口读回来**。
+ * 带令牌时工具能列能调（163 个工具、标注真实），以及**写工具真的能改出东西、且能被读口读回来**。
  *
  * ## 入参形状
  *
@@ -20,17 +20,18 @@ const endpoint = base + '/mcp';
 const PROTOCOL_VERSION = '2025-06-18';
 
 /** 2026-12-19 口径：内容创作 + 定义与价格两个菜单下店家可操作的全部功能。 */
-const TOTAL_TOOLS = 156;
-const READ_ONLY_TOOLS = 55;
+const TOTAL_TOOLS = 163;
+const READ_ONLY_TOOLS = 57;
 const CREATE_TOOLS = [
   'create_scenario', 'create_scenario_chapter', 'create_map', 'create_building',
-  'create_npc_character', 'create_item', 'create_skill', 'create_talent',
+  'create_npc_character', 'create_item', 'create_skill', 'create_talent', 'create_persona',
 ];
 const SPOT_TOOLS = [
   'update_scenario', 'update_npc_character', 'update_item', 'update_skill', 'update_talent',
   'update_buff', 'set_shop_price', 'publish_scenario', 'transfer_scenario', 'upload_image',
   'save_scenario_forbidden', 'get_scenario_worldview', 'list_shop_prices', 'delete_map',
   'place_map_building', 'grant_skill_to_players', 'list_pricing_shops', 'whoami',
+  'list_personas', 'get_persona', 'update_persona', 'delete_persona', 'enable_persona', 'disable_persona',
 ];
 
 let token = process.env.TOKEN ?? null;

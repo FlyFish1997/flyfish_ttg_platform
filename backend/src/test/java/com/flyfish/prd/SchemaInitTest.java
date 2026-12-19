@@ -596,7 +596,8 @@ class SchemaInitTest {
                         // （D150 / 批次 146，契约 §138）：角色事件身份 ACTOR / AFFECTED 两组共 2 条码值。
                         // ⚠️ 加进白名单这一步同样不能漏——下面的 SQL 是 dict_type in (…)，漏了的表现是
                         // 「期望 224、实际仍是 222」。
-                        + " 'CAMPAIGN_EVENT_ROLE')",
+                        // AI 中心配置 / 内容创作人格（PERSONA_STATUS：ENABLED / DISABLED / DELETED，共 3 条码值）
+                        + " 'CAMPAIGN_EVENT_ROLE', 'PERSONA_STATUS')",
                 Integer.class);
         // ：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // ：新字典 OPERATION_ACTION +1 → 104
@@ -647,7 +648,8 @@ class SchemaInitTest {
     // （D182 / 批次 166，用户 2026-12-13）：CAMPAIGN_STATUS 追加 PAUSED（暂停中）1 个码值 → 209 + 1 = 210。
     // （D183 / 契约 §158）：CAMPAIGN_ACTION_TYPE 追加 GIVE_ITEM / EXPLORE 2 个码值 → 210 + 2 = 212。
     // （2026-12-18 用户追加雪地格类型）：MAP_CELL_TYPE 追加 SNOW 1 个码值 → 212 + 1 = 213（类型数仍 72）。
-    assertThat(n).isEqualTo(213);
+    // 人格状态 PERSONA_STATUS 3 个码值 → 213 + 3 = 216。
+    assertThat(n).isEqualTo(216);
     }
 
     /**
@@ -3373,7 +3375,8 @@ class SchemaInitTest {
                 // （批次 159 / 契约 §149.2）：新增 1 张表 T_CAMPAIGN_BUILDING_SNAPSHOT（14 列）→ 表 82 + 1 = 83。
                 // （业务规则书）：新增 2 张表 T_RULE_BOOK（9 列）+ T_RULE_CHAPTER（12 列）→ 表 83 + 2 = 85。
                 // （D190 / 契约 §167，数据库迁移方案 A）：新增迁移历史表 T_SCHEMA_VERSION（9 列）→ 表 85 + 1 = 86。
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(86);
+                // （AI 中心配置 + 人格）：新增 T_AI_CENTER_ADMIN_CONFIG（9 列）+ T_PERSONA（13 列）→ 表 86 + 2 = 88。
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(88);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
@@ -3393,7 +3396,8 @@ class SchemaInitTest {
                 // （用户 2026-12-19）：T_CAMPAIGN_CHARACTER 加 turn_designated 1 列 → 1106 + 1 = 1107。
                 // （D190 / 契约 §167）：新表 T_SCHEMA_VERSION 9 列（version / description / script_name / checksum /
                 // created_at / updated_at / reserve_1..3）→ 1107 + 9 = 1116。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1116);
+                // （AI 中心配置 + 人格）：T_AI_CENTER_ADMIN_CONFIG 9 列 + T_PERSONA 15 列（含 worldview_id / ai_center_persona_id）+ T_WORLDVIEW 1 列 → 1116 + 25 = 1141。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1141);
     }
 
     /**
@@ -3687,7 +3691,9 @@ class SchemaInitTest {
                 "最后修改时间（同时是快照里的「版本时间」）",
                 "备用字段1（用途待定）",
                 "备用字段2（用途待定）",
-                "备用字段3（用途待定）");
+                "备用字段3（用途待定）",
+                // AI 中心同步 ID：追加在表末尾（V3 ALTER 加列也落在末尾，列序才与新建库一致）。
+                "AI 中心返回的世界观 ID（同步成功后保存；为空 = 尚未同步；同步失败不改动）");
     }
 
     /**
@@ -3926,6 +3932,75 @@ class SchemaInitTest {
                 "select index_name from information_schema.indexes where table_name = 'T_RULE_CHAPTER'",
                 String.class);
         assertThat(indexes).anyMatch(name -> "IDX_RULE_CHAPTER_TREE".equalsIgnoreCase(name));
+    }
+
+    /** 平台级 AI 中心配置表与人格表：列形态、注释逐字落库，人格按创建者与世界观建索引。 */
+    @Test
+    void aiCenterAdminConfigAndPersonaTablesAreCreatedWithComments() {
+        assertThat(tableExists("T_AI_CENTER_ADMIN_CONFIG")).isTrue();
+        assertThat(tableExists("T_PERSONA")).isTrue();
+
+        // 主键列 NOT NULL（assertVarcharColumn 是给可空列用的，主键单独核对）
+        Map<String, Object> adminId = jdbc.queryForMap(
+                "select data_type, character_maximum_length, is_nullable from information_schema.columns "
+                        + "where table_name = 'T_AI_CENTER_ADMIN_CONFIG' and column_name = 'ADMIN_ID'");
+        assertThat(adminId.get("DATA_TYPE")).isEqualTo("CHARACTER VARYING");
+        assertThat(number(adminId, "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
+        assertThat(adminId.get("IS_NULLABLE")).isEqualTo("NO");
+        assertVarcharColumn("T_AI_CENTER_ADMIN_CONFIG", "BASE_URL", 500);
+        assertVarcharColumn("T_AI_CENTER_ADMIN_CONFIG", "AI_CENTER_USER_ID", 128);
+        assertVarcharColumn("T_AI_CENTER_ADMIN_CONFIG", "AUTH_TOKEN_CIPHER", 4000);
+        assertThat(tableRemark("T_AI_CENTER_ADMIN_CONFIG"))
+                .isEqualTo("平台级 AI 中心接入配置（全平台固定单行，admin_id = PLATFORM；所有管理员与店家同步共用；鉴权 Token 只存 AES-256-GCM 密文，接口永不回显）");
+        assertThat(columnRemarks("T_AI_CENTER_ADMIN_CONFIG")).containsExactly(
+                "配置行主键（平台级固定单行，恒为 PLATFORM；沿用列名/结构，不再按管理员隔离）",
+                "平台级 AI 中心根地址（http/https，末尾斜杠会被去掉；为空 = 未配置）",
+                "平台级 AI 中心用户ID（同步维度第一段；为空 = 未配置）",
+                "AI 中心鉴权 Token 的 AES-256-GCM 密文（v1:Base64(IV|密文+认证标签)；绝不明文存储或回显）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+
+        Map<String, Object> personaId = jdbc.queryForMap(
+                "select data_type, character_maximum_length, is_nullable from information_schema.columns "
+                        + "where table_name = 'T_PERSONA' and column_name = 'PERSONA_ID'");
+        assertThat(personaId.get("DATA_TYPE")).isEqualTo("CHARACTER VARYING");
+        assertThat(number(personaId, "CHARACTER_MAXIMUM_LENGTH")).isEqualTo(32);
+        assertThat(personaId.get("IS_NULLABLE")).isEqualTo("NO");
+        assertVarcharColumn("T_PERSONA", "PERSONA_NAME", 200);
+        assertVarcharColumn("T_PERSONA", "TITLE", 200);
+        assertVarcharColumn("T_PERSONA", "DESCRIPTION", 4000);
+        assertVarcharColumn("T_PERSONA", "SYSTEM_PROMPT", 20000);
+        assertVarcharColumn("T_PERSONA", "TAGS", 1000);
+        assertVarcharColumn("T_PERSONA", "WORLDVIEW_ID", 32);
+        assertVarcharColumn("T_PERSONA", "STATUS", 64);
+        assertVarcharColumn("T_PERSONA", "AI_CENTER_PERSONA_ID", 32);
+        assertVarcharColumn("T_PERSONA", "CREATOR_ID", 32);
+        assertThat(tableRemark("T_PERSONA"))
+                .isEqualTo("人格（内容创作模块的 AI 人格配置，挂靠 PRD 世界观、按创建者隔离；与角色卡上的外部 persona_id 是两件事）");
+        assertThat(columnRemarks("T_PERSONA")).containsExactly(
+                "人格ID（PRD 本地主键；与 T_CHARACTER.persona_id 的外部人格 ID 无关）",
+                "人格名称",
+                "身份 / 定位（可空，如「守门人」「冷静的向导」）",
+                "人格简介（可空）",
+                "系统提示词（可空，≤ 20000 字符）",
+                "标签（英文逗号分隔，可空）",
+                "所属世界观（存世界观表的 worldview_id；必填，创建/编辑时校验存在且当前用户可见）",
+                "状态：启用 / 停用 / 已删除（取字典 PERSONA_STATUS；已删除仅软删留痕）",
+                "AI 中心返回的人格 ID（同步成功后保存；为空 = 尚未同步；同步失败不改动）",
+                "创建者（存用户表的 user_id；只有创建者本人可改删，列表只看自己的）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.index_columns "
+                        + "where table_name = 'T_PERSONA' and index_name = 'IDX_T_PERSONA_01'",
+                String.class))
+                .as("人格索引建在 creator_id 上").containsExactly("CREATOR_ID");
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.index_columns "
+                        + "where table_name = 'T_PERSONA' and index_name = 'IDX_T_PERSONA_WORLDVIEW_ID'",
+                String.class))
+                .as("人格索引建在 worldview_id 上").containsExactly("WORLDVIEW_ID");
     }
 
 }

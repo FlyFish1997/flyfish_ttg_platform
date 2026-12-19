@@ -94,7 +94,9 @@ export const http = {
    */
   get: <T>(path: string, noAuth = false) => request<T>('GET', path, undefined, noAuth),
   post: <T>(path: string, body?: unknown, noAuth?: boolean) => request<T>('POST', path, body ?? {}, noAuth),
-  put: <T>(path: string, body?: unknown, noAuth?: boolean) => request<T>('PUT', path, body ?? {}, noAuth)
+  put: <T>(path: string, body?: unknown, noAuth?: boolean) => request<T>('PUT', path, body ?? {}, noAuth),
+  /** DELETE（如人格软删除）；统一响应解包与 401/40100 清令牌同 GET/POST/PUT。 */
+  delete: <T>(path: string) => request<T>('DELETE', path)
 }
 
 /**

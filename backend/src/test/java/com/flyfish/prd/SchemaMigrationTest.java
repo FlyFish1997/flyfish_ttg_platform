@@ -41,18 +41,19 @@ class SchemaMigrationTest {
         DriverManagerDataSource ds = new DriverManagerDataSource(memUrl(), "sa", "");
         SchemaMigrator migrator = new SchemaMigrator(ds, false, SchemaMigrator.DEFAULT_LOCATION);
 
-        assertThat(migrator.migrate()).as("空库应执行 V1、V2 两个脚本").isEqualTo(2);
+        assertThat(migrator.migrate()).as("空库应执行 V1、V2、V3 三个脚本").isEqualTo(3);
         try (Connection conn = ds.getConnection()) {
-            assertThat(history(conn)).containsExactly("V1|V1__baseline.sql", "V2|V2__legacy_catchup.sql");
+            assertThat(history(conn)).containsExactly("V1|V1__baseline.sql", "V2|V2__legacy_catchup.sql",
+                    "V3|V3__ai_center_config_and_persona.sql");
             assertThat(scalar(conn, "select count(*) from information_schema.tables where table_schema = 'PUBLIC'"))
-                    .as("空库建完后公开表数 = 86（含迁移历史表）").isEqualTo(86);
+                    .as("空库建完后公开表数 = 88（含迁移历史表）").isEqualTo(88);
             assertThat(scalar(conn, "select count(*) from public.t_schema_version where length(checksum) = 64 and created_at is not null and updated_at is not null"))
-                    .isEqualTo(2);
+                    .isEqualTo(3);
         }
 
         assertThat(migrator.migrate()).as("已是最新时重复调用不执行任何脚本").isZero();
         try (Connection conn = ds.getConnection()) {
-            assertThat(history(conn)).hasSize(2);
+            assertThat(history(conn)).hasSize(3);
         }
     }
 
@@ -73,10 +74,11 @@ class SchemaMigrationTest {
         DriverManagerDataSource ds = new DriverManagerDataSource(url, "sa", "");
         SchemaMigrator migrator = new SchemaMigrator(ds, false, SchemaMigrator.DEFAULT_LOCATION);
 
-        assertThat(migrator.migrate()).as("存量库只执行 V2（V1 记为基线跳过），返回实际执行 1 个").isEqualTo(1);
+        assertThat(migrator.migrate()).as("存量库跳过 V1，执行 V2 与 V3，返回实际执行 2 个").isEqualTo(2);
 
         try (Connection conn = ds.getConnection()) {
-            assertThat(history(conn)).containsExactly("V1|V1__baseline.sql", "V2|V2__legacy_catchup.sql");
+            assertThat(history(conn)).containsExactly("V1|V1__baseline.sql", "V2|V2__legacy_catchup.sql",
+                    "V3|V3__ai_center_config_and_persona.sql");
             assertThat(historyDescription(conn, "V1")).as("V1 必须标注为存量库基线（跳过执行）").contains("存量库基线");
             assertThat(historyDescription(conn, "V2")).doesNotContain("存量库基线");
             // 老表缺失的列被补回（包括最近新增的 turn_designated 等）
@@ -92,7 +94,7 @@ class SchemaMigrationTest {
             assertThat(scalar(conn, "select count(*) from public.t_campaign_character where turn_designated is null")).isEqualTo(1);
             // 老库没有的其它表由 V2 的 create table if not exists 补齐
             assertThat(scalar(conn, "select count(*) from information_schema.tables where table_schema='PUBLIC'"))
-                    .isEqualTo(86);
+                    .isEqualTo(88);
             assertThat(scalar(conn, "select count(*) from information_schema.tables where table_schema='PUBLIC' and table_name='T_RULE_BOOK'"))
                     .isEqualTo(1);
         }
@@ -144,12 +146,12 @@ class SchemaMigrationTest {
         DriverManagerDataSource ds = new DriverManagerDataSource(url, "sa", "");
         SchemaMigrator migrator = new SchemaMigrator(ds, true, SchemaMigrator.DEFAULT_LOCATION);
 
-        assertThat(migrator.migrate()).as("存量文件库应执行 V2（V1 跳过）并先备份").isEqualTo(1);
+        assertThat(migrator.migrate()).as("存量文件库应执行 V2、V3（V1 跳过）并先备份").isEqualTo(2);
         Path backupDir = dir.resolve("flyfish.backups");
         assertThat(backupDir).as("备份目录应与库文件同级：<库名>.backups").isDirectory();
         List<Path> backups = new ArrayList<>();
         try (Stream<Path> s = Files.list(backupDir)) {
-            s.filter(p -> p.getFileName().toString().matches("schema-flyfish-\\d{8}-\\d{6}-\\d{3}-v1_to_v2\\.zip"))
+            s.filter(p -> p.getFileName().toString().matches("schema-flyfish-\\d{8}-\\d{6}-\\d{3}-v1_to_v3\\.zip"))
                     .forEach(backups::add);
         }
         assertThat(backups).as("升级前必须生成 1 个 zip 备份，文件名标注 from/to 版本").hasSize(1);
@@ -157,7 +159,8 @@ class SchemaMigrationTest {
         try (Connection conn = ds.getConnection()) {
             assertThat(scalar(conn, "select count(*) from public.t_legacy_probe where id = 'keep-me' and note = '存量数据'"))
                     .as("迁移后存量数据仍在").isEqualTo(1);
-            assertThat(history(conn)).containsExactly("V1|V1__baseline.sql", "V2|V2__legacy_catchup.sql");
+            assertThat(history(conn)).containsExactly("V1|V1__baseline.sql", "V2|V2__legacy_catchup.sql",
+                    "V3|V3__ai_center_config_and_persona.sql");
         }
     }
 

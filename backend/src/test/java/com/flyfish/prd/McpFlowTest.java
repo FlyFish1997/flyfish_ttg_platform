@@ -51,7 +51,7 @@ class McpFlowTest extends AbstractApiTest {
     private static final String PROTOCOL_VERSION = "2025-06-18";
 
     /**
-     * 只读工具名（55 个）。范围口径（2026-12-19 用户拍板）：【内容创作】与【定义与价格】
+     * 只读工具名（57 个，含人格 2 个）。范围口径（2026-12-19 用户拍板）：【内容创作】与【定义与价格】
      * 两个菜单下店家可操作的全部功能，外加建卡/枚举所需的只读辅助（种族/职业/种族数值/字典/玩家名单）
      * 与连接自检 whoami。
      */
@@ -62,6 +62,8 @@ class McpFlowTest extends AbstractApiTest {
             "list_my_standalone_chapters", "get_chapter",
             "list_my_worldviews", "list_shared_worldviews", "list_attachable_worldviews",
             "get_worldview", "list_worldview_shares",
+            // 内容创作 · 人格（本地人格配置，列表只看自己的）
+            "list_personas", "get_persona",
             "list_my_bookshelves", "get_bookshelf",
             // NPC 角色卡
             "get_npc_character", "list_copyable_npc_characters", "list_npc_shares",
@@ -79,7 +81,7 @@ class McpFlowTest extends AbstractApiTest {
             "list_my_maps", "list_my_buildings", "list_my_npc_characters",
             "list_items", "list_skills", "list_talents", "list_races", "list_professions", "list_dicts");
 
-    /** 新建类写工具名（8 个）。名字取自 `@McpTool(name = ...)`，不是方法名。 */
+    /** 新建类写工具名（9 个）。名字取自 `@McpTool(name = ...)`，不是方法名。 */
     private static final List<String> CREATE_TOOLS = List.of(
             "create_scenario",
             "create_scenario_chapter",
@@ -88,10 +90,11 @@ class McpFlowTest extends AbstractApiTest {
             "create_npc_character",
             "create_item",
             "create_skill",
-            "create_talent");
+            "create_talent",
+            "create_persona");
 
     /**
-     * 其余**非破坏性写工具**（23 个含上面的 8 个 create_*）：追加新记录 / 上传 / 落位 / upsert，
+     * 其余**非破坏性写工具**（24 个含上面的 9 个 create_*，含 create_persona）：追加新记录 / 上传 / 落位 / upsert，
      * 不毁既有内容——`readOnlyHint=false` 且 `destructiveHint=false`。
      */
     private static final List<String> NON_DESTRUCTIVE_WRITE_TOOLS = List.of(
@@ -101,11 +104,11 @@ class McpFlowTest extends AbstractApiTest {
             "grant_skill_to_players", "grant_talent_to_players",
             "upsert_map_cells", "attach_map_cell_buff",
             "place_map_building", "place_fixed_building", "place_character_on_map",
-            "copy_building", "copy_npc_character", "add_npc_item", "upload_image");
+            "copy_building", "copy_npc_character", "add_npc_item", "upload_image", "create_persona");
 
     /**
-     * 会改动既有记录 / 关系的写工具（78 个）：`readOnlyHint=false` 且 `destructiveHint=true`。
-     * 这三张表合起来必须恰好等于 `tools/list` 返回的全部工具（共 156 个）。
+     * 会改动既有记录 / 关系的写工具（82 个）：`readOnlyHint=false` 且 `destructiveHint=true`。
+     * 这三张表合起来必须恰好等于 `tools/list` 返回的全部工具（共 163 个）。
      */
     private static final List<String> DESTRUCTIVE_WRITE_TOOLS = List.of(
             // 内容创作
@@ -138,7 +141,9 @@ class McpFlowTest extends AbstractApiTest {
             "update_talent", "enable_talent", "disable_talent",
             "set_talent_price", "enable_talent_price", "disable_talent_price",
             "update_buff", "enable_buff", "disable_buff",
-            "set_shop_price");
+            "set_shop_price",
+            // 内容创作 · 人格
+            "update_persona", "delete_persona", "enable_persona", "disable_persona");
 
     /** JSON 解析用（与 Spring MVC 同一套 Jackson 3）。 */
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -159,7 +164,7 @@ class McpFlowTest extends AbstractApiTest {
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
-    /** 握手 + 工具清单：156 个工具（55 只读 + 23 非破坏性写 + 78 改动既有记录的写），逐个按名字核对。 */
+    /** 握手 + 工具清单：163 个工具（57 只读 + 24 非破坏性写 + 82 改动既有记录的写），逐个按名字核对。 */
     @Test
     void authenticatedClientCanInitializeAndListTools() {
         String token = createShopAndLogin("it_mcp_" + suffix);
@@ -176,7 +181,7 @@ class McpFlowTest extends AbstractApiTest {
         assertThat(READ_TOOLS).as("只读工具清单无重复").doesNotHaveDuplicates();
         assertThat(NON_DESTRUCTIVE_WRITE_TOOLS).as("非破坏性写工具清单无重复").doesNotHaveDuplicates();
         assertThat(DESTRUCTIVE_WRITE_TOOLS).as("破坏性写工具清单无重复").doesNotHaveDuplicates();
-        assertThat(expected).as("三张清单互不重叠且合计 156 个工具").hasSize(156);
+        assertThat(expected).as("三张清单互不重叠且合计 163 个工具").hasSize(163);
         assertThat(tools.keySet()).as("注册的工具集合必须与三张清单完全一致（不抽样）")
                 .containsExactlyInAnyOrderElementsOf(expected);
     }
@@ -264,7 +269,7 @@ class McpFlowTest extends AbstractApiTest {
     }
 
     /**
-     * 全部 156 个工具的标注都必须是事实描述：
+     * 全部 163 个工具的标注都必须是事实描述：
      * 只读 → readOnly=true、destructive=false；非破坏性写 → readOnly=false、destructive=false；
      * 改既有记录的写 → readOnly=false、destructive=true。任何新加工具没标注解（Spring AI 默认
      * readOnly=false、destructive=true）都会在这条里暴露成「只读/非破坏性类别的标注不符」。
@@ -355,7 +360,7 @@ class McpFlowTest extends AbstractApiTest {
     }
 
     /**
-     * **玩家调每一个注册的 MCP 工具都被拒**（全部 156 个，不抽样）。
+     * **玩家调每一个注册的 MCP 工具都被拒**（全部 163 个，不抽样）。
      *
      * 参数不是手写的：按每个工具 `tools/list` 返回的 inputSchema 递归生成「满足 required 的最小
      * 占位参数」——这样不会在 schema 校验阶段先失败（那样文案不含 40300），每条都必须到达
@@ -367,7 +372,7 @@ class McpFlowTest extends AbstractApiTest {
         String session = initialize(player);
         Map<String, Map<String, Object>> tools = toolsByName(rpc(player, session, 2, "tools/list", "{}"));
 
-        assertThat(tools).as("工具总数应为 156").hasSize(156);
+        assertThat(tools).as("工具总数应为 163").hasSize(163);
         for (Map.Entry<String, Map<String, Object>> entry : tools.entrySet()) {
             String name = entry.getKey();
             Map<String, Object> args = new LinkedHashMap<>();
@@ -654,7 +659,9 @@ class McpFlowTest extends AbstractApiTest {
                                 + "\"costs\":[{\"costType\":\"PROFESSION\",\"costAmount\":1}]}}"},
                 new String[]{"create_talent",
                         "{\"input\":{\"talentName\":\"天赋\",\"talentType\":\"ACTIVE\","
-                                + "\"talentLevel\":1}}"});
+                                + "\"talentLevel\":1}}"},
+                new String[]{"create_persona",
+                        "{\"input\":{\"personaName\":\"MCP 权限占位人格\",\"worldviewId\":\"missing\"}}"});
     }
 
     // ---------- MCP 协议辅助（手写 JSON-RPC，不引客户端 SDK）----------

@@ -14,7 +14,8 @@
     { "name": "updated_at", "desc": "最后修改时间（同时是快照里的「版本时间」）", "type": "时间戳" },
     { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
     { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
-    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "ai_center_worldview_id", "desc": "AI 中心返回的世界观 ID（同步成功后保存；为空 = 尚未同步；同步失败不改动）", "type": "字符型", "length": 32 }
   ],
   "pk": { "fields": ["worldview_id"] },
   "indexes": [

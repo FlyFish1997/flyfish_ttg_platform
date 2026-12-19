@@ -61,6 +61,13 @@ public class WorldviewEntity {
     @Column(name = "UPDATED_AT")
     private LocalDateTime updatedAt;
 
+    /**
+     * AI 中心返回的世界观 ID（同步成功后保存；为空 = 尚未同步或尚未关联）。
+     * 同步失败时不得改动这一列；PRD 自己的主键仍是 {@link #worldviewId}。
+     */
+    @Column(name = "AI_CENTER_WORLDVIEW_ID", length = 32)
+    private String aiCenterWorldviewId;
+
     protected WorldviewEntity() {
     }
 
@@ -126,5 +133,13 @@ public class WorldviewEntity {
 
     public void setUpdatedAt(LocalDateTime updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public String getAiCenterWorldviewId() {
+        return aiCenterWorldviewId;
+    }
+
+    public void setAiCenterWorldviewId(String aiCenterWorldviewId) {
+        this.aiCenterWorldviewId = aiCenterWorldviewId;
     }
 }

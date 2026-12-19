@@ -70,7 +70,9 @@ public final class WorldviewDtos {
             String creatorId,
             String status,
             LocalDateTime createdAt,
-            LocalDateTime updatedAt) {
+            LocalDateTime updatedAt,
+            /** AI 中心返回的世界观 ID；为空 = 尚未同步（追加在末尾，兼容既有字段顺序）。 */
+            String aiCenterWorldviewId) {
 
         public static WorldviewView of(WorldviewEntity entity) {
             // 同 ScenarioView.of：默认图的补全靠读侧唯一实现，列里只存用户填的值
@@ -80,7 +82,7 @@ public final class WorldviewDtos {
                     DefaultAssets.worldviewCoverUrl(customCoverUrl),
                     DefaultAssets.isDefaultWorldviewCover(customCoverUrl),
                     entity.getCreatorId(), entity.getStatus(),
-                    entity.getCreatedAt(), entity.getUpdatedAt());
+                    entity.getCreatedAt(), entity.getUpdatedAt(), entity.getAiCenterWorldviewId());
         }
     }
 

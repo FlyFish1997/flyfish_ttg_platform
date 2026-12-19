@@ -102,6 +102,67 @@ export interface ShopGroupView {
   updatedAt: string | null
 }
 
+// ---------- 管理员 AI 中心配置 ----------
+
+/** 平台级 AI 中心连接的配置视图（全平台单行共用）；接口永不返回 Token（明文 / 密文 / 片段均不返回）。 */
+export interface AiCenterConfigView {
+  baseUrl: string
+  aiCenterUserId: string
+  /** 是否已经保存过鉴权 Token（只表示有无，不是 Token 本身）。 */
+  hasAuthToken: boolean
+  /** 三项齐全（地址 + AI 中心用户 ID + 已保存 Token）。 */
+  configured: boolean
+}
+
+export interface UpdateAiCenterConfigRequest {
+  baseUrl: string
+  aiCenterUserId: string
+  /** 留空（空串）= 保留已保存的旧 Token；仅在用户本次输入了新 Token 时填写。 */
+  authToken: string
+}
+
+// ---------- 内容创作 · 人格 ----------
+
+/** 本地人格配置；与角色卡上的外部 persona_id 字符串无关。 */
+export interface PersonaView {
+  personaId: string
+  personaName: string
+  title: string | null
+  description: string | null
+  systemPrompt: string | null
+  /** 英文逗号分隔的标签串；可空。 */
+  tags: string | null
+  /** 字典 PERSONA_STATUS：ENABLED / DISABLED（DELETED 为软删留痕，列表不返回）。 */
+  status: string
+  creatorId: string
+  createdAt: string | null
+  updatedAt: string | null
+  /** 所属 PRD 世界观 ID（必填）。 */
+  worldviewId: string
+  /** 所属世界观标题（读侧实时解析；缺失时为 null）。 */
+  worldviewName: string | null
+  /** AI 中心返回的人格 ID；null = 尚未同步。 */
+  aiCenterPersonaId: string | null
+}
+
+export interface CreatePersonaRequest {
+  personaName: string
+  worldviewId: string
+  title?: string
+  description?: string
+  systemPrompt?: string
+  tags?: string
+}
+
+export interface UpdatePersonaRequest {
+  personaName?: string
+  worldviewId?: string
+  title?: string
+  description?: string
+  systemPrompt?: string
+  tags?: string
+}
+
 // ---------- 内容：剧本与章节 ----------
 
 export interface ScenarioView {
@@ -216,6 +277,8 @@ export interface WorldviewView {
   status: string
   createdAt: string | null
   updatedAt: string | null
+  /** AI 中心返回的世界观 ID；null = 尚未同步（后端追加在末尾，兼容既有字段）。 */
+  aiCenterWorldviewId: string | null
 }
 
 /** 世界观授权记录（只给创建者看）。 */

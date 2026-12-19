@@ -1,6 +1,7 @@
 package com.flyfish.prd.worldview;
 
 import com.flyfish.prd.common.ApiResponse;
+import com.flyfish.prd.aicenter.AiCenterWorldviewSyncService;
 import com.flyfish.prd.security.CurrentUser;
 import com.flyfish.prd.security.Roles;
 import jakarta.validation.Valid;
@@ -27,9 +28,12 @@ import java.util.List;
 public class WorldviewController {
 
     private final WorldviewService worldviewService;
+    private final AiCenterWorldviewSyncService aiCenterWorldviewSyncService;
 
-    public WorldviewController(WorldviewService worldviewService) {
+    public WorldviewController(WorldviewService worldviewService,
+                               AiCenterWorldviewSyncService aiCenterWorldviewSyncService) {
         this.worldviewService = worldviewService;
+        this.aiCenterWorldviewSyncService = aiCenterWorldviewSyncService;
     }
 
     // ---------- 定义 ----------
@@ -145,5 +149,16 @@ public class WorldviewController {
             @Valid @RequestBody WorldviewDtos.TransferRequest request) {
         return ApiResponse.ok(WorldviewDtos.WorldviewView.of(
                 worldviewService.transfer(worldviewId, CurrentUser.id(), request.toUserId())));
+    }
+
+    /**
+     * 创建者本人或管理员把世界观同步到平台级 AI 中心连接；成功后保存返回的 aicenter worldviewId。
+     * 平台未配置 → 40000；非创建者店家 40302；AI 中心连接/超时/回执错误 → 50200 / 50201 / 50202；失败不改已保存 id。
+     */
+    @PostMapping("/worldviews/{worldviewId}/sync-ai-center")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<WorldviewDtos.WorldviewView> syncAiCenter(@PathVariable String worldviewId) {
+        return ApiResponse.ok(WorldviewDtos.WorldviewView.of(
+                aiCenterWorldviewSyncService.sync(worldviewId, CurrentUser.id())));
     }
 }

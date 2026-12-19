@@ -229,6 +229,33 @@ public class WorldviewService {
         return new ArrayList<>(byId.values());
     }
 
+    // ---------- AI 中心同步（创建者本人或管理员）----------
+
+    /**
+     * 世界观同步的服务层闸门：创建者本人（店家 / 管理员）可同步自己的世界观；
+     * ADMIN 可同步任意世界观；其它店家一律 40302。世界观不存在仍按 40425 处理。
+     */
+    @Transactional(readOnly = true)
+    public WorldviewEntity requireSyncable(String worldviewId, String operatorId) {
+        WorldviewEntity worldview = requireById(worldviewId);
+        if (worldview.getCreatorId().equals(operatorId)) {
+            return worldview;
+        }
+        UserEntity operator = userRepository.findById(operatorId).orElse(null);
+        if (operator != null && Roles.ADMIN.equals(operator.getUserType())) {
+            return worldview;
+        }
+        throw new BizException(ErrorCode.NOT_OWNER, "只能同步自己创建的世界观");
+    }
+
+    /** 同步成功后只回写 AI 中心世界观 ID；内容未变，因此不推进内容版本时间 updatedAt。 */
+    @Transactional
+    public WorldviewEntity saveAiCenterWorldviewId(String worldviewId, String aiCenterWorldviewId) {
+        WorldviewEntity worldview = requireById(worldviewId);
+        worldview.setAiCenterWorldviewId(aiCenterWorldviewId);
+        return worldviewRepository.save(worldview);
+    }
+
     // ---------- 授权 / 撤回 / 转让（§42.4.5 / §42.4.7）----------
 
     /**

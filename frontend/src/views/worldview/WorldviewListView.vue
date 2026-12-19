@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '../../api/client'
 import { worldviewApi, assetDefaults } from '../../api/endpoints'
 import type { WorldviewShareView, WorldviewView } from '../../api/types'
 import { dict } from '../../stores/dict'
+import { auth } from '../../stores/auth'
+import { aiCenterConfig } from '../../stores/aiCenterConfig'
 import CopyableIdText from '../../components/common/CopyableIdText.vue'
 import ImageUploadField from '../../components/common/ImageUploadField.vue'
 
@@ -23,11 +26,14 @@ import ImageUploadField from '../../components/common/ImageUploadField.vue'
 type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 
 const activeTab = ref<'mine' | 'shared'>('mine')
+const router = useRouter()
 
 const mineRows = ref<WorldviewView[]>([])
 const sharedRows = ref<WorldviewView[]>([])
 const loading = ref(false)
 const acting = ref(false)
+/** 正在同步到 AI 中心的世界观 ID；空串 = 当前没有同步进行中。 */
+const syncingId = ref('')
 const errorText = ref('')
 
 // ---- 新建 ----
@@ -96,9 +102,22 @@ function hintOf(code: number): string {
       return '世界观已停用，不能新挂载；已挂剧本仍可照常发布 / 读取'
     case 40940:
       return '剧本的世界观已冻结（发布过），不能换挂 / 解挂（回退草稿也不解冻）'
+    case 50200:
+      return '无法连接 AI 中心：请检查地址、服务是否启动与网络；已保存的 AI 中心世界观 ID 不会被改动'
+    case 50201:
+      return 'AI 中心响应超时：请稍后重试；已保存的 AI 中心世界观 ID 不会被改动'
+    case 50202:
+      return 'AI 中心同步失败或回执不合约定：请检查 AI 中心地址、Token 与返回内容；已保存的 AI 中心世界观 ID 不会被改动'
     default:
       return ''
   }
+}
+
+function syncErrText(e: unknown): string {
+  if (e instanceof ApiError && e.code === 40000 && e.message.includes('AI 中心')) {
+    return `${e.message}（错误码 ${e.code}）`
+  }
+  return errText(e)
 }
 
 function errText(e: unknown): string {
@@ -128,6 +147,10 @@ function isEnabled(row: WorldviewView): boolean {
 async function loadAll(): Promise<void> {
   loading.value = true
   errorText.value = ''
+  // 店家 / 管理员每次进入或刷新世界观页都回源平台级配置视图：任一管理员刚配置完，返回本页按钮即可用
+  if (auth.isShop.value) {
+    void aiCenterConfig.refresh()
+  }
   try {
     const [mine, shared] = await Promise.all([worldviewApi.listMine(), worldviewApi.listShared()])
     mineRows.value = mine ?? []
@@ -139,6 +162,69 @@ async function loadAll(): Promise<void> {
   } finally {
     loading.value = false
   }
+}
+
+/** 能管理该世界观的人：创建者本人（店家 / 管理员）或管理员（可同步任意世界观）。 */
+function canManageWorldview(row: WorldviewView): boolean {
+  if (!auth.isShop.value) {
+    return false
+  }
+  const uid = auth.state.user?.userId
+  return (!!uid && row.creatorId === uid) || auth.isAdmin.value
+}
+
+function canSyncRow(row: WorldviewView): boolean {
+  return canManageWorldview(row) && aiCenterConfig.state.view.configured
+    && !acting.value && (syncingId.value === '' || syncingId.value === row.worldviewId)
+}
+
+function syncDisabledHint(row: WorldviewView): string {
+  if (!canManageWorldview(row)) {
+    return ''
+  }
+  if (aiCenterConfig.state.loading) {
+    return '正在读取平台 AI 中心配置…'
+  }
+  if (!aiCenterConfig.state.view.configured) {
+    return '平台尚未配置 AI 中心连接：请联系任一管理员在「运营管理 → AI中心配置」完成平台级配置'
+  }
+  return '同步到平台级 AI 中心连接：首次创建；已保存 AI 中心世界观 ID 时按该 ID 更新'
+}
+
+function applySyncedView(updated: WorldviewView): void {
+  for (const list of [mineRows.value, sharedRows.value]) {
+    const index = list.findIndex((r) => r.worldviewId === updated.worldviewId)
+    if (index >= 0) {
+      list[index] = updated
+    }
+  }
+  if (viewRow.value?.worldviewId === updated.worldviewId) {
+    viewRow.value = updated
+  }
+}
+
+async function syncToAiCenter(row: WorldviewView): Promise<void> {
+  if (!canSyncRow(row)) {
+    return
+  }
+  syncingId.value = row.worldviewId
+  errorText.value = ''
+  try {
+    const updated = await worldviewApi.syncAiCenter(row.worldviewId)
+    applySyncedView(updated)
+    ElMessage.success(updated.aiCenterWorldviewId
+      ? `已同步到 AI 中心（世界观 ID：${updated.aiCenterWorldviewId}）`
+      : '已同步到 AI 中心')
+  } catch (e) {
+    errorText.value = syncErrText(e)
+    ElMessage.error(errorText.value)
+  } finally {
+    syncingId.value = ''
+  }
+}
+
+function goAiCenterConfig(): void {
+  void router.push('/admin/ai-center-config')
 }
 
 /** 直接执行一个写操作：统一 loading / 报错（弹确认框的走 confirmThen）。 */
@@ -419,6 +505,24 @@ onMounted(() => {
       title="世界观由店家自建、可被多个剧本共用：创建者逐个授权同组店家；剧本**首次发布**时存一份快照并冻结，之后改世界观正文不再影响已发布剧本（回退草稿也不解冻）。正文按纯文本展示，不渲染 Markdown。"
     />
     <el-alert v-if="errorText" data-testid="wv-error" :title="errorText" type="error" :closable="false" class="alert" />
+    <el-alert v-if="auth.isShop.value" type="info" :closable="false" class="alert" data-testid="wv-ai-config-tip">
+      <template #title>
+        <span v-if="aiCenterConfig.state.loading">正在读取平台 AI 中心配置…</span>
+        <span v-else-if="!aiCenterConfig.state.view.configured">
+          <template v-if="auth.isAdmin.value">
+            平台尚未配置 AI 中心连接：请先到
+            <el-link type="primary" data-testid="wv-go-ai-config" @click="goAiCenterConfig">运营管理 → AI中心配置</el-link>
+            完成平台级配置（所有管理员与店家共用），完成后返回本页即可同步。
+          </template>
+          <template v-else>
+            平台尚未配置 AI 中心连接：请联系任一管理员在「运营管理 → AI中心配置」完成平台级配置；配置后返回本页即可同步。
+          </template>
+        </span>
+        <span v-else>
+          平台已配置 AI 中心连接（{{ aiCenterConfig.state.view.baseUrl }}），所有管理员与店家同步共用；未同步的世界观首次创建，已同步的按已保存的 AI 中心世界观 ID 更新。
+        </span>
+      </template>
+    </el-alert>
 
     <el-tabs v-model="activeTab" data-testid="wv-tabs">
       <el-tab-pane name="mine">
@@ -462,6 +566,16 @@ onMounted(() => {
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="AI 中心同步" width="270">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.aiCenterWorldviewId ? 'success' : 'info'" data-testid="wv-row-ai-status">
+                {{ row.aiCenterWorldviewId ? '已同步' : '未同步' }}
+              </el-tag>
+              <div v-if="row.aiCenterWorldviewId" class="ai-worldview-id">
+                <CopyableIdText :value="row.aiCenterWorldviewId" testid="wv-row-ai-id" name="AI 中心世界观ID" />
+              </div>
+            </template>
+          </el-table-column>
           <el-table-column label="创建者ID" min-width="290">
             <template #default="{ row }">
               <CopyableIdText :value="row.creatorId" testid="wv-row-creator" name="创建者ID" />
@@ -470,7 +584,7 @@ onMounted(() => {
           <el-table-column label="更新时间" width="180">
             <template #default="{ row }">{{ fmt(row.updatedAt) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="300" fixed="right">
+          <el-table-column label="操作" :width="auth.isShop.value ? 440 : 300" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" data-testid="wv-edit" @click="openEdit(row)">编辑</el-button>
               <el-button
@@ -484,6 +598,18 @@ onMounted(() => {
               <el-button link type="primary" data-testid="wv-share" @click="openShare(row)">授权</el-button>
               <el-button link type="danger" data-testid="wv-transfer" @click="openTransfer(row)">转让</el-button>
               <el-button link type="primary" data-testid="wv-view" @click="openView(row)">查看</el-button>
+              <el-button
+                v-if="canManageWorldview(row)"
+                link
+                type="success"
+                data-testid="wv-sync-ai"
+                :loading="syncingId === row.worldviewId"
+                :disabled="!canSyncRow(row)"
+                :title="syncDisabledHint(row)"
+                @click="syncToAiCenter(row)"
+              >
+                同步到 AI 中心
+              </el-button>
             </template>
           </el-table-column>
           <template #empty>
@@ -540,6 +666,16 @@ onMounted(() => {
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="AI 中心同步" width="270">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.aiCenterWorldviewId ? 'success' : 'info'" data-testid="wv-row-ai-status">
+                {{ row.aiCenterWorldviewId ? '已同步' : '未同步' }}
+              </el-tag>
+              <div v-if="row.aiCenterWorldviewId" class="ai-worldview-id">
+                <CopyableIdText :value="row.aiCenterWorldviewId" testid="wv-row-ai-id" name="AI 中心世界观ID" />
+              </div>
+            </template>
+          </el-table-column>
           <el-table-column label="创建者ID" min-width="290">
             <template #default="{ row }">
               <CopyableIdText :value="row.creatorId" testid="wv-row-creator" name="创建者ID" />
@@ -548,9 +684,21 @@ onMounted(() => {
           <el-table-column label="更新时间" width="180">
             <template #default="{ row }">{{ fmt(row.updatedAt) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="110" fixed="right">
+          <el-table-column label="操作" :width="auth.isAdmin.value ? 290 : 110" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" data-testid="wv-view" @click="openView(row)">查看正文</el-button>
+              <el-button
+                v-if="canManageWorldview(row)"
+                link
+                type="success"
+                data-testid="wv-sync-ai"
+                :loading="syncingId === row.worldviewId"
+                :disabled="!canSyncRow(row)"
+                :title="syncDisabledHint(row)"
+                @click="syncToAiCenter(row)"
+              >
+                同步到 AI 中心
+              </el-button>
             </template>
           </el-table-column>
           <template #empty>
@@ -767,6 +915,14 @@ onMounted(() => {
         <el-descriptions-item label="创建者ID" :span="2">
           <CopyableIdText :value="viewRow.creatorId" name="创建者ID" />
         </el-descriptions-item>
+        <el-descriptions-item label="AI 中心同步" :span="2">
+          <el-tag size="small" :type="viewRow.aiCenterWorldviewId ? 'success' : 'info'" data-testid="wv-view-ai-status">
+            {{ viewRow.aiCenterWorldviewId ? '已同步' : '未同步' }}
+          </el-tag>
+          <span v-if="viewRow.aiCenterWorldviewId" class="ai-view-id">
+            <CopyableIdText :value="viewRow.aiCenterWorldviewId" name="AI 中心世界观ID" />
+          </span>
+        </el-descriptions-item>
       </el-descriptions>
       <el-text size="small" type="info" class="view-hint">正文按纯文本展示（保留换行，不渲染 Markdown / HTML）</el-text>
       <pre class="wv-content" data-testid="wv-view-content">{{ viewRow?.worldviewContent || '（正文为空）' }}</pre>
@@ -801,6 +957,15 @@ onMounted(() => {
 .share-btn {
   margin-left: 8px;
   flex: none;
+}
+.ai-worldview-id {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  word-break: break-all;
+}
+.ai-view-id {
+  margin-left: 10px;
 }
 .view-hint {
   display: block;

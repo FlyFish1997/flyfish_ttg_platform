@@ -5,6 +5,7 @@ import type {
   AbilityShopItemView,
   AdminClientView,
   AdminUserView,
+  AiCenterConfigView,
   AiConfigSaveRequest,
   AiConfigView,
   AiDecisionDetailView,
@@ -50,6 +51,7 @@ import type {
   CopyableBuildingView,
   ConsentLogView,
   CopyableNpcView,
+  CreatePersonaRequest,
   CreateProfessionCurveRequest,
   DictGroupView,
   DictItemCreateRequest,
@@ -80,6 +82,7 @@ import type {
   PlayerBriefView,
   PlayerCharacterCreateRequest,
   PlayerCharacterView,
+  PersonaView,
   PositionMapDetailView,
   PositionMapOptionView,
   PositionView,
@@ -120,6 +123,8 @@ import type {
   TradeRequestView,
   TradeView,
   UpdateNpcCharacterRequest,
+  UpdateAiCenterConfigRequest,
+  UpdatePersonaRequest,
   UpdateProfessionCurveRequest,
   UpdateProfileRequest,
   UpsertCellsResponse,
@@ -520,7 +525,52 @@ export const worldviewApi = {
     http.post<WorldviewShareView>(`/api/worldviews/${worldviewId}/shares/${shareId}/revoke`),
 
   transfer: (worldviewId: string, toUserId: string) =>
-    http.post<WorldviewView>(`/api/worldviews/${worldviewId}/transfer`, { toUserId })
+    http.post<WorldviewView>(`/api/worldviews/${worldviewId}/transfer`, { toUserId }),
+
+  /**
+   * 管理员把世界观同步到自己的 AI 中心配置（仅 ADMIN；未配置 40000、AI 中心失败 50200/50201/50202）。
+   * 返回更新后的世界观视图（含 aiCenterWorldviewId）。
+   */
+  syncAiCenter: (worldviewId: string) =>
+    http.post<WorldviewView>(`/api/worldviews/${worldviewId}/sync-ai-center`)
+}
+
+/**
+ * 内容创作 · 人格（仅店家 / 管理员；列表只看自己的，归属只看创建者本人）。
+ */
+export const personaApi = {
+  list: (query: { keyword?: string; status?: string } = {}) => {
+    const qs = new URLSearchParams()
+    if (query.keyword && query.keyword.trim()) {
+      qs.set('keyword', query.keyword.trim())
+    }
+    if (query.status) {
+      qs.set('status', query.status)
+    }
+    const suffix = qs.toString()
+    return http.get<PersonaView[]>(`/api/personas${suffix ? `?${suffix}` : ''}`)
+  },
+  get: (personaId: string) => http.get<PersonaView>(`/api/personas/${personaId}`),
+  create: (body: CreatePersonaRequest) => http.post<PersonaView>('/api/personas', body),
+  update: (personaId: string, body: UpdatePersonaRequest) =>
+    http.put<PersonaView>(`/api/personas/${personaId}`, body),
+  remove: (personaId: string) => http.delete<PersonaView>(`/api/personas/${personaId}`),
+  enable: (personaId: string) => http.post<PersonaView>(`/api/personas/${personaId}/enable`),
+  disable: (personaId: string) => http.post<PersonaView>(`/api/personas/${personaId}/disable`),
+  /**
+   * 创建者本人（店家 / 管理员）或 ADMIN 把人格同步到平台级 AI 中心连接（使用平台配置 Token）。
+   * 所属世界观尚未同步时返回 40000 且不出站；成功返回更新后的 PersonaView（含 aiCenterPersonaId）。
+   */
+  syncAiCenter: (personaId: string) => http.post<PersonaView>(`/api/personas/${personaId}/sync-ai-center`)
+}
+
+/**
+ * 平台级 AI 中心配置（全平台固定单行共用；GET 对 SHOP_OR_ADMIN 只返回四项视图，PUT 仅 ADMIN；响应永不包含 Token）。
+ */
+export const aiCenterConfigApi = {
+  get: () => http.get<AiCenterConfigView>('/api/admin/ai-center-config'),
+  update: (body: UpdateAiCenterConfigRequest) =>
+    http.put<AiCenterConfigView>('/api/admin/ai-center-config', body)
 }
 
 export const chapterApi = {

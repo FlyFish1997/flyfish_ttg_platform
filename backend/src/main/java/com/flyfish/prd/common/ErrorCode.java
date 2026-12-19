@@ -786,6 +786,11 @@ public enum ErrorCode {
      */
     AI_CENTER_BAD_RESPONSE(50202, HttpStatus.BAD_GATEWAY, "AI 回执不合协议"),
 
+    /**
+     * 内容创作「人格」不存在、已被软删除，或不属于当前用户。
+     */
+    PERSONA_NOT_FOUND(40435, HttpStatus.NOT_FOUND, "人格不存在"),
+
     INTERNAL(50000, HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
     private final int code;

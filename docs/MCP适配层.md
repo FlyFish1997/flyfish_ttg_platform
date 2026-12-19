@@ -12,11 +12,11 @@
 | 依赖 | `spring-ai-starter-mcp-server-webmvc`（2.0.1，随 Spring AI BOM） |
 | 传输 | `STREAMABLE`（Streamable HTTP；**不是** SSE，SSE 自 Spring AI 2.0 起已弃用） |
 | 端点 | `POST /mcp` |
-| 工具 | **156 个** = **55 个只读** + **23 个非破坏性写**（新建 / 复制 / 发放 / 落位 / 上传 / upsert）+ **78 个改动既有记录的写** |
+| 工具 | **163 个** = **57 个只读** + **24 个非破坏性写**（新建 / 复制 / 发放 / 落位 / 上传 / upsert）+ **82 个改动既有记录的写**（2026-12-19 新增内容创作「人格」7 个：2 只读 + 1 新建 + 4 改动既有记录） |
 | 范围 | **2026-12-19 口径（以本次为准）**：【内容创作】与【定义与价格】两个菜单下**店家能操作的全部功能**都已开放为 MCP 工具，含改 / 删 / 启停 / 发布 / 归档 / 转让 / 授权 / 撤回 / 定价 / 发放 / 上传；此前「只开新建」的口径被本次覆盖 |
 | 鉴权 | 必须带令牌：匿名 **401**，伪造令牌 **401**，玩家令牌 **40300**（工具只对店家 / 管理员开放） |
 | 身份 | 一律取**调用者令牌**，不引入服务账号（见第 5 节） |
-| 测试 | `McpFlowTest` **15 条** + `McpDomainFlowTest` **4 条**端到端；`tools/smoke/mcp-handshake.mjs` **258 项**断言（不依赖 SDK，真后端实跑） |
+| 测试 | `McpFlowTest` **15 条** + `McpDomainFlowTest` **5 条**端到端（新增 `personaToolsAreFullyOpenAndOwnerScoped`）；`tools/smoke/mcp-handshake.mjs` **258 项**断言（不依赖 SDK；本批只同步计数常量，未重跑真后端） |
 
 **为什么范围这么大**：用户 2026-12-19 拍板「把【内容创作】和【定义与价格】菜单下的所有店家能操作的功能都开放成 MCP」。
 所以 MCP 现在不再只是「发现 + 新建」——页面上店家点得到的每个动作都有同名工具（命名与映射见第 3 节）。
@@ -43,7 +43,7 @@ MCP 层不重写规则、不借用服务账号、不接受请求体里的 `creat
 **为什么是 webmvc 版**：本项目是 Spring MVC，不是 WebFlux。**为什么是 `STREAMABLE`**：SSE 自 2.0.0 起弃用；
 STATELESS 在 WebMVC 下不支持回问客户端（elicitation / sampling）。Spring AI 2.0.x 支持 Boot 4.0.x / 4.1.x（本项目 4.1.1）。
 
-## 3. 暴露了哪些工具（156 个）
+## 3. 暴露了哪些工具（163 个）
 
 **入参形态**只有两种：
 
@@ -268,6 +268,21 @@ STATELESS 在 WebMVC 下不支持回问客户端（elicitation / sampling）。S
 **可见性 / `canManage` / 管理员判定全部按调用者身份算**，与对应 REST 端点同源（`CurrentUser.isShop()`、`Roles.ADMIN.equals(CurrentUser.type())`），这里不另立判据。
 `list_pricing_shops` 是唯一带「仅管理员」附加闸门的工具（REST 同端点就是 `hasRole('ADMIN')`），普通店家调用得到 `40300`。
 
+### 3.14 内容创作 — 人格（7 个，2026-12-19 新增）
+
+> 这里的「人格」是 PRD 本地人格配置（`T_PERSONA`），与 NPC 角色卡的 AI 人格绑定（`get_npc_persona` / `bind_npc_persona`，外部 AI 中心人格 ID 字符串）是两回事、互不覆盖。
+
+| 工具 | 形态 | 说明 |
+|---|---|---|
+| `list_personas` | 扁平 `keyword`（可选 ≤200，多词 AND）、`status`（可选 `ENABLED` / `DISABLED`） | 列出当前身份创建的未删除人格，按更新时间倒序 |
+| `get_persona` | 扁平 `personaId` | 人格详情；只有创建者本人可读（他人 40302；不存在 / 已删除 40435） |
+| `create_persona` | input：`personaName`、**`worldviewId` 必填**；`title` / `description` / `systemPrompt` / `tags` 可选 | 新建人格，固定 `ENABLED` 起步，`creatorId` 取当前令牌；`worldviewId` 必须存在且当前身份可见（沿用世界观可见性，40425 / 空白 40000）；tags 去重归一 |
+| `update_persona` | input：`personaId` 必填；`personaName` / **`worldviewId`** / `title` / `description` / `systemPrompt` / `tags` 可选 | **部分更新**：null / 不传 = 不改；可选文本空串 = 清空；`personaName` / `worldviewId` 传空白报 40000；`worldviewId` 非 null 时必须可见（不可清空、改挂不清 aiCenterPersonaId）；停用可编辑 |
+| `delete_persona` | 扁平 `personaId` | **软删除**：状态置 `DELETED` 留痕（不物理删行）；之后列表不可见、详情 / 启停 / 再删除 40435；返回 `PersonaView`（status=DELETED） |
+| `enable_persona` / `disable_persona` | 扁平 `personaId` | 启用 / 停用（幂等）；只有创建者本人可操作，返回更新后的 `PersonaView` |
+
+7 个工具第一行都过 `assertShopRole()`（玩家 40300）；返回 `PersonaView` / 数组与 REST `data` 同形（含 `worldviewId` / `worldviewName` / `aiCenterPersonaId`）。人格「同步到 AI 中心」走独立 REST `POST /api/personas/{id}/sync-ai-center`（创建者本人或 ADMIN 可调，使用平台级 AI 中心连接），不开放为 MCP 工具（与世界观同步一致）。
+
 ## 4. 鉴权
 
 ### 4.1 starter 自己不鉴权
@@ -284,7 +299,7 @@ With the default configuration the MCP endpoint (`POST /mcp` by default) **accep
 |---|---|
 | 匿名 `initialize` | **HTTP 401**（项目统一包装 `{"code":40100,...}`） |
 | 伪造令牌 | **HTTP 401**（走 Spring Security 验签，MCP 层没有另开一条路） |
-| 玩家令牌调任何工具 | `isError=true` + 文案含 `40300`（**全部 156 个工具第一行 `assertShopRole()`**；`McpFlowTest.playerTokenIsRejectedByEveryRegisteredTool` 按 `tools/list` + inputSchema 生成占位参数逐个真调） |
+| 玩家令牌调任何工具 | `isError=true` + 文案含 `40300`（**全部 163 个工具第一行 `assertShopRole()`**；`McpFlowTest.playerTokenIsRejectedByEveryRegisteredTool` 按 `tools/list` + inputSchema 生成占位参数逐个真调） |
 
 ### 4.3 上线前还要补的
 
@@ -308,13 +323,13 @@ With the default configuration the MCP endpoint (`POST /mcp` by default) **accep
 
 ## 6. 写操作开放口径（2026-12-19 起，以本次为准）
 
-**开放范围 =【内容创作】与【定义与价格】两个菜单下店家能操作的全部功能**，共 156 个工具：
+**开放范围 =【内容创作】与【定义与价格】两个菜单下店家能操作的全部功能**，共 163 个工具（新增「人格」7 个）：
 
 | 分类 | 数量 | 标注 |
 |---|---|---|
-| 只读 | 55 | `readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false` |
-| 非破坏性写（新建 / 复制 / 发放 / 落位 / 上传 / upsert） | 23 | `readOnlyHint=false, destructiveHint=false`（新建类 `idempotentHint=false`） |
-| 改动既有记录的写（改 / 删 / 启停 / 发布 / 归档 / 转让 / 授权 / 撤回 / 定价 / 绑定 / 结算动作） | 78 | `readOnlyHint=false, destructiveHint=true`（幂等性按各 Service 语义如实标注） |
+| 只读 | 57 | `readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false` |
+| 非破坏性写（新建 / 复制 / 发放 / 落位 / 上传 / upsert） | 24 | `readOnlyHint=false, destructiveHint=false`（新建类 `idempotentHint=false`） |
+| 改动既有记录的写（改 / 删 / 启停 / 发布 / 归档 / 转让 / 授权 / 撤回 / 定价 / 绑定 / 结算动作） | 82 | `readOnlyHint=false, destructiveHint=true`（幂等性按各 Service 语义如实标注） |
 
 **与旧口径的关系**：批次 89 的「只开放新建 8 项，改 / 删 / 启停 / 转让 / 发布 / 上架 / 分享一律不开放」已被本次用户指令覆盖；
 旧 21 个工具名全部保留（`create_*` 的入参有同步扩展：`create_npc_character` 增 `characterKind` / `portraitLowUrl` / `portraitDeadUrl`，
@@ -324,7 +339,7 @@ With the default configuration the MCP endpoint (`POST /mcp` by default) **accep
 
 1. **权限同源**：每个工具第一行 `assertShopRole()`；之后所有归属 / 可见性 / 管理员放行 / 状态机都由既有 Service 判定（`requireOwnedBy`、`canManage`、组闸等），MCP 层不重写；
 2. **身份不可伪造**：`creatorId` / `ownerId` / `userId` / `fromUserId` / `status` / `characterKind`（除建卡时显式选种类）等一律不由请求体决定；只有业务目标（`toUserId`、`shopId`、`currencyItemId`）是入参，目标合法性由 Service 判；
-3. **标注如实**：78 个会改动既有记录的工具都标 `destructiveHint=true`，AI 宿主据此决定是否先询问用户；`idempotentHint` 按 Service 文档如实标注；
+3. **标注如实**：82 个会改动既有记录的工具都标 `destructiveHint=true`，AI 宿主据此决定是否先询问用户；`idempotentHint` 按 Service 文档如实标注；
 4. **整体替换有警告**：`update_item` / `update_skill` / `update_talent` / `update_buff` 是 PUT 全量替换语义，description 明确警告「先 `get_*` 读当前完整值，再提交完整期望状态；未传的可选字段会被清空 / 回默认」；`save_scenario_forbidden` 四个字段全必填（清空必须显式 `[]`，防漏传误清空）；
 5. **部分更新语义如实描述**：`update_scenario` / `update_chapter` / `update_worldview` / `update_map` / `update_building` / `update_npc_character` 是部分更新（`null` = 不改），description 写明；
 6. **`destructiveHint=false` 只给真正不毁既有数据的写**：新建 / 复制 / 发放凭据 / 落位 / 上传 / upsert；其余一律 `true`。
@@ -348,16 +363,16 @@ mvn -B -ntp -s ../.sandbox/settings.xml test -Dtest=McpFlowTest,McpDomainFlowTes
 | 用例 | 盯什么 |
 |---|---|
 | `anonymousCannotReachMcpEndpoint` / `forgedTokenIsRejected` | 匿名 / 伪造令牌 401 |
-| `authenticatedClientCanInitializeAndListTools` | 握手 + `tools/list` 得到的工具集合与三张清单（55 只读 + 23 非破坏性写 + 78 改动既有记录的写 = 156）**完全一致**（不抽样） |
-| `listToolsAreMarkedReadOnly` / `createToolsAreMarkedNotDestructive` / `everyToolHasTruthfulAnnotations` | 所有 156 个工具的 `readOnlyHint` / `destructiveHint` 标注与分类一致 |
+| `authenticatedClientCanInitializeAndListTools` | 握手 + `tools/list` 得到的工具集合与三张清单（57 只读 + 24 非破坏性写 + 82 改动既有记录的写 = 163）**完全一致**（不抽样） |
+| `listToolsAreMarkedReadOnly` / `createToolsAreMarkedNotDestructive` / `everyToolHasTruthfulAnnotations` | 所有 163 个工具的 `readOnlyHint` / `destructiveHint` 标注与分类一致 |
 | `whoamiReportsTheTokenOwner` | `whoami` 三字段与库 / 令牌对得上 |
 | `toolResultsObeyTheSameVisibilityRules` | 别人的草稿剧本通过 MCP 也看不到 |
 | `playerTokenIsRejectedByEveryReadTool` / `playerTokenIsRejectedByEveryCreateTool` | 玩家令牌调旧 13 个只读 + 8 个新建 → `isError=true` + `40300` |
-| `playerTokenIsRejectedByEveryRegisteredTool` | **全部 156 个工具**：按 `tools/list` 的 inputSchema 递归生成满足 required 的占位参数逐个真调 → 每个都必须到达 `assertShopRole()` 拿到 `40300` |
+| `playerTokenIsRejectedByEveryRegisteredTool` | **全部 163 个工具**：按 `tools/list` 的 inputSchema 递归生成满足 required 的占位参数逐个真调 → 每个都必须到达 `assertShopRole()` 拿到 `40300` |
 | `shopTokenStillUsesEveryReadTool` | 店家令牌下核心只读工具正常返回（正对照） |
 | `createScenarioViaMcpLandsInDatabase` / `createToolsObeyTheSameBusinessRules` / `createToolsRespectOwnership` | 新建落库 + REST 回读、业务码与文案同源、归属 `40302` |
 
-`McpDomainFlowTest` 共 **4 条**（本轮新增，按页面业务链真调并 REST 回读）：
+`McpDomainFlowTest` 共 **5 条**（含本批新增人格域，按页面业务链真调并 REST 回读）：
 
 | 用例 | 覆盖 |
 |---|---|
@@ -365,6 +380,7 @@ mvn -B -ntp -s ../.sandbox/settings.xml test -Dtest=McpFlowTest,McpDomainFlowTes
 | `definitionAndPriceToolsAreFullyOpen` | 物品建/读/改/停启；技能建（含 rangeType/cooldownRounds）/读/改/定价/上架下架/停启/发放给玩家；天赋建/读/改/定价/发放/停启；增减益建/读/列表/改/停启；玩家名单；店铺价格读写与管理员代定价；`upload_image`；`list_pricing_shops` 仅管理员 |
 | `npcToolsAreFullyOpen` | 建卡（含三态立绘与种类）/读/改身份与 7 项数值/停启/转让；人格读绑定解绑；有效属性；种族数值；物品加（背包前置）/装备/卸下/移除；天赋与技能授予/解除/刷新；授权/撤回/可复制列表/复制给同组店家 |
 | `mapAndBuildingToolsAreFullyOpen` | 地图建/读/改/格子 upsert/列表/图上角色/格增减益挂靠与取消；建筑建/读/改/停启/授权/撤回/放弃/复制/转让/删除；落位/废墟与恢复/摧毁与整栋复原/撤下；固定物建筑建卡与落位；角色站位与离场；删除地图 |
+| `personaToolsAreFullyOpenAndOwnerScoped` | 人格建（带 worldviewId）/ 列表 / 关键词与状态过滤 / 详情 / 部分更新（空串清空 + 改挂第二个可见世界观）/ 停用 / 启用 / 软删除；REST 回读 worldviewName 与数据库状态核对；他人列表不可见、跨用户更新按归属规则拒绝（非 40300） |
 
 ### 7.2 不依赖 SDK 的冒烟脚本
 
@@ -375,7 +391,7 @@ node tools/smoke/mcp-handshake.mjs
 ```
 
 它手写 Streamable-HTTP 的 JSON-RPC，不引任何 MCP 客户端 SDK，退出码 0 表示全过。
-**258 项断言**：匿名 401 + WWW-Authenticate、握手、156 个工具与标注（55 只读 / 101 写 / 8 个 `create_*` 非破坏性 / 写工具 `destructiveHint` 如实）、`whoami`、旧只读、
+**258 项断言**：匿名 401 + WWW-Authenticate、握手、163 个工具与标注（57 只读 / 106 写 / 9 个 `create_*` 非破坏性 / 写工具 `destructiveHint` 如实，计数常量已同步，本批未重跑脚本）、`whoami`、旧只读、
 以及本轮新工具的真后端实调（内容 / 定义 / 定价 / 上传 / NPC / 地图 / 建筑逐项读写回读）。
 
 **注意两种响应形状**（详见第 12 节）：`initialize` 回 `application/json`，而 `tools/list` 与 `tools/call` 回 **`text/event-stream`**；
@@ -404,18 +420,19 @@ node tools/smoke/mcp-handshake.mjs
 | `backend/src/main/java/com/flyfish/prd/mcp/McpCreateTools.java` | 8 个 `create_*` 新建工具（入参已扩展：NPC 种类与三态立绘、技能 rangeType / cooldownRounds） |
 | `backend/src/main/java/com/flyfish/prd/mcp/McpToolInputs.java` | 8 个新建工具的专用入参 record |
 | `backend/src/main/java/com/flyfish/prd/mcp/McpContentTools.java` + `McpContentInputs.java` | 内容创作：剧本 / 独立章节 / 世界观 / 书架 / 分享（45 个） |
+| `backend/src/main/java/com/flyfish/prd/mcp/McpPersonaTools.java` + `McpPersonaInputs.java` | 内容创作 · 人格：列表 / 详情 / 新建 / 更新 / 软删除 / 启停（7 个） |
 | `backend/src/main/java/com/flyfish/prd/mcp/McpNpcTools.java` + `McpNpcInputs.java` | NPC 角色卡：改卡 / 启停 / 转让 / 授权 / 复制 / 物品 / 能力 / 有效属性 / 人格（25 个） |
 | `backend/src/main/java/com/flyfish/prd/mcp/McpMapTools.java` + `McpMapInputs.java` | 地图：格子 / 地图落位 / 格增减益 / 固定物 / 站位 / 删除（20 个） |
 | `backend/src/main/java/com/flyfish/prd/mcp/McpBuildingTools.java` + `McpBuildingInputs.java` | 建筑：改 / 启停 / 转让 / 授权 / 撤回 / 放弃 / 复制 / 删除（12 个） |
 | `backend/src/main/java/com/flyfish/prd/mcp/McpDefinitionTools.java` + `McpDefinitionInputs.java` | 物品 / 技能 / 天赋 / 增减益的改、启停、定价、发放与读辅助（29 个） |
 | `backend/src/main/java/com/flyfish/prd/mcp/McpPriceAssetTools.java` + `McpPriceAssetInputs.java` | 店铺价格表（查 / 改 / 管理员选店）与图片上传（4 个） |
-| `backend/src/test/java/com/flyfish/prd/McpFlowTest.java` | 协议 / 鉴权 / 标注 / 发现新建（15 条） |
-| `backend/src/test/java/com/flyfish/prd/McpDomainFlowTest.java` | 四域写操作端到端 + REST 回读（4 条） |
-| `tools/smoke/mcp-handshake.mjs` | 不依赖 SDK 的冒烟脚本（258 项） |
+| `backend/src/test/java/com/flyfish/prd/McpFlowTest.java` | 协议 / 鉴权 / 标注 / 发现新建（15 条，覆盖全部 163 个工具的清单、标注与玩家闸门） |
+| `backend/src/test/java/com/flyfish/prd/McpDomainFlowTest.java` | 五域写操作端到端 + REST 回读（5 条，含人格） |
+| `tools/smoke/mcp-handshake.mjs` | 不依赖 SDK 的冒烟脚本（258 项；本批同步计数常量 163 / 57 与人格工具名，未真跑） |
 | `backend/src/main/java/com/flyfish/prd/security/SecurityConfig.java` | `/mcp` 的鉴权规则、双算法验签、`aud` 校验、吊销查库 |
 | `backend/src/main/resources/application.yml` | `spring.ai.mcp.server.*`、`app.jwt.ttl-minutes`、`app.oauth.*` |
 
-工具数与来源核对（源码 `@McpTool(name=...)` 计数）：`McpTools` 13 + `McpCreateTools` 8 + `McpContentTools` 45 + `McpNpcTools` 25 + `McpMapTools` 20 + `McpBuildingTools` 12 + `McpDefinitionTools` 29 + `McpPriceAssetTools` 4 = **156**。
+工具数与来源核对（源码 `@McpTool(name=...)` 计数）：`McpTools` 13 + `McpCreateTools` 8 + `McpContentTools` 45 + `McpPersonaTools` 7 + `McpNpcTools` 25 + `McpMapTools` 20 + `McpBuildingTools` 12 + `McpDefinitionTools` 29 + `McpPriceAssetTools` 4 = **163**。
 
 ## 10. 入参 schema 的硬约束
 
@@ -488,7 +505,7 @@ Spring AI 的 `createErrorMessage` 只做 `"Error invoking method: " + throwable
 端点固定 `POST http://<后端地址>:8080/mcp`（本机 `http://localhost:8080/mcp`；`-Smoke` 是 9091）。
 传输方式必须选 **Streamable HTTP**（选成 SSE 的表现是「连上了但工具列表为空」）。
 
-启动日志里应看到 **`Registered tools: 156`**。看不到这行就是没生效。
+启动日志里应看到 **`Registered tools: 163`**。看不到这行就是没生效。
 
 ### 14.2 认证：两种方式，优先 OAuth
 
@@ -519,7 +536,7 @@ node -e "fetch('http://localhost:8080/api/auth/login',{method:'POST',headers:{'C
 }
 ```
 
-**B. 官方 Inspector 手点**：`npx -y @modelcontextprotocol/inspector` → Transport 选 `Streamable HTTP` → URL 填 `http://localhost:8080/mcp` → Headers 加 `Authorization: Bearer <令牌>` → Connect → `List Tools` 应看到 **156 个**。
+**B. 官方 Inspector 手点**：`npx -y @modelcontextprotocol/inspector` → Transport 选 `Streamable HTTP` → URL 填 `http://localhost:8080/mcp` → Headers 加 `Authorization: Bearer <令牌>` → Connect → `List Tools` 应看到 **163 个**。
 
 **C. 命令行一次跑完**：`npx -y @modelcontextprotocol/inspector --cli --transport http --server-url http://localhost:8080/mcp --header "Authorization: Bearer $tok" --method tools/list`
 

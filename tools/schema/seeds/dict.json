@@ -1801,6 +1801,31 @@
           "colorValue": "#F56C6C"
         }
       ]
+    },
+    {
+      "_typeName": "人格状态",
+      "_typeName注意": "内容创作「人格」模块（T_PERSONA.status）：ENABLED = 启用，DISABLED = 停用，DELETED = 已删除（软删留痕，列表与详情不可见）。",
+      "dictType": "PERSONA_STATUS",
+      "items": [
+        {
+          "itemCode": "ENABLED",
+          "itemLabel": "启用",
+          "sortNo": 1,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "DISABLED",
+          "itemLabel": "停用",
+          "sortNo": 2,
+          "colorValue": "#909399"
+        },
+        {
+          "itemCode": "DELETED",
+          "itemLabel": "已删除",
+          "sortNo": 3,
+          "colorValue": "#F56C6C"
+        }
+      ]
     }
   ]
 }

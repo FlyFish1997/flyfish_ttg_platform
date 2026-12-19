@@ -1,0 +1,18 @@
+{
+  "db": "h2",
+  "schema": "public",
+  "table": "T_AI_CENTER_ADMIN_CONFIG",
+  "tableDesc": "平台级 AI 中心接入配置（全平台固定单行，admin_id = PLATFORM；所有管理员与店家同步共用；鉴权 Token 只存 AES-256-GCM 密文，接口永不回显）",
+  "fields": [
+    { "name": "admin_id", "desc": "配置行主键（平台级固定单行，恒为 PLATFORM；沿用列名/结构，不再按管理员隔离）", "type": "字符型", "length": 32 },
+    { "name": "base_url", "desc": "平台级 AI 中心根地址（http/https，末尾斜杠会被去掉；为空 = 未配置）", "type": "字符型", "length": 500 },
+    { "name": "ai_center_user_id", "desc": "平台级 AI 中心用户ID（同步维度第一段；为空 = 未配置）", "type": "字符型", "length": 128 },
+    { "name": "auth_token_cipher", "desc": "AI 中心鉴权 Token 的 AES-256-GCM 密文（v1:Base64(IV|密文+认证标签)；绝不明文存储或回显）", "type": "字符型", "length": 4000 },
+    { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
+    { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },
+    { "name": "reserve_1", "desc": "备用字段1（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_2", "desc": "备用字段2（用途待定）", "type": "字符型", "length": 200 },
+    { "name": "reserve_3", "desc": "备用字段3（用途待定）", "type": "字符型", "length": 200 }
+  ],
+  "pk": { "fields": ["admin_id"] }
+}

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { auth } from '../stores/auth'
 import { dict } from '../stores/dict'
+import { aiCenterConfig } from '../stores/aiCenterConfig'
 import ChangePasswordDialog from '../views/auth/ChangePasswordDialog.vue'
 import ProfileDialog from '../views/auth/ProfileDialog.vue'
 
@@ -49,6 +50,8 @@ const MENU_GROUPS: MenuGroup[] = [
       { index: '/chapters', label: '独立章节', audience: 'shop' },
       // 世界观管理（契约 §42.6）：店家自建的纯文本世界观；剧本可挂载，首次发布后冻结。
       { index: '/worldviews', label: '世界观', audience: 'shop' },
+      // 人格：内容创作里的本地 AI 人格配置（仅店家含管理员；列表只看自己的）。
+      { index: '/personas', label: '人格', audience: 'shop' },
       { index: '/bookshelves', label: '书架', audience: 'shop' },
       // 用户 2026-12-19：NPC 角色卡从「角色与仓库」移到「内容创作」。
       { index: '/npc-characters', label: 'NPC 角色卡', audience: 'shop' },
@@ -113,6 +116,8 @@ const MENU_GROUPS: MenuGroup[] = [
       // 基础数据维护（契约 §35.4）：管理员专属；字典码值 / 种族 / 职业 / 职业曲线 / 格类型体力
       // **五个页签**（§50 、§59 各加一个页签；天赋 / 技能已提级成 `/skills`、`/talents`，§68.9）。
       { index: '/admin/base-data', label: '基础数据维护', audience: 'admin' },
+      // AI 中心配置：页面 / PUT 仅管理员；配置为平台级单行连接，所有管理员与店家同步共用。
+      { index: '/admin/ai-center-config', label: 'AI中心配置', audience: 'admin' },
       // OAuth 客户端管控（契约 §87 / D112 后端 + D113 本页）：管理员专属。
       // **为什么必须在菜单里**：本页 4 个端点全是 hasRole('ADMIN')，而「界面做完了但用户到不了」
       // 正是批次 90 栽过的坑（D113 的由来）——只留 URL 可访问等于同样的错再犯一次。
@@ -195,6 +200,12 @@ onMounted(() => {
   window.addEventListener('resize', syncNarrow)
   // 字典是全站共用的枚举文案（约定 6：不写死在代码里），进主布局时拉一次
   void dict.load()
+  // 平台级 AI 中心配置状态跨页共享（店家 / 管理员均可读四项非敏感视图）；进入主布局回源一次，其他身份清空缓存。
+  if (auth.isShop.value) {
+    void aiCenterConfig.refresh()
+  } else {
+    aiCenterConfig.reset()
+  }
 })
 
 onBeforeUnmount(() => {
