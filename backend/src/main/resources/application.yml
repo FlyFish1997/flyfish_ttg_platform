@@ -14,8 +14,11 @@ spring:
 
   sql:
     init:
-      # always：文件模式也要执行；脚本由 tools/schema/generate.mjs 生成并保证幂等
-      mode: always
+      # 2026-12-19（契约 §167 / D190）：schema.sql 不再由 Spring 直接执行。
+      # 改由自建轻量迁移器 SchemaMigrator 执行版本化迁移（V1 基线 = 空库全量建表；V2+ 增量升级），
+      # 老库不再需要 -Reset 删库，存量数据保留。schema.sql 仍由 tools/schema/generate.mjs 生成并作为
+      # 「目标结构」被一致性测试与迁移草稿工具使用；V1__baseline.sql 是它的冻结副本。
+      mode: never
       schema-locations: classpath:schema.sql
       # 不吞错：建表失败必须让启动失败，否则会带着坏库继续跑
       continue-on-error: false
@@ -69,6 +72,12 @@ logging:
     org.springframework.jdbc.datasource.init: INFO
 
 app:
+  # 数据库结构迁移（自建轻量迁移器 SchemaMigrator，契约 §167 / D190）。
+  schema-migration:
+    # 有需要执行的迁移时，先在线备份 H2 文件库（BACKUP TO）到 <库文件名>.backups/ 再动手；备份失败中止迁移。
+    # 空库首次建库不备份；内存库（测试）跳过。
+    backup-enabled: ${APP_SCHEMA_MIGRATION_BACKUP_ENABLED:true}
+
   cors:
     # 前端源白名单（与 WebCorsConfig 的默认值一致）。**默认值不得删**（用户约束 1）。
     # 新增前端域名**只改这一项、不改代码**（用户约束 2/3）：生产与新端口用环境变量

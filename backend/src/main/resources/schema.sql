@@ -2637,6 +2637,32 @@ alter table public.t_scenario add constraint if not exists pk_t_scenario primary
 
 create index if not exists idx_t_scenario_01 on public.t_scenario (creator_id);
 
+-- ======== t-schema-version.json ========
+create table if not exists public.t_schema_version (
+    version varchar(32) not null,
+    description varchar(500),
+    script_name varchar(255),
+    checksum varchar(64),
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_schema_version is '数据库结构迁移历史（自建轻量迁移器的版本台账；只增不改，每个已应用的迁移一行）';
+comment on column public.t_schema_version.version is '迁移版本号（V1、V2…；按版本数字升序执行）';
+comment on column public.t_schema_version.description is '迁移说明（取自脚本文件名）';
+comment on column public.t_schema_version.script_name is '迁移脚本文件名（db/migration 下的 V{n}__{name}.sql）';
+comment on column public.t_schema_version.checksum is '脚本内容 SHA-256 校验和（防止已执行的迁移脚本被改写）';
+comment on column public.t_schema_version.created_at is '应用时间（首次登记时间）';
+comment on column public.t_schema_version.updated_at is '最后修改时间（历史行只增不改，与 created_at 同值）';
+comment on column public.t_schema_version.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_schema_version.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_schema_version.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_schema_version add constraint if not exists pk_t_schema_version primary key (version);
+
 -- ======== t-session-attendance.json ========
 create table if not exists public.t_session_attendance (
     attendance_id varchar(32) not null,

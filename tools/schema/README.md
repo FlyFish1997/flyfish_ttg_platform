@@ -5,9 +5,17 @@
 ## 一句话链路
 
 ```
-tools/schema/designs/*.json   ──ctdutil──▶   backend/src/main/resources/schema.sql   ──Spring Boot 启动──▶   H2 文件库
-        （唯一真源，进版本库）                        （生成物，进版本库）                        （自动执行，幂等）
+tools/schema/designs/*.json ──ctdutil──▶ backend/src/main/resources/schema.sql ──(冻结副本)──▶ db/migration/V1__baseline.sql
+        （唯一真源，进版本库）                 （生成物：目标结构基准）                     │
+                                                                                         ▼
+                        以后每次改表：migration-draft.mjs 生成 V3…Vn ──▶ SchemaMigrator 启动时按 T_SCHEMA_VERSION 增量执行 ──▶ H2
 ```
+
+> **2026-12-19 起（契约 §167 / D190）**：Spring Boot **不再直接执行 `schema.sql`**（`spring.sql.init.mode: never`）。
+> 运行时结构由自建轻量迁移器 `SchemaMigrator` 负责：空库执行冻结基线 `V1__baseline.sql`（即当时 `schema.sql`）+ `V2__legacy_catchup.sql`；
+> 老库跳过 V1、从 V2 补齐缺失表 / 列（不删数据）；后续每次表结构变更新增 `db/migration/V{n}__*.sql`。
+> 完整用法、备份恢复与开发流程见 [`docs/数据库迁移.md`](../../docs/数据库迁移.md)。
+> `schema.sql` 仍是「当前设计源的目标结构」，供 `--check`、一致性测试 `SchemaMigrationConsistencyTest` 与 `migration-draft.mjs` 使用。
 
 生成器同时维护 **[`docs/表设计总览.md`](../../docs/表设计总览.md)** 里被标记夹住的那一段
 （ER 图、表清单、字段明细、字典码值）——内容 100% 从设计源推导，所以不会与设计漂移。

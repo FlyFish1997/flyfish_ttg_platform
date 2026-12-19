@@ -5,7 +5,8 @@
     .\start.ps1                    # 起后端，控制台/库都用开发默认值
     .\start.ps1 -WithFrontend      # 同时在后台起前端（一条命令就能用界面）
     .\start.ps1 -Demo              # 额外造演示数据 + **验收数据**（见下）
-    .\start.ps1 -Reset             # 先删掉开发库再起（改过表结构后必须这么做；执行前会先做端口预检）
+    .\start.ps1 -Reset             # 先删掉开发库再起（仅用于确实不要旧数据的空库重建；执行前会先做端口预检）
+                                   # 表结构变更默认不用 -Reset：启动时 SchemaMigrator 自动执行增量迁移并先备份
     .\start.ps1 -Demo -Reset -WithFrontend
     .\start.ps1 -Demo -Port 8001
 
@@ -152,8 +153,8 @@ if ($Reset) {
         Write-Host '      本来就不存在，跳过'
     }
 } else {
-    Write-Host '[2/4] 保留开发库（要重建请加 -Reset）'
-    Write-Host '      注意：改过表结构后**必须** -Reset，否则新列不会出现在库里' -ForegroundColor Yellow
+    Write-Host '[2/4] 保留开发库（启动时自动执行未应用的增量迁移；仅确实要空库重建才加 -Reset）'
+    Write-Host '      迁移前自动备份到 <库名>.backups/；改表请新增 db/migration/V{n}__*.sql（见 docs/数据库迁移.md）' -ForegroundColor DarkGray
 }
 
 # ---- 3. 组装启动参数 ----

@@ -3372,7 +3372,8 @@ class SchemaInitTest {
                 // → 表 85 − 3 = 82。
                 // （批次 159 / 契约 §149.2）：新增 1 张表 T_CAMPAIGN_BUILDING_SNAPSHOT（14 列）→ 表 82 + 1 = 83。
                 // （业务规则书）：新增 2 张表 T_RULE_BOOK（9 列）+ T_RULE_CHAPTER（12 列）→ 表 83 + 2 = 85。
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(85);
+                // （D190 / 契约 §167，数据库迁移方案 A）：新增迁移历史表 T_SCHEMA_VERSION（9 列）→ 表 85 + 1 = 86。
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(86);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
@@ -3390,7 +3391,9 @@ class SchemaInitTest {
                 // source_map_building_cell_id 1 列 → 1084 + 1 = 1085。
                 // （业务规则书）：T_RULE_BOOK 9 列 + T_RULE_CHAPTER 12 列 = 21 列 → 1085 + 21 = 1106。
                 // （用户 2026-12-19）：T_CAMPAIGN_CHARACTER 加 turn_designated 1 列 → 1106 + 1 = 1107。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1107);
+                // （D190 / 契约 §167）：新表 T_SCHEMA_VERSION 9 列（version / description / script_name / checksum /
+                // created_at / updated_at / reserve_1..3）→ 1107 + 9 = 1116。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1116);
     }
 
     /**
