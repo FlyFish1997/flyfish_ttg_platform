@@ -310,7 +310,19 @@ class McpDomainFlowTest extends AbstractApiTest {
         assertThat(ok(a, "get_npc_abilities", map("characterId", npcId))).containsKeys("talents", "skills");
 
         assertThat(ok(a, "get_npc_persona", map("characterId", npcId)).get("personaId")).isNull();
-        String personaId = "persona-" + suffix;
+        // 决策协议 v2.0：NPC 只能绑定「本地 T_PERSONA.persona_id」，且人格启用、已同步、所属世界观已同步、属于卡主。
+        String personaId = "per-" + suffix;
+        String personaWorldviewId = "wvb-" + suffix;
+        jdbc.update("insert into public.t_worldview (worldview_id, worldview_title, creator_id, status, ai_center_worldview_id, created_at, updated_at) "
+                        + "values (?, ?, ?, 'ENABLED', ?, current_timestamp, current_timestamp)",
+                personaWorldviewId, "MCP绑定世界观-" + suffix, a.userId(), "awv-" + suffix);
+        jdbc.update("insert into public.t_persona (persona_id, persona_name, worldview_id, status, ai_center_persona_id, creator_id, created_at, updated_at) "
+                        + "values (?, ?, ?, 'ENABLED', ?, ?, current_timestamp, current_timestamp)",
+                personaId, "MCP绑定人格-" + suffix, personaWorldviewId, "api-" + suffix, a.userId());
+        String legacyExternal = "persona-" + suffix;
+        assertThat(callTool(a.token(), a.session(), "bind_npc_persona",
+                MAPPER.writeValueAsString(map("characterId", npcId, "personaId", legacyExternal))))
+                .contains("\"isError\":true").contains("人格不存在或已删除");
         assertThat(ok(a, "bind_npc_persona", map("characterId", npcId, "personaId", personaId)).get("personaId")).isEqualTo(personaId);
         assertThat(ok(a, "get_npc_persona", map("characterId", npcId)).get("personaId")).isEqualTo(personaId);
         ok(a, "bind_npc_persona", map("characterId", npcId, "personaId", ""));

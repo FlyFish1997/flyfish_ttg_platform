@@ -17,6 +17,7 @@ import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogEntity;
 import com.flyfish.prd.operationlog.OperationLogRepository;
 import com.flyfish.prd.operationlog.OperationLogService;
+import com.flyfish.prd.persona.CharacterPersonaService;
 import com.flyfish.prd.position.CharacterStaminaStore;
 import com.flyfish.prd.security.Roles;
 import com.flyfish.prd.user.UserEntity;
@@ -78,6 +79,7 @@ public class AiDecisionService {
     private final CampaignMemberRepository memberRepository;
     private final CampaignCharacterRepository campaignCharacterRepository;
     private final CharacterRepository characterRepository;
+    private final CharacterPersonaService characterPersonaService;
     private final AiCenterClient aiCenterClient;
     private final AiPendingGuard pendingGuard;
     private final AiSnapshotBuilder snapshotBuilder;
@@ -108,6 +110,7 @@ public class AiDecisionService {
                              CampaignMemberRepository memberRepository,
                              CampaignCharacterRepository campaignCharacterRepository,
                              CharacterRepository characterRepository,
+                             CharacterPersonaService characterPersonaService,
                              AiCenterClient aiCenterClient,
                              AiPendingGuard pendingGuard,
                              AiSnapshotBuilder snapshotBuilder,
@@ -125,6 +128,7 @@ public class AiDecisionService {
         this.memberRepository = memberRepository;
         this.campaignCharacterRepository = campaignCharacterRepository;
         this.characterRepository = characterRepository;
+        this.characterPersonaService = characterPersonaService;
         this.aiCenterClient = aiCenterClient;
         this.pendingGuard = pendingGuard;
         this.snapshotBuilder = snapshotBuilder;
@@ -365,7 +369,15 @@ public class AiDecisionService {
         if (!canManageCharacter(character, userId)) {
             throw new BizException(ErrorCode.NOT_OWNER, "只有卡主 / 同组店家 / 管理员可以绑定人格");
         }
-        character.setPersonaId(trimTo(personaId, 128));
+        // 空值 = 清除绑定；非空必须是该卡主名下、已启用、已同步且所属世界观已同步的本地人格。
+        String localPersonaRef = personaId == null ? "" : personaId.trim();
+        if (localPersonaRef.isEmpty()) {
+            character.setPersonaId(null);
+        } else {
+            CharacterPersonaService.BoundPersona bound =
+                    characterPersonaService.requireBindable(localPersonaRef, character);
+            character.setPersonaId(bound.localPersonaId());
+        }
         characterRepository.save(character);
         return new AiDtos.PersonaView(characterId, character.getPersonaId());
     }
@@ -407,12 +419,12 @@ public class AiDecisionService {
         if (!Objects.equals(character.getUserId(), campaign.getShopId()) && !isAdmin(userId)) {
             throw new BizException(ErrorCode.NOT_OWNER, "NPC 的卡主必须是该战役的店家");
         }
-        if (character.getPersonaId() == null || character.getPersonaId().isBlank()) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "这张 NPC 还没有绑定人格（personaId 为空）");
-        }
+        CharacterPersonaService.BoundPersona boundPersona =
+                characterPersonaService.requireDecisionPersona(character);
         Integer roundNo = request.roundNo();
         String requestId = UserService.newId();
-        AiDecisionEntity decision = requestAttempt(requestId, 1, campaign, character, roundNo, null);
+        AiDecisionEntity decision = requestAttempt(requestId, 1, campaign, character, roundNo, null,
+                boundPersona.aiCenterPersonaId());
         return detailView(decision);
     }
 
@@ -435,6 +447,7 @@ public class AiDecisionService {
     public AutoAttempt autoTrigger(String campaignId, String characterId) {
         CampaignEntity campaign;
         CharacterEntity character;
+        CharacterPersonaService.BoundPersona boundPersona;
         try {
             campaign = requireCampaign(campaignId);
             character = characterId == null ? null : characterRepository.findById(characterId).orElse(null);
@@ -450,10 +463,7 @@ public class AiDecisionService {
                 return AutoAttempt.failure(null, characterId,
                         ErrorCode.NOT_OWNER.code(), "NPC 的卡主不是该战役的店家");
             }
-            if (character.getPersonaId() == null || character.getPersonaId().isBlank()) {
-                return AutoAttempt.failure(null, characterId,
-                        ErrorCode.PARAM_INVALID.code(), "这张 NPC 还没有绑定人格（personaId 为空）");
-            }
+            boundPersona = characterPersonaService.requireDecisionPersona(character);
             pendingGuard.suspendExpired(campaignId);
             pendingGuard.requireClear(campaignId);
             requireAiEnabled(campaignId);
@@ -467,7 +477,7 @@ public class AiDecisionService {
             List<Map<String, Object>> legalActions =
                     legalActions(campaign.getCampaignId(), character);
             AiDecisionEntity decision = prepareAttempt(requestId, 1, campaign, character,
-                    null, null, legalActions);
+                    null, null, legalActions, boundPersona.aiCenterPersonaId());
             try {
                 return AutoAttempt.success(exchangeAttempt(decision, campaign, character,
                         requestId, 1, legalActions));
@@ -506,20 +516,21 @@ public class AiDecisionService {
      */
     private AiDecisionEntity requestAttempt(String requestId, int attemptNo, CampaignEntity campaign,
                                             CharacterEntity character,
-                                            Integer roundNo, String feedback) {
+                                            Integer roundNo, String feedback, String aiCenterPersonaId) {
         List<Map<String, Object>> legalActions = legalActions(campaign.getCampaignId(), character);
         AiDecisionEntity decision = prepareAttempt(requestId, attemptNo, campaign, character,
-                roundNo, feedback, legalActions);
+                roundNo, feedback, legalActions, aiCenterPersonaId);
         return exchangeAttempt(decision, campaign, character, requestId, attemptNo, legalActions);
     }
 
     /** 组装请求原文并**落一行 `FAILED`**（在出站之前；契约 §46.3「先落占位行」）。 */
     private AiDecisionEntity prepareAttempt(String requestId, int attemptNo, CampaignEntity campaign,
                                             CharacterEntity character, Integer roundNo,
-                                            String feedback, List<Map<String, Object>> legalActions) {
+                                            String feedback, List<Map<String, Object>> legalActions,
+                                            String aiCenterPersonaId) {
         Map<String, Object> snapshot = snapshotBuilder.snapshot(campaign.getCampaignId(),
                 character.getCharacterId(), null,
-                character.getCharacterName(), character.getPersonaId(), selfAttributes(character));
+                character.getCharacterName(), aiCenterPersonaId, selfAttributes(character));
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("protocolVersion", AiCodes.PROTOCOL_VERSION);
         payload.put("requestId", requestId);
@@ -529,12 +540,12 @@ public class AiDecisionService {
         Map<String, Object> npc = new LinkedHashMap<>();
         npc.put("characterId", character.getCharacterId());
         npc.put("characterName", character.getCharacterName());
-        npc.put("personaId", character.getPersonaId());
+        npc.put("personaId", aiCenterPersonaId);
         payload.put("npc", npc);
         payload.put("authoritySnapshot", snapshot);
         payload.put("legalActions", legalActions);
         payload.put("memoryHints", Map.of("maxTurns", 20,
-                "scopeKeys", List.of("npc:" + character.getPersonaId(),
+                "scopeKeys", List.of("npc:" + aiCenterPersonaId,
                         "campaign:" + campaign.getCampaignId())));
         payload.put("feedback", feedback);
 
@@ -545,7 +556,8 @@ public class AiDecisionService {
         decision.setAttemptNo(attemptNo);
         decision.setCampaignId(campaign.getCampaignId());
         decision.setCharacterId(character.getCharacterId());
-        decision.setPersonaId(character.getPersonaId());
+        // 留痕存的是本次发往 AI 中心的人格 ID（ai_center_persona_id），不是本地引用。
+        decision.setPersonaId(aiCenterPersonaId);
         decision.setRoundNo(roundNo);
         decision.setStatus(AiCodes.FAILED);
         decision.setFeedback(trimTo(feedback, 500));
@@ -815,9 +827,10 @@ public class AiDecisionService {
 
         CharacterEntity character = characterRepository.findById(decision.getCharacterId())
                 .orElseThrow(() -> new BizException(ErrorCode.CHARACTER_NOT_FOUND));
+        String aiCenterPersonaId = characterPersonaService.requireDecisionPersona(character).aiCenterPersonaId();
         AiDecisionEntity retry = requestAttempt(decision.getRequestId(),
                 decision.getAttemptNo() == null ? 2 : decision.getAttemptNo() + 1,
-                campaign, character, decision.getRoundNo(), decision.getFeedback());
+                campaign, character, decision.getRoundNo(), decision.getFeedback(), aiCenterPersonaId);
         return view(retry);
     }
 

@@ -151,7 +151,18 @@ class AiCampaignDecisionFlowTest extends AbstractCampaignActionTest {
     /** 建 NPC + 绑定人格（personaId 为空时 trigger 直接 40000，AI 中心根本不会被调用）。 */
     private String newPersonaNpc(World world) {
         String characterId = newNpc(world.token(), "守门人");
-        setChar(characterId, "persona_id", "persona-" + suffix);
+        // 决策协议 v2.0：角色卡绑定本地 T_PERSONA.persona_id；发往 AI 中心的人格 ID 取 ai_center_persona_id。
+        String ownerId = jdbc.queryForObject(
+                "select user_id from public.t_character where character_id = ?", String.class, characterId);
+        String worldviewId = "aiw-" + suffix;
+        String personaId = "aip-" + suffix;
+        jdbc.update("insert into public.t_worldview (worldview_id, worldview_title, creator_id, status, ai_center_worldview_id, created_at, updated_at) "
+                        + "values (?, ?, ?, 'ENABLED', ?, current_timestamp, current_timestamp)",
+                worldviewId, "AI 决策用世界观-" + suffix, ownerId, "aiw-ext-" + suffix);
+        jdbc.update("insert into public.t_persona (persona_id, persona_name, worldview_id, status, ai_center_persona_id, creator_id, created_at, updated_at) "
+                        + "values (?, ?, ?, 'ENABLED', ?, ?, current_timestamp, current_timestamp)",
+                personaId, "AI 决策用人格-" + suffix, worldviewId, "aip-ext-" + suffix, ownerId);
+        setChar(characterId, "persona_id", personaId);
         return characterId;
     }
 

@@ -1826,6 +1826,43 @@
           "colorValue": "#F56C6C"
         }
       ]
+    },
+    {
+      "_typeName": "AI 行动调用状态",
+      "_typeName注意": "决策协议 v2.0（T_AI_ACTION_CALL.status）：REQUESTING = 待响应，REJECTED = 已拒绝（非法动作或执行被规则拒绝），EXECUTED = 已执行，FAILED = 失败（超时 / 连接 / 模型 / 响应非法），ABANDONED = 已作废（迟到响应被丢弃）。",
+      "dictType": "AI_ACTION_CALL_STATUS",
+      "items": [
+        {
+          "itemCode": "REQUESTING",
+          "itemLabel": "待响应",
+          "sortNo": 1,
+          "colorValue": "#E6A23C"
+        },
+        {
+          "itemCode": "REJECTED",
+          "itemLabel": "已拒绝",
+          "sortNo": 2,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "EXECUTED",
+          "itemLabel": "已执行",
+          "sortNo": 3,
+          "colorValue": "#67C23A"
+        },
+        {
+          "itemCode": "FAILED",
+          "itemLabel": "失败",
+          "sortNo": 4,
+          "colorValue": "#F56C6C"
+        },
+        {
+          "itemCode": "ABANDONED",
+          "itemLabel": "已作废",
+          "sortNo": 5,
+          "colorValue": "#909399"
+        }
+      ]
     }
   ]
 }

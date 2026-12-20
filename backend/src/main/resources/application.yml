@@ -139,15 +139,8 @@ app:
   # 口径「共享密钥、配置项控制」：地址与密钥**不进库**，所以没有管理界面。
   # 默认关闭：关闭时发起决策一律 `40941`。
   ai-center:
-    enabled: ${APP_AI_CENTER_ENABLED:false}
-    # AI 中心根地址（本地 / 内网）。留空 = 未配置。
-    base-url: ${APP_AI_CENTER_BASE_URL:}
-    # 出站请求头 `X-AI-Center-Secret` 用的共享密钥。
-    shared-secret: ${APP_AI_CENTER_SECRET:}
-    # 决策超时（毫秒）。口径定 5 秒。
-    decision-timeout-ms: ${APP_AI_CENTER_TIMEOUT_MS:5000}
-
     # 平台级 AI 中心配置（T_AI_CENTER_ADMIN_CONFIG 固定单行 PLATFORM）的 Token 加密与世界观 / 人格同步。
+    # 决策协议 v2.0 的地址与 Bearer 令牌也复用这份平台级配置；旧共享密钥决策配置已退出默认配置。
     # Token 加密主密钥：优先用环境变量 APP_AI_CENTER_TOKEN_KEY 提供（Base64 或 ≥32 字节原始串）；
     # 留空时首次加密会用 SecureRandom 生成 256 位随机主密钥写入 token-key-file（默认 ./data/，
     # 属 gitignore 的运行期数据目录），绝不是仓库内的公开默认值。更换密钥需管理员重新保存 Token。
@@ -157,9 +150,13 @@ app:
     sync-timeout-ms: ${APP_AI_CENTER_SYNC_TIMEOUT_MS:8000}
 
     # 自动轮转调度器（批次 45 / D71，契约 §51.3）。**开关不进库**：它控制的是「调度器本身」，
-    # 每个战役是否轮转看 `T_AI_CAMPAIGN_CONFIG.auto_rotation_enabled`（缺省 0 = 关）。
-    # 前置：上面的 `app.ai-center.enabled = true` 且 `base-url` 非空，否则空转（不报错）。
+    # 每个战役是否轮转看 `T_AI_CAMPAIGN_CONFIG.auto_rotation_enabled`（缺省 0 = 关）。旧轮转链路待 PRD-09 下线。
     auto-rotation:
       enabled: ${APP_AI_CENTER_AUTO_ROTATION_ENABLED:true}
       # 每轮间隔（毫秒）。范围 **500..60000**，越界启动失败（`AiAutoRotationProperties` 校验）。
       tick-ms: ${APP_AI_CENTER_AUTO_ROTATION_TICK_MS:3000}
+
+  # 决策协议 v2.0：/v2/decisions 出站客户端。连接地址与 Bearer 令牌来自平台级 AI 中心配置。
+  ai-decision:
+    # 请求超时（毫秒）。默认 60 秒，必须大于 aicenter 侧的模型超时（默认 50 秒）。
+    timeout-ms: ${APP_AI_DECISION_TIMEOUT_MS:60000}

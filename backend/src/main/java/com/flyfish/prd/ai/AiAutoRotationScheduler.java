@@ -2,13 +2,12 @@ package com.flyfish.prd.ai;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
 
 /**
- * 自动轮转的**定时触发器**（D71，契约 §51.3）。真正的规则在
+ * 自动轮转的**定时触发器**（D71，契约 §51.3；已按决策协议 v2.0 第二步停用定时执行，整链路待 PRD-11 移除）。真正的规则在
  * {@link AiAutoRotationService}；本类只做四件事：
  *
  * 1. 按配置项 {@code app.ai-center.auto-rotation.tick-ms} 定时跑（{@code fixedDelay}：
@@ -44,8 +43,8 @@ public class AiAutoRotationScheduler {
      * 一轮扫描。{@code fixedDelayString} 的默认值与 {@link AiAutoRotationProperties} 一致（3000）：
      * 这里由 Spring 自己解析占位符，不走属性类的 {@code @PostConstruct} 校验。
      */
-    @Scheduled(fixedDelayString = "${app.ai-center.auto-rotation.tick-ms:3000}")
     public void tick() {
+        // 决策协议 v2.0 起 AI 行动由回合驱动；旧按秒自动轮转已停用，生产不再调度本方法，也不再读取 campaigns 的自动轮转字段。
         if (!properties.isEnabled() || !aiCenterClient.isConfigured()) {
             return; // 调度器关掉 / AI 中心未配置：空转，不报错（契约 §51.3）
         }

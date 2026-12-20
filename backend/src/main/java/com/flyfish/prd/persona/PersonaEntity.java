@@ -10,7 +10,8 @@ import java.time.LocalDateTime;
 /**
  * 人格（{@code T_PERSONA}，内容创作模块的本地人格配置）。
  *
- * <p>与 {@code T_CHARACTER.persona_id}（外部 AI 中心人格 ID 字符串）是两件事，互不覆盖、互不约束。
+ * <p>{@code T_CHARACTER.persona_id} 现在绑定到本表的本地 {@code persona_id}；发往 AI 中心时使用同步返回的
+ * {@code ai_center_persona_id}。两列各司其职：本地引用只在本项目内有效，外部 ID 只由同步写入。
  * 删除是状态（{@code DELETED}）不是删行，遵循表设计约定 2。
  */
 @Entity

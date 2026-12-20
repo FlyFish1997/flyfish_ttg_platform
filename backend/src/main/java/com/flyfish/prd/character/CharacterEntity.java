@@ -176,8 +176,9 @@ public class CharacterEntity {
     private String portraitDeadUrl;
 
     /**
-     * AI 中心侧的人格 ID（D28，契约 §46.5）。只有 NPC 会绑定；
-     * 为空 = 这张卡不托管；玩家卡一律为空。人格内容存在 AI 中心，不进本项目。
+     * 绑定人格引用：存 PRD 本地 {@code T_PERSONA.persona_id}。只有 NPC 可绑定，为空 = 未绑定；
+     * 要让 AI 决策生效，该人格必须已启用、已同步（有 ai_center_persona_id）且所属世界观已同步；
+     * 发往 AI 中心时取该人格的 ai_center_persona_id。玩家卡一律为空。
      */
     @Column(name = "PERSONA_ID", length = 128)
     private String personaId;

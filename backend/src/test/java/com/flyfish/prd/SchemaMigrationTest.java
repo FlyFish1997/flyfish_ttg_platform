@@ -3,7 +3,9 @@ package com.flyfish.prd;
 import com.flyfish.prd.schema.SchemaMigrator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * | 性质 | 用例 |
  * |---|---|
- * | 空库：按序执行 V1..V4 并登记历史；重复启动不再执行 | {@link #freshDatabaseRunsAllMigrationsOnceAndIsIdempotent()} |
+ * | 空库：按序执行 V1..V5 并登记历史；重复启动不再执行 | {@link #freshDatabaseRunsAllMigrationsOnceAndIsIdempotent()} |
  * | 存量老库：无迁移历史时跳过 V1 记为基线；V2 补齐缺列与缺表、**已有数据一行不丢** | {@link #legacyDatabaseSkipsBaselineRestoresMissingColumnsAndKeepsRows()} |
  * | 校验和：已登记的脚本内容被改动 → 启动失败并指明原因 | {@link #checksumMismatchFailsFast()} |
  * | 备份：升级存量文件库前自动生成非空 zip 备份；之后才执行迁移 | {@link #fileDatabaseIsBackedUpBeforeUpgrade(Path)} |
@@ -41,24 +43,30 @@ class SchemaMigrationTest {
         DriverManagerDataSource ds = new DriverManagerDataSource(memUrl(), "sa", "");
         SchemaMigrator migrator = new SchemaMigrator(ds, false, SchemaMigrator.DEFAULT_LOCATION);
 
-        assertThat(migrator.migrate()).as("空库应执行 V1、V2、V3、V4 四个脚本").isEqualTo(4);
+        assertThat(migrator.migrate()).as("空库应执行 V1、V2、V3、V4、V5 五个脚本").isEqualTo(5);
         try (Connection conn = ds.getConnection()) {
             assertThat(history(conn)).containsExactly("V1|V1__baseline.sql", "V2|V2__legacy_catchup.sql",
-                    "V3|V3__ai_center_config_and_persona.sql", "V4|V4__persona_drop_system_prompt.sql");
+                    "V3|V3__ai_center_config_and_persona.sql", "V4|V4__persona_drop_system_prompt.sql",
+                    "V5|V5__ai_hosted_persona_ref_action_call.sql");
             assertThat(scalar(conn, "select count(*) from information_schema.tables where table_schema = 'PUBLIC'"))
-                    .as("空库建完后公开表数 = 88（含迁移历史表）").isEqualTo(88);
+                    .as("空库建完后公开表数 = 89（含迁移历史表与新表 T_AI_ACTION_CALL）").isEqualTo(89);
             assertThat(scalar(conn, "select count(*) from public.t_schema_version where length(checksum) = 64 and created_at is not null and updated_at is not null"))
-                    .isEqualTo(4);
+                    .isEqualTo(5);
             assertThat(scalar(conn, "select count(*) from information_schema.columns where table_schema='PUBLIC' "
                     + "and table_name='T_PERSONA' and column_name='SYSTEM_PROMPT'"))
                     .as("V4 后 T_PERSONA 不再有 SYSTEM_PROMPT 列").isZero();
             assertThat(scalar(conn, "select count(*) from information_schema.columns where table_schema='PUBLIC' "
                     + "and table_name='T_PERSONA' and column_name='DESCRIPTION'")).isEqualTo(1);
+            assertThat(scalar(conn, "select count(*) from information_schema.columns where table_schema='PUBLIC' "
+                    + "and table_name='T_CAMPAIGN_CHARACTER' and column_name='AI_HOSTED'"))
+                    .as("V5 后 T_CAMPAIGN_CHARACTER 有 AI_HOSTED 列").isEqualTo(1);
+            assertThat(scalar(conn, "select count(*) from public.t_dict_item where dict_type='AI_ACTION_CALL_STATUS'"))
+                    .as("V5 的种子应插入 AI_ACTION_CALL_STATUS 5 个码值").isEqualTo(5);
         }
 
         assertThat(migrator.migrate()).as("已是最新时重复调用不执行任何脚本").isZero();
         try (Connection conn = ds.getConnection()) {
-            assertThat(history(conn)).hasSize(4);
+            assertThat(history(conn)).hasSize(5);
         }
     }
 
@@ -79,11 +87,12 @@ class SchemaMigrationTest {
         DriverManagerDataSource ds = new DriverManagerDataSource(url, "sa", "");
         SchemaMigrator migrator = new SchemaMigrator(ds, false, SchemaMigrator.DEFAULT_LOCATION);
 
-        assertThat(migrator.migrate()).as("存量库跳过 V1，执行 V2、V3 与 V4，返回实际执行 3 个").isEqualTo(3);
+        assertThat(migrator.migrate()).as("存量库跳过 V1，执行 V2、V3、V4 与 V5，返回实际执行 4 个").isEqualTo(4);
 
         try (Connection conn = ds.getConnection()) {
             assertThat(history(conn)).containsExactly("V1|V1__baseline.sql", "V2|V2__legacy_catchup.sql",
-                    "V3|V3__ai_center_config_and_persona.sql", "V4|V4__persona_drop_system_prompt.sql");
+                    "V3|V3__ai_center_config_and_persona.sql", "V4|V4__persona_drop_system_prompt.sql",
+                    "V5|V5__ai_hosted_persona_ref_action_call.sql");
             assertThat(historyDescription(conn, "V1")).as("V1 必须标注为存量库基线（跳过执行）").contains("存量库基线");
             assertThat(historyDescription(conn, "V2")).doesNotContain("存量库基线");
             // 老表缺失的列被补回（包括最近新增的 turn_designated 等）
@@ -97,9 +106,10 @@ class SchemaMigrationTest {
                     + "and campaign_id = 'legacy-campaign' and character_id = 'legacy-character' and status = 'ACTIVE'"))
                     .as("存量行必须原样保留").isEqualTo(1);
             assertThat(scalar(conn, "select count(*) from public.t_campaign_character where turn_designated is null")).isEqualTo(1);
+            assertThat(scalar(conn, "select count(*) from public.t_campaign_character where ai_hosted is null")).isEqualTo(1);
             // 老库没有的其它表由 V2 的 create table if not exists 补齐
             assertThat(scalar(conn, "select count(*) from information_schema.tables where table_schema='PUBLIC'"))
-                    .isEqualTo(88);
+                    .isEqualTo(89);
             assertThat(scalar(conn, "select count(*) from information_schema.tables where table_schema='PUBLIC' and table_name='T_RULE_BOOK'"))
                     .isEqualTo(1);
         }
@@ -151,12 +161,12 @@ class SchemaMigrationTest {
         DriverManagerDataSource ds = new DriverManagerDataSource(url, "sa", "");
         SchemaMigrator migrator = new SchemaMigrator(ds, true, SchemaMigrator.DEFAULT_LOCATION);
 
-        assertThat(migrator.migrate()).as("存量文件库应执行 V2、V3、V4（V1 跳过）并先备份").isEqualTo(3);
+        assertThat(migrator.migrate()).as("存量文件库应执行 V2、V3、V4、V5（V1 跳过）并先备份").isEqualTo(4);
         Path backupDir = dir.resolve("flyfish.backups");
         assertThat(backupDir).as("备份目录应与库文件同级：<库名>.backups").isDirectory();
         List<Path> backups = new ArrayList<>();
         try (Stream<Path> s = Files.list(backupDir)) {
-            s.filter(p -> p.getFileName().toString().matches("schema-flyfish-\\d{8}-\\d{6}-\\d{3}-v1_to_v4\\.zip"))
+            s.filter(p -> p.getFileName().toString().matches("schema-flyfish-\\d{8}-\\d{6}-\\d{3}-v1_to_v5\\.zip"))
                     .forEach(backups::add);
         }
         assertThat(backups).as("升级前必须生成 1 个 zip 备份，文件名标注 from/to 版本").hasSize(1);
@@ -165,7 +175,50 @@ class SchemaMigrationTest {
             assertThat(scalar(conn, "select count(*) from public.t_legacy_probe where id = 'keep-me' and note = '存量数据'"))
                     .as("迁移后存量数据仍在").isEqualTo(1);
             assertThat(history(conn)).containsExactly("V1|V1__baseline.sql", "V2|V2__legacy_catchup.sql",
-                    "V3|V3__ai_center_config_and_persona.sql", "V4|V4__persona_drop_system_prompt.sql");
+                    "V3|V3__ai_center_config_and_persona.sql", "V4|V4__persona_drop_system_prompt.sql",
+                    "V5|V5__ai_hosted_persona_ref_action_call.sql");
+        }
+    }
+
+    @Test
+    void v5MigratesOldExternalPersonaRefsToValidLocalRefsAndClearsInvalidOnesIdempotently() throws Exception {
+        DriverManagerDataSource ds = new DriverManagerDataSource(memUrl(), "sa", "");
+        ResourceDatabasePopulator beforeV5 = new ResourceDatabasePopulator(
+                new ClassPathResource("db/migration/V1__baseline.sql"),
+                new ClassPathResource("db/migration/V2__legacy_catchup.sql"),
+                new ClassPathResource("db/migration/V3__ai_center_config_and_persona.sql"),
+                new ClassPathResource("db/migration/V4__persona_drop_system_prompt.sql"));
+        beforeV5.execute(ds);
+        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("insert into public.t_worldview (worldview_id, worldview_title, creator_id, status, ai_center_worldview_id) values "
+                    + "('w-ok', '已同步世界', 'u1', 'ENABLED', 'ext-w-ok'), ('w-unsynced', '未同步世界', 'u5', 'ENABLED', null)");
+            st.execute("insert into public.t_persona (persona_id, persona_name, worldview_id, status, ai_center_persona_id, creator_id) values "
+                    + "('p1', '有效人格', 'w-ok', 'ENABLED', 'ext-p1', 'u1'),"
+                    + "('p2a', '重复A', 'w-ok', 'ENABLED', 'ext-p2', 'u2'), ('p2b', '重复B', 'w-ok', 'ENABLED', 'ext-p2', 'u2'),"
+                    + "('p3', '停用', 'w-ok', 'DISABLED', 'ext-p3', 'u3'),"
+                    + "('p4', '未同步', 'w-ok', 'ENABLED', null, 'u4'),"
+                    + "('p5', '世界未同步', 'w-unsynced', 'ENABLED', 'ext-p5', 'u5'),"
+                    + "('p6', '别人的人格', 'w-ok', 'ENABLED', 'ext-p6', 'u6')");
+            st.execute("insert into public.t_character (character_id, user_id, character_kind, persona_id) values "
+                    + "('c1', 'u1', 'NPC', 'ext-p1'),"
+                    + "('c2', 'u2', 'NPC', 'ext-p2'),"
+                    + "('c3', 'u3', 'NPC', 'ext-p3'),"
+                    + "('c4', 'u4', 'NPC', 'ext-p4'),"
+                    + "('c5', 'u5', 'NPC', 'ext-p5'),"
+                    + "('c6', 'u7', 'NPC', 'ext-p6'),"
+                    + "('c7', 'u1', 'NPC', 'p1'),"
+                    + "('c8', 'u1', 'PLAYER', 'p1'),"
+                    + "('c9', 'u1', 'NPC', 'legacy-garbage')");
+        }
+        ResourceDatabasePopulator v5 = new ResourceDatabasePopulator(
+                new ClassPathResource("db/migration/V5__ai_hosted_persona_ref_action_call.sql"));
+        v5.execute(ds);
+        v5.execute(ds);
+        try (Connection conn = ds.getConnection()) {
+            assertThat(scalar(conn, "select count(*) from public.t_character where character_id='c1' and persona_id='p1'")).isEqualTo(1);
+            assertThat(scalar(conn, "select count(*) from public.t_character where character_id in ('c2','c3','c4','c5','c6','c8','c9') and persona_id is not null")).isZero();
+            assertThat(scalar(conn, "select count(*) from public.t_character where character_id='c7' and persona_id='p1'")).isEqualTo(1);
+            assertThat(scalar(conn, "select count(*) from public.t_dict_item where dict_type='AI_ACTION_CALL_STATUS'")).isEqualTo(5);
         }
     }
 

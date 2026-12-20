@@ -36,7 +36,7 @@
     { "name": "portrait_low_url", "desc": "残血立绘图片地址（生命值低于上限 20% 时使用；空 = 用默认残血立绘）", "type": "字符型", "length": 500 },
     { "name": "portrait_dead_url", "desc": "死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）", "type": "字符型", "length": 500 },
     { "name": "vision_range", "desc": "视野距离（战役桌面中能获得最远多少邻格的视野；缺省 5，空按 5；角色详情只读展示、不可修改，D167）", "type": "整型" },
-    { "name": "persona_id", "desc": "AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，见待办 D28）", "type": "字符型", "length": 128 },
+    { "name": "persona_id", "desc": "绑定人格引用（存 PRD T_PERSONA.persona_id；只有 NPC 可绑定，为空 = 未绑定；决策时取该人格的 ai_center_persona_id 发给 AI 中心）", "type": "字符型", "length": 128 },
     { "name": "status", "desc": "状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）", "type": "字符型", "length": 64 },
     { "name": "created_at", "desc": "创建时间", "type": "时间戳" },
     { "name": "updated_at", "desc": "最后修改时间", "type": "时间戳" },

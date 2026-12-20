@@ -68,6 +68,13 @@ public class CampaignCharacterEntity {
     @Column(name = "TURN_DESIGNATED")
     private Integer turnDesignated;
 
+    /**
+     * 是否由 AI 托管（0 = 未指定或已暂停，1 = 店家指定该角色由 AI 托管；只对战役内在用 NPC 有意义）。
+     * 这是战役 × 角色这一行的属性，不影响同一角色卡在其他战役中的状态；空按 0 读。
+     */
+    @Column(name = "AI_HOSTED")
+    private Integer aiHosted = 0;
+
     @Column(name = "CREATED_AT")
     private LocalDateTime createdAt;
 
@@ -141,6 +148,19 @@ public class CampaignCharacterEntity {
 
     public void setTurnDesignated(Integer turnDesignated) {
         this.turnDesignated = turnDesignated;
+    }
+
+    /** 是否由 AI 托管；空按 0 读。 */
+    public boolean isAiHosted() {
+        return aiHosted != null && aiHosted == 1;
+    }
+
+    public Integer getAiHosted() {
+        return aiHosted;
+    }
+
+    public void setAiHosted(Integer aiHosted) {
+        this.aiHosted = aiHosted;
     }
 
     public LocalDateTime getCreatedAt() {

@@ -597,7 +597,7 @@ class SchemaInitTest {
                         // ⚠️ 加进白名单这一步同样不能漏——下面的 SQL 是 dict_type in (…)，漏了的表现是
                         // 「期望 224、实际仍是 222」。
                         // AI 中心配置 / 内容创作人格（PERSONA_STATUS：ENABLED / DISABLED / DELETED，共 3 条码值）
-                        + " 'CAMPAIGN_EVENT_ROLE', 'PERSONA_STATUS')",
+                        + " 'CAMPAIGN_EVENT_ROLE', 'PERSONA_STATUS', 'AI_ACTION_CALL_STATUS')",
                 Integer.class);
         // ：ATTR_OWNER_TYPE +2（CHARACTER / ITEM）+ 新字典 CHAR_ATTR 5 → 96 + 7 = 103
         // ：新字典 OPERATION_ACTION +1 → 104
@@ -649,7 +649,8 @@ class SchemaInitTest {
     // （D183 / 契约 §158）：CAMPAIGN_ACTION_TYPE 追加 GIVE_ITEM / EXPLORE 2 个码值 → 210 + 2 = 212。
     // （2026-12-18 用户追加雪地格类型）：MAP_CELL_TYPE 追加 SNOW 1 个码值 → 212 + 1 = 213（类型数仍 72）。
     // 人格状态 PERSONA_STATUS 3 个码值 → 213 + 3 = 216。
-    assertThat(n).isEqualTo(216);
+    // （决策协议 v2.0 第二步）：AI_ACTION_CALL_STATUS 5 个码值（REQUESTING / REJECTED / EXECUTED / FAILED / ABANDONED）→ 216 + 5 = 221。
+    assertThat(n).isEqualTo(221);
     }
 
     /**
@@ -1406,7 +1407,7 @@ class SchemaInitTest {
                 "死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）",
                 // （D167 / 契约 §140.1）：视野距离列（设计源 desc 逐字；列序在 portrait_dead_url 之后、persona_id 之前）
                 "视野距离（战役桌面中能获得最远多少邻格的视野；缺省 5，空按 5；角色详情只读展示、不可修改，D167）",
-                "AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，见待办 D28）",
+                "绑定人格引用（存 PRD T_PERSONA.persona_id；只有 NPC 可绑定，为空 = 未绑定；决策时取该人格的 ai_center_persona_id 发给 AI 中心）",
                 "状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）",
                 "创建时间",
                 "最后修改时间",
@@ -1692,7 +1693,9 @@ class SchemaInitTest {
                         // （用户 2026-12-19）：主持人指定参与行动排序
                         "主持人指定参与行动排序（0 = 未指定，1 = 指定；只对 NPC 有意义，玩家卡恒 0；缺省 0。用户 2026-12-19）",
                         "加入本战役的时间", "最后修改时间",
-                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）")),
+                        "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）",
+                        // （决策协议 v2.0 第二步）：追加在表末尾，与 V5 的 alter table add column 追加顺序一致
+                        "是否由 AI 托管（0 = 未指定或已暂停，1 = 店家指定该角色由 AI 托管；只对战役内在用 NPC 有意义，玩家卡恒 0；缺省 0）")),
                 new ExpectedTable("T_PROFESSION_LEVEL_EXP",
                         "职业等级经验曲线（每个职业一条曲线，一行一个等级；由管理员维护）", List.of(
                         "记录ID", "职业（存职业表的 profession_id）", "职业等级",
@@ -3376,7 +3379,8 @@ class SchemaInitTest {
                 // （业务规则书）：新增 2 张表 T_RULE_BOOK（9 列）+ T_RULE_CHAPTER（12 列）→ 表 83 + 2 = 85。
                 // （D190 / 契约 §167，数据库迁移方案 A）：新增迁移历史表 T_SCHEMA_VERSION（9 列）→ 表 85 + 1 = 86。
                 // （AI 中心配置 + 人格）：新增 T_AI_CENTER_ADMIN_CONFIG（9 列）+ T_PERSONA（13 列）→ 表 86 + 2 = 88。
-                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(88);
+                // （决策协议 v2.0 第二步）：新增 T_AI_ACTION_CALL（21 列）→ 表 88 + 1 = 89。
+                Integer.class)).as("公开表数量应等于 designs/*.json 的份数").isEqualTo(89);
 
         assertThat(jdbc.queryForObject(
                 "select count(*) from information_schema.columns where table_schema = 'PUBLIC'",
@@ -3397,7 +3401,8 @@ class SchemaInitTest {
                 // （D190 / 契约 §167）：新表 T_SCHEMA_VERSION 9 列（version / description / script_name / checksum /
                 // created_at / updated_at / reserve_1..3）→ 1107 + 9 = 1116。
                 // （AI 中心配置 + 人格）：T_AI_CENTER_ADMIN_CONFIG 9 列 + T_PERSONA 14 列（移除 system_prompt；含 worldview_id / ai_center_persona_id）+ T_WORLDVIEW 1 列 → 1116 + 24 = 1140。
-                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1140);
+                // （决策协议 v2.0 第二步）：T_CAMPAIGN_CHARACTER.ai_hosted 1 列 + T_AI_ACTION_CALL 21 列 → 1140 + 22 = 1162。
+                Integer.class)).as("公开表字段总数应与设计源一致").isEqualTo(1162);
     }
 
     /**
@@ -3976,16 +3981,16 @@ class SchemaInitTest {
         assertVarcharColumn("T_PERSONA", "AI_CENTER_PERSONA_ID", 32);
         assertVarcharColumn("T_PERSONA", "CREATOR_ID", 32);
         assertThat(tableRemark("T_PERSONA"))
-                .isEqualTo("人格（内容创作模块的 AI 人格配置，挂靠 PRD 世界观、按创建者隔离；与角色卡上的外部 persona_id 是两件事）");
+                .isEqualTo("人格（内容创作模块的 AI 人格配置，挂靠 PRD 世界观、按创建者隔离；角色卡 T_CHARACTER.persona_id 绑定到本表 persona_id）");
         assertThat(columnRemarks("T_PERSONA")).containsExactly(
-                "人格ID（PRD 本地主键；与 T_CHARACTER.persona_id 的外部人格 ID 无关）",
+                "人格ID（PRD 本地主键；角色卡 T_CHARACTER.persona_id 绑定到这里）",
                 "人格名称",
                 "身份 / 定位（可空，如「守门人」「冷静的向导」）",
                 "人格介绍（可空，≤ 4000 字；作为人格介绍内容同步给 AI 中心与后续模型）",
                 "标签（英文逗号分隔，可空）",
                 "所属世界观（存世界观表的 worldview_id；必填，创建/编辑时校验存在且当前用户可见）",
                 "状态：启用 / 停用 / 已删除（取字典 PERSONA_STATUS；已删除仅软删留痕）",
-                "AI 中心返回的人格 ID（同步成功后保存；为空 = 尚未同步；同步失败不改动）",
+                "AI 中心返回的人格 ID（同步成功后保存；为空 = 尚未同步；同步失败不改动；决策请求使用它作为 npc.personaId）",
                 "创建者（存用户表的 user_id；只有创建者本人可改删，列表只看自己的）",
                 "创建时间", "最后修改时间",
                 "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
@@ -4000,6 +4005,65 @@ class SchemaInitTest {
                         + "where table_name = 'T_PERSONA' and index_name = 'IDX_T_PERSONA_WORLDVIEW_ID'",
                 String.class))
                 .as("人格索引建在 worldview_id 上").containsExactly("WORLDVIEW_ID");
+    }
+
+    /** 决策协议 v2.0 第二步：T_AI_ACTION_CALL 新表与 T_CAMPAIGN_CHARACTER.ai_hosted 的列形态、注释与索引。 */
+    @Test
+    void aiStep2ActionCallTableAndHostingColumnMatchDesign() {
+        assertThat(tableExists("T_AI_ACTION_CALL")).isTrue();
+        assertIntegerColumn("T_CAMPAIGN_CHARACTER", "AI_HOSTED");
+        assertThat(tableRemark("T_AI_ACTION_CALL"))
+                .isEqualTo("AI 行动调用留痕（决策协议 v2.0：每次 HTTP 请求尝试一行，记录工具调用与执行结果；只增不改）");
+
+        assertThat(columnExists("T_AI_ACTION_CALL", "CALL_ID")).isTrue();
+        assertThat(jdbc.queryForObject(
+                "select character_maximum_length from information_schema.columns "
+                        + "where table_name = 'T_AI_ACTION_CALL' and column_name = 'CALL_ID'", Integer.class))
+                .isEqualTo(32);
+        assertVarcharColumn("T_AI_ACTION_CALL", "REQUEST_ID", 64);
+        assertVarcharColumn("T_AI_ACTION_CALL", "CAMPAIGN_ID", 32);
+        assertVarcharColumn("T_AI_ACTION_CALL", "CAMPAIGN_CHARACTER_ID", 32);
+        assertVarcharColumn("T_AI_ACTION_CALL", "CHARACTER_ID", 32);
+        assertVarcharColumn("T_AI_ACTION_CALL", "PERSONA_ID", 32);
+        for (String numeric : List.of("ROUND_NO", "STEP_NO", "ATTEMPT_NO", "DURATION_MS")) {
+            assertIntegerColumn("T_AI_ACTION_CALL", numeric);
+        }
+        assertVarcharColumn("T_AI_ACTION_CALL", "TOOL_NAME", 64);
+        assertVarcharColumn("T_AI_ACTION_CALL", "TOOL_ARGUMENTS", 4000);
+        assertVarcharColumn("T_AI_ACTION_CALL", "STATUS", 64);
+        assertVarcharColumn("T_AI_ACTION_CALL", "REJECT_REASON", 500);
+        assertVarcharColumn("T_AI_ACTION_CALL", "ACTION_ID", 32);
+        assertVarcharColumn("T_AI_ACTION_CALL", "FAILURE_REASON", 1000);
+        assertThat(columnRemarks("T_AI_ACTION_CALL")).containsExactly(
+                "调用留痕ID（单次 HTTP 请求尝试一行）",
+                "请求ID（单次 HTTP 请求唯一，与 AI 中心的 request_id 对应；最长 64）",
+                "所属战役（存战役表的 campaign_id）",
+                "行动的战役角色（存 T_CAMPAIGN_CHARACTER.campaign_character_id）",
+                "行动的角色卡（存角色卡的 character_id）",
+                "AI 中心侧的人格 ID（发起请求时由本地绑定人格的 ai_center_persona_id 解析得到）",
+                "战役回合号（存战役表的 round_no）",
+                "本回合该角色的第几步（1 起；每成功执行一个动作 +1）",
+                "同一步的第几次尝试（1..3；非法动作重试时 +1）",
+                "模型返回的工具名（失败或未返回时为空）",
+                "模型返回的工具参数 JSON（原样留痕，不用于重放）",
+                "调用状态：待响应 / 已拒绝 / 已执行 / 失败 / 已作废（取字典 AI_ACTION_CALL_STATUS）",
+                "拒绝原因（工具调用非法或执行被规则拒绝时写入，作为下一次请求的 feedback）",
+                "执行成功后对应的行动记录 ID（存 T_CAMPAIGN_ACTION.action_id；未执行时为空）",
+                "失败原因摘要（超时、连接失败、模型失败、响应非法等；成功时为空）",
+                "单次 HTTP 请求耗时毫秒数（未发出请求时为空）",
+                "创建时间", "最后修改时间",
+                "备用字段1（用途待定）", "备用字段2（用途待定）", "备用字段3（用途待定）");
+
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.index_columns "
+                        + "where table_name = 'T_AI_ACTION_CALL' and index_name = 'IDX_T_AI_ACTION_CALL_ROUND' "
+                        + "order by ordinal_position", String.class))
+                .containsExactly("CAMPAIGN_ID", "CAMPAIGN_CHARACTER_ID", "ROUND_NO");
+        assertThat(jdbc.queryForList(
+                "select column_name from information_schema.index_columns "
+                        + "where table_name = 'T_AI_ACTION_CALL' and index_name = 'IDX_T_AI_ACTION_CALL_REQUEST'",
+                String.class))
+                .containsExactly("REQUEST_ID");
     }
 
 }

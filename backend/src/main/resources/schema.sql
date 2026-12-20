@@ -131,6 +131,60 @@ create index if not exists idx_t_ability_grant_01 on public.t_ability_grant (own
 
 create index if not exists idx_t_ability_grant_02 on public.t_ability_grant (ability_type, ability_id);
 
+-- ======== t-ai-action-call.json ========
+create table if not exists public.t_ai_action_call (
+    call_id varchar(32) not null,
+    request_id varchar(64),
+    campaign_id varchar(32),
+    campaign_character_id varchar(32),
+    character_id varchar(32),
+    persona_id varchar(32),
+    round_no int,
+    step_no int,
+    attempt_no int,
+    tool_name varchar(64),
+    tool_arguments varchar(4000),
+    status varchar(64),
+    reject_reason varchar(500),
+    action_id varchar(32),
+    failure_reason varchar(1000),
+    duration_ms int,
+    created_at timestamp,
+    updated_at timestamp,
+    reserve_1 varchar(200),
+    reserve_2 varchar(200),
+    reserve_3 varchar(200)
+);
+
+comment on table public.t_ai_action_call is 'AI 行动调用留痕（决策协议 v2.0：每次 HTTP 请求尝试一行，记录工具调用与执行结果；只增不改）';
+comment on column public.t_ai_action_call.call_id is '调用留痕ID（单次 HTTP 请求尝试一行）';
+comment on column public.t_ai_action_call.request_id is '请求ID（单次 HTTP 请求唯一，与 AI 中心的 request_id 对应；最长 64）';
+comment on column public.t_ai_action_call.campaign_id is '所属战役（存战役表的 campaign_id）';
+comment on column public.t_ai_action_call.campaign_character_id is '行动的战役角色（存 T_CAMPAIGN_CHARACTER.campaign_character_id）';
+comment on column public.t_ai_action_call.character_id is '行动的角色卡（存角色卡的 character_id）';
+comment on column public.t_ai_action_call.persona_id is 'AI 中心侧的人格 ID（发起请求时由本地绑定人格的 ai_center_persona_id 解析得到）';
+comment on column public.t_ai_action_call.round_no is '战役回合号（存战役表的 round_no）';
+comment on column public.t_ai_action_call.step_no is '本回合该角色的第几步（1 起；每成功执行一个动作 +1）';
+comment on column public.t_ai_action_call.attempt_no is '同一步的第几次尝试（1..3；非法动作重试时 +1）';
+comment on column public.t_ai_action_call.tool_name is '模型返回的工具名（失败或未返回时为空）';
+comment on column public.t_ai_action_call.tool_arguments is '模型返回的工具参数 JSON（原样留痕，不用于重放）';
+comment on column public.t_ai_action_call.status is '调用状态：待响应 / 已拒绝 / 已执行 / 失败 / 已作废（取字典 AI_ACTION_CALL_STATUS）';
+comment on column public.t_ai_action_call.reject_reason is '拒绝原因（工具调用非法或执行被规则拒绝时写入，作为下一次请求的 feedback）';
+comment on column public.t_ai_action_call.action_id is '执行成功后对应的行动记录 ID（存 T_CAMPAIGN_ACTION.action_id；未执行时为空）';
+comment on column public.t_ai_action_call.failure_reason is '失败原因摘要（超时、连接失败、模型失败、响应非法等；成功时为空）';
+comment on column public.t_ai_action_call.duration_ms is '单次 HTTP 请求耗时毫秒数（未发出请求时为空）';
+comment on column public.t_ai_action_call.created_at is '创建时间';
+comment on column public.t_ai_action_call.updated_at is '最后修改时间';
+comment on column public.t_ai_action_call.reserve_1 is '备用字段1（用途待定）';
+comment on column public.t_ai_action_call.reserve_2 is '备用字段2（用途待定）';
+comment on column public.t_ai_action_call.reserve_3 is '备用字段3（用途待定）';
+
+alter table public.t_ai_action_call add constraint if not exists pk_t_ai_action_call primary key (call_id);
+
+create index if not exists idx_t_ai_action_call_round on public.t_ai_action_call (campaign_id, campaign_character_id, round_no);
+
+create index if not exists idx_t_ai_action_call_request on public.t_ai_action_call (request_id);
+
 -- ======== t-ai-campaign-config.json ========
 create table if not exists public.t_ai_campaign_config (
     config_id varchar(32) not null,
@@ -1039,7 +1093,8 @@ create table if not exists public.t_campaign_character (
     updated_at timestamp,
     reserve_1 varchar(200),
     reserve_2 varchar(200),
-    reserve_3 varchar(200)
+    reserve_3 varchar(200),
+    ai_hosted int
 );
 
 comment on table public.t_campaign_character is '战役角色卡（某个战役里出现的角色；玩家的卡与 NPC 共用这张表）';
@@ -1056,6 +1111,7 @@ comment on column public.t_campaign_character.updated_at is '最后修改时间'
 comment on column public.t_campaign_character.reserve_1 is '备用字段1（用途待定）';
 comment on column public.t_campaign_character.reserve_2 is '备用字段2（用途待定）';
 comment on column public.t_campaign_character.reserve_3 is '备用字段3（用途待定）';
+comment on column public.t_campaign_character.ai_hosted is '是否由 AI 托管（0 = 未指定或已暂停，1 = 店家指定该角色由 AI 托管；只对战役内在用 NPC 有意义，玩家卡恒 0；缺省 0）';
 
 alter table public.t_campaign_character add constraint if not exists pk_t_campaign_character primary key (campaign_character_id);
 
@@ -1747,7 +1803,7 @@ comment on column public.t_character.portrait_url is '立绘图片地址';
 comment on column public.t_character.portrait_low_url is '残血立绘图片地址（生命值低于上限 20% 时使用；空 = 用默认残血立绘）';
 comment on column public.t_character.portrait_dead_url is '死亡立绘图片地址（生命值归零时使用；空 = 用默认死亡立绘）';
 comment on column public.t_character.vision_range is '视野距离（战役桌面中能获得最远多少邻格的视野；缺省 5，空按 5；角色详情只读展示、不可修改，D167）';
-comment on column public.t_character.persona_id is 'AI 中心侧的人格 ID（只有 NPC 会绑定；为空 = 这张卡不托管，见待办 D28）';
+comment on column public.t_character.persona_id is '绑定人格引用（存 PRD T_PERSONA.persona_id；只有 NPC 可绑定，为空 = 未绑定；决策时取该人格的 ai_center_persona_id 发给 AI 中心）';
 comment on column public.t_character.status is '状态：草稿 / 启用 / 停用（取字典 CHARACTER_STATUS）';
 comment on column public.t_character.created_at is '创建时间';
 comment on column public.t_character.updated_at is '最后修改时间';
@@ -2311,15 +2367,15 @@ create table if not exists public.t_persona (
     reserve_3 varchar(200)
 );
 
-comment on table public.t_persona is '人格（内容创作模块的 AI 人格配置，挂靠 PRD 世界观、按创建者隔离；与角色卡上的外部 persona_id 是两件事）';
-comment on column public.t_persona.persona_id is '人格ID（PRD 本地主键；与 T_CHARACTER.persona_id 的外部人格 ID 无关）';
+comment on table public.t_persona is '人格（内容创作模块的 AI 人格配置，挂靠 PRD 世界观、按创建者隔离；角色卡 T_CHARACTER.persona_id 绑定到本表 persona_id）';
+comment on column public.t_persona.persona_id is '人格ID（PRD 本地主键；角色卡 T_CHARACTER.persona_id 绑定到这里）';
 comment on column public.t_persona.persona_name is '人格名称';
 comment on column public.t_persona.title is '身份 / 定位（可空，如「守门人」「冷静的向导」）';
 comment on column public.t_persona.description is '人格介绍（可空，≤ 4000 字；作为人格介绍内容同步给 AI 中心与后续模型）';
 comment on column public.t_persona.tags is '标签（英文逗号分隔，可空）';
 comment on column public.t_persona.worldview_id is '所属世界观（存世界观表的 worldview_id；必填，创建/编辑时校验存在且当前用户可见）';
 comment on column public.t_persona.status is '状态：启用 / 停用 / 已删除（取字典 PERSONA_STATUS；已删除仅软删留痕）';
-comment on column public.t_persona.ai_center_persona_id is 'AI 中心返回的人格 ID（同步成功后保存；为空 = 尚未同步；同步失败不改动）';
+comment on column public.t_persona.ai_center_persona_id is 'AI 中心返回的人格 ID（同步成功后保存；为空 = 尚未同步；同步失败不改动；决策请求使用它作为 npc.personaId）';
 comment on column public.t_persona.creator_id is '创建者（存用户表的 user_id；只有创建者本人可改删，列表只看自己的）';
 comment on column public.t_persona.created_at is '创建时间';
 comment on column public.t_persona.updated_at is '最后修改时间';
@@ -4459,3 +4515,28 @@ insert into public.t_dict_item
     (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
 select 'SEED_PERSONA_STATUS_DELETED', 'PERSONA_STATUS', 'DELETED', '已删除', null, 3, 1, '#F56C6C', null, current_timestamp, current_timestamp
 where not exists (select 1 from public.t_dict_item where dict_type = 'PERSONA_STATUS' and item_code = 'DELETED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_f5c709447316cc119d4061034dc', 'AI_ACTION_CALL_STATUS', 'REQUESTING', '待响应', null, 1, 1, '#E6A23C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_ACTION_CALL_STATUS' and item_code = 'REQUESTING');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_9313e512ae24cf4804fb2cfa281', 'AI_ACTION_CALL_STATUS', 'REJECTED', '已拒绝', null, 2, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_ACTION_CALL_STATUS' and item_code = 'REJECTED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_28cf3a77bc949b7aff59f330013', 'AI_ACTION_CALL_STATUS', 'EXECUTED', '已执行', null, 3, 1, '#67C23A', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_ACTION_CALL_STATUS' and item_code = 'EXECUTED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_11e8249f02ec57e05444e5f818e', 'AI_ACTION_CALL_STATUS', 'FAILED', '失败', null, 4, 1, '#F56C6C', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_ACTION_CALL_STATUS' and item_code = 'FAILED');
+
+insert into public.t_dict_item
+    (dict_id, dict_type, item_code, item_label, item_short, sort_no, status, color_value, num_value, created_at, updated_at)
+select 'SEED_db0bb30159258d5c78c69b284e7', 'AI_ACTION_CALL_STATUS', 'ABANDONED', '已作废', null, 5, 1, '#909399', null, current_timestamp, current_timestamp
+where not exists (select 1 from public.t_dict_item where dict_type = 'AI_ACTION_CALL_STATUS' and item_code = 'ABANDONED');
