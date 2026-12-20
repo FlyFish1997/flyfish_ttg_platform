@@ -1,6 +1,5 @@
 package com.flyfish.prd.campaign;
 
-import com.flyfish.prd.ai.AiPendingGuard;
 import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
@@ -93,9 +92,8 @@ public class CampaignService {
     private final UserRepository userRepository;
     /**
      * （契约 §47.2）：**待审窗口闸门**——结束 / 取消战役、结束 / 取消场次都会改变战役状态，
-     * 与战斗行动同一口径，先过 {@code AiPendingGuard}。只调用，不改 ai 包。
+     * 决策协议 v2.0 起旧待审闸门已移除；行动只走当前引擎。
      */
-    private final AiPendingGuard aiPendingGuard;
 
     /**
      * （契约 §70.8）：**地图格增减益的物化器**。
@@ -133,7 +131,6 @@ public class CampaignService {
                            BookshelfScenarioRepository shelfScenarioRepository,
                            ScenarioService scenarioService,
                            UserRepository userRepository,
-                           AiPendingGuard aiPendingGuard,
                            com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager,
                            com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
                            com.flyfish.prd.campaignbuff.CampaignBuffManager campaignBuffManager) {
@@ -148,7 +145,6 @@ public class CampaignService {
         this.shelfScenarioRepository = shelfScenarioRepository;
         this.scenarioService = scenarioService;
         this.userRepository = userRepository;
-        this.aiPendingGuard = aiPendingGuard;
         this.mapCellBuffManager = mapCellBuffManager;
         this.campaignSnapshotManager = campaignSnapshotManager;
         this.campaignBuffManager = campaignBuffManager;
@@ -328,7 +324,6 @@ public class CampaignService {
         CampaignEntity campaign = requireById(campaignId);                    // 40411
         requireCampaignOperator(campaign, operatorId);                        // 40302 / 40300
         // （契约 §47.2）：待审窗口内不得改变战役状态。
-        aiPendingGuard.requireClear(campaignId);                              // 40942
         // 契约 ②.3 的闸门是「战役必须 ONGOING」：筹备中（还没开始第一场）与终态都不放行。
         // 为什么不是"终态才拦"：进度推进是给**已经在跑的团**用的；筹备中的团连第一场都没开，
         // 此时往前推进等于把"还没跑过的章"写成已达成，桌面会直接跳图。
@@ -450,7 +445,6 @@ public class CampaignService {
         CampaignEntity campaign = requireOwned(campaignId, shopId);
         // 契约 §47.2 第 1、2 条：待审窗口内任何会改变战役状态的写请求一律 40942。
         // 顺序同 transitToTerminal：归属（40411）→ 闸门（40942）→ 业务状态（40902）。
-        aiPendingGuard.requireClear(campaignId);
         String current = campaign.getStatus();
         if (CampaignStatuses.isTerminal(current)) {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
@@ -474,7 +468,6 @@ public class CampaignService {
         CampaignEntity campaign = requireOwned(campaignId, shopId);
         // （契约 §47.2 第 1、2 条）：待审窗口内任何会改变战役状态的写请求一律 40942。
         // 顺序按 §47.2 第 3 条：归属（40411）先于闸门，闸门先于其余业务校验（40902）。
-        aiPendingGuard.requireClear(campaignId);
         if (CampaignStatuses.isTerminal(campaign.getStatus())) {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
                     "战役已经是 " + campaign.getStatus() + "，不能再" +
@@ -777,7 +770,6 @@ public class CampaignService {
         SessionEntity session = requireOwnedSession(sessionId, shopId);   // 40400 / 40411
         CampaignEntity campaign = requireById(session.getCampaignId());
         // （契约 §47.2）：待审窗口内任何会改变战役状态的写请求一律 40942。
-        aiPendingGuard.requireClear(campaign.getCampaignId());
         requirePlanned(session, "结束");                                   // 40902
         if (request.progressChapterId() != null && !request.progressChapterId().isBlank()) {
             com.flyfish.prd.campaignsnapshot.CampaignMirrorReader.Chapter progressChapter =
@@ -802,7 +794,6 @@ public class CampaignService {
     public CampaignDtos.SessionView cancelSession(String sessionId, String shopId) {
         SessionEntity session = requireOwnedSession(sessionId, shopId);   // 40400 / 40411
         // （契约 §47.2）：与 end 同一闸门；顺序同 finishSession。
-        aiPendingGuard.requireClear(session.getCampaignId());
         requirePlanned(session, "取消");                                   // 40902
         session.setStatus(SessionStatuses.CANCELLED);
         session.setUpdatedAt(LocalDateTime.now());

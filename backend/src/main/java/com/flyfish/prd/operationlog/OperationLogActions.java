@@ -64,8 +64,8 @@ public final class OperationLogActions {
      *
      * （D71，契约 §51.3 / §51.5）起这一条**还承载「自动暂停托管」与「重新开启托管」**：
      * 字典 {@code OPERATION_ACTION} 本批**不加码值**（契约写死「字典 170 不变」），
-     * 区分方式在 `detail.action`（{@link com.flyfish.prd.ai.AiCodes#AUTO_PAUSE_ACTION} /
-     * {@link com.flyfish.prd.ai.AiCodes#AUTO_RESUME_ACTION}），`operator_id` 用
+     * 区分方式在 `detail.action`（旧自动轮转的 AUTO_PAUSE_ACTION / AUTO_RESUME_ACTION 标记；
+     * 该链路已下线，仅保留历史日志可读），`operator_id` 用
      * {@link #SYSTEM_OPERATOR} 标「系统写入」。
      */
     public static final String AI_DECISION_REVIEW = "AI_DECISION_REVIEW";

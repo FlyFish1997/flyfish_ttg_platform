@@ -29,6 +29,7 @@ import com.flyfish.prd.movement.MovementDtos;
 import com.flyfish.prd.movement.MovementManager;
 import com.flyfish.prd.operationlog.OperationLogActions;
 import com.flyfish.prd.operationlog.OperationLogService;
+import org.springframework.context.ApplicationEventPublisher;
 import com.flyfish.prd.position.CharacterStaminaStore;
 import com.flyfish.prd.position.PositionService;
 import com.flyfish.prd.security.Roles;
@@ -246,11 +247,8 @@ public class BattleService {
      * 战斗结算只负责算「本次发多少」，发下去之后的升级 / 上限 / 经验落库全交给它。
      */
     private final CharacterProgressService characterProgressService;
-    /**
-     * 「待审窗口」闸门（D28，契约 §46.3）：该战役还有 `PENDING_REVIEW` 决策时，
-     * 后续战斗行动一律 `40942`——依据业务规则 §18.1「前位角色未完成行动时，后位角色不能行动」。
-     */
-    private final com.flyfish.prd.ai.AiPendingGuard aiPendingGuard;
+    /** 回合事件发布（决策协议 v2.0 编排触发；事务提交后由监听器调度 AI 回合）。 */
+    private final ApplicationEventPublisher eventPublisher;
     /**
      * （契约 §72 / 业务规则 §29 R3，D95）：**数值双轨的唯一分流点**——HP 写、经验到账、
      * 职业点回满都先过 {@code CampaignSnapshotManager.requireCard / assertWritePath}，
@@ -376,7 +374,7 @@ public class BattleService {
                          SkillCastService skillCastService,
                          EffectiveAttributeService effectiveAttributeService,
                          CharacterProgressService characterProgressService,
-                         com.flyfish.prd.ai.AiPendingGuard aiPendingGuard,
+                         ApplicationEventPublisher eventPublisher,
                          com.flyfish.prd.campaignbuff.MapCellBuffManager mapCellBuffManager,
                          com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
                          com.flyfish.prd.campaignbuff.CampaignBuffService campaignBuffService,
@@ -404,7 +402,7 @@ public class BattleService {
         this.skillCastService = skillCastService;
         this.effectiveAttributeService = effectiveAttributeService;
         this.characterProgressService = characterProgressService;
-        this.aiPendingGuard = aiPendingGuard;
+        this.eventPublisher = eventPublisher;
         this.mapCellBuffManager = mapCellBuffManager;
         this.campaignSnapshotManager = campaignSnapshotManager;
         this.campaignBuffService = campaignBuffService;
@@ -458,8 +456,6 @@ public class BattleService {
         //        （玩家在 Controller 上就被 Roles.SHOP_OR_ADMIN 挡成 40300）
         CampaignRef campaign = requireCampaign(campaignId);                        // 40411
         requireCampaignWritable(campaign, viewerId);                               // 40302 / 40411
-        // ---- 2. 待审窗口（契约 §1.1 #3）：与其它会改变「谁先动」的写端点同一条闸门
-        aiPendingGuard.requireClear(campaignId);                                   // 40942
         // ---- 3. 战役必须 ONGOING（契约 §1.1 #4）→ 40902
         if (!CampaignStatuses.ONGOING.equals(campaign.status())) {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
@@ -511,9 +507,11 @@ public class BattleService {
         // 「当前行动者」的回合开始，结算它身上的全部 CHARACTER 级增减益。
         campaignBuffManager.settleTurnStartBuffs(campaignId, currentActorCampaignCharacterId(campaignId));
         // 当前行动者在**写库之后**重算（同事务读得到刚写的 turn_order；不可战斗 / 已 END_TURN 的会被跳过）
-        return new BattleDtos.CampaignInitiativeView(
+        BattleDtos.CampaignInitiativeView result = new BattleDtos.CampaignInitiativeView(
                 campaignId, campaignRoundNo(campaignId),
                 currentActorCampaignCharacterId(campaignId), order);
+        eventPublisher.publishEvent(new com.flyfish.prd.ai.decision.CampaignAiTurnEvent(campaignId, null, false));
+        return result;
     }
 
     /**
@@ -1405,22 +1403,34 @@ public class BattleService {
     @Transactional
     public BattleDtos.BattleActionView executeCampaignAction(
             String campaignId, String viewerId, BattleDtos.BattleActionRequest request) {
-        return executeCampaignAction(campaignId, viewerId, request, null);
+        return executeCampaignActionInternal(campaignId, viewerId, request, false);
     }
 
     /**
-     * 同上，外加「放行正在被 AI 审核执行的那一条决策」（见契约 §46 / 验证者 F-21）。
-     *
-     * AI 侧执行走 REQUIRES_NEW 内层事务，内层读不到外层尚未提交的 `APPROVED`，该决策在库里仍是
-     * `PENDING_REVIEW`；不放行就会自己挡自己。（契约 §58）起 AI 也走**这一条**动作通道，
-     * 人类发起的行动传 `ignore = null`，闸门语义不变。
+     * 决策协议 v2.0 的内部 AI 行动入口（PRD-08）：操作者记为 {@code SYSTEM}，不伪装成店家。
+     * 跳过人类归属 / 代打判断，但保留暂停闸门、动作形状、角色在用、非固定物、鬼魂闸、
+     * 当前行动者与各动作的全部规则校验；与人类路径共用同一派发与事务边界。
      */
     @Transactional
-    public BattleDtos.BattleActionView executeCampaignAction(
-            String campaignId, String viewerId, BattleDtos.BattleActionRequest request,
-            String ignorePendingDecisionId) {
+    public BattleDtos.BattleActionView executeAiCampaignAction(
+            String campaignId, String actorCampaignCharacterId, BattleDtos.BattleActionRequest request) {
+        if (request == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "AI 行动请求不能为空");
+        }
+        BattleDtos.BattleActionRequest aiRequest = new BattleDtos.BattleActionRequest(
+                request.actionType(), actorCampaignCharacterId, request.toRowNo(), request.toColNo(),
+                request.targetCampaignCharacterId(), request.skillId(), request.characterItemId(),
+                request.sayText(), false, request.pathCells(), request.releaseRowNo(), request.releaseColNo(),
+                request.costItems(), request.quantity());
+        return executeCampaignActionInternal(campaignId, OperationLogActions.SYSTEM_OPERATOR, aiRequest, true);
+    }
+
+    private BattleDtos.BattleActionView executeCampaignActionInternal(
+            String campaignId, String viewerId, BattleDtos.BattleActionRequest request, boolean aiOperator) {
         CampaignRef campaign = requireCampaign(campaignId);                     // 40411
-        requireCampaignReadable(campaign, viewerId);                            // 40302 / 40411
+        if (!aiOperator) {
+            requireCampaignReadable(campaign, viewerId);                        // 40302 / 40411
+        }
         // ---- 暂停闸门（用户 2026-12-13）：暂停中一律不许行动 ----
         // 这是「暂停后所有角色都不能再行动」的唯一闸门：七个动作（含「结束回合」）都走这里，
         // 所以不会有漏网的动作；AI 托管发起的动作也走这条通道，因此同样被拦住。
@@ -1439,8 +1449,6 @@ public class BattleService {
         // （契约 §76.3 第 1 条）释放点字段只对三类动作生效、且必须成对：判定在动作派发之前，
         // 两个分支（战斗内 / 战役层）同一口径。
         requireReleaseFieldsAppropriate(actionType, request);                   // 40000
-        aiPendingGuard.requireClear(campaignId, ignorePendingDecisionId);       // 40942
-
         CampaignCharacterRef actor = findCampaignCharacter(request.actorCampaignCharacterId());
         if (actor == null || !campaignId.equals(actor.campaignId())
                 || !CAMPAIGN_CHARACTER_ACTIVE.equals(actor.status())) {
@@ -1451,7 +1459,9 @@ public class BattleService {
         if (fixedBuildingSupport.isFixedBuildingCampaignCharacter(actor.campaignCharacterId())) {
             throw new BizException(ErrorCode.FIXED_BUILDING_NOT_ACTABLE);       // 40966
         }
-        requireCampaignActionPermission(campaign, viewerId, actor, Boolean.TRUE.equals(request.hosting()));
+        if (!aiOperator) {
+            requireCampaignActionPermission(campaign, viewerId, actor, Boolean.TRUE.equals(request.hosting()));
+        }
 
         // 2026-12-05 用户裁定：整个战斗功能删除（含接口与测试）。动作一律落在战役层——
         // 不再解析 / 创建 / 匹配任何战斗记录，命中与伤害走战役层公式。
@@ -1473,6 +1483,10 @@ public class BattleService {
                     "actionType 只接受 " + BattleActionTypes.ALL + "，收到 " + actionType);
         };
         maybeAdvanceCampaignRound(campaignId);
+        if (!aiOperator) {
+            eventPublisher.publishEvent(new com.flyfish.prd.ai.decision.CampaignAiTurnEvent(
+                    campaignId, actor.campaignCharacterId(), true));
+        }
         return view;
     }
 
@@ -1607,7 +1621,6 @@ public class BattleService {
                     "战役当前状态是 " + campaign.status() + "，不能换章节站位");
         }
         // （契约 §47.2）：换章会改变在团角色的现场状态，待审窗口内不放行。
-        aiPendingGuard.requireClear(campaignId);                                 // 40942
 
         // ---- 3. 角色卡在本战役里「在用」（契约 §64 起不再要求已结算行动顺序：
         //         turn_order 全空 = 先手未结算，按 §18.1 #4 谁都能动）
@@ -1776,7 +1789,6 @@ public class BattleService {
             throw new BizException(ErrorCode.STATUS_TRANSITION_NOT_ALLOWED,
                     "战役已经是 " + campaign.status() + "，不能再给角色落位");     // 40902
         }
-        aiPendingGuard.requireClear(campaignId);                                  // 40942
 
         // ---- 2. 角色卡在本战役且在用（40414） ----
         String campaignCharacterId = request == null ? null : request.campaignCharacterId();

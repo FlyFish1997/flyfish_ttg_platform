@@ -139,6 +139,11 @@ public class CharacterUseAccess {
             throw new BizException(ErrorCode.CAMPAIGN_CHARACTER_NOT_FOUND,
                     "施放者的角色卡已经不存在了");                                              // 40414
         }
+        // 决策协议 v2.0：AI 系统是受控的内部操作者，不伪装成店家；保留战役 / 角色 / 目标全部业务校验，仅跳过人类归属判断。
+        if (com.flyfish.prd.operationlog.OperationLogActions.SYSTEM_OPERATOR.equals(userId)) {
+            return new CampaignUseContext(campaignId, campaign.shopId(),
+                    caster.characterId(), target.characterId());
+        }
         if (owner.equals(userId) || campaign.shopId().equals(userId)) {
             return new CampaignUseContext(campaignId, campaign.shopId(),
                     caster.characterId(), target.characterId());

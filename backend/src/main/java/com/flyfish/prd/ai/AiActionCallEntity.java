@@ -73,7 +73,7 @@ public class AiActionCallEntity {
     @Column(name = "UPDATED_AT")
     private LocalDateTime updatedAt;
 
-    protected AiActionCallEntity() {
+    public AiActionCallEntity() {
     }
 
     public String getCallId() { return callId; }

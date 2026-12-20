@@ -1,6 +1,5 @@
 package com.flyfish.prd.position;
 
-import com.flyfish.prd.ai.AiPendingGuard;
 import com.flyfish.prd.building.BuildingEntity;
 import com.flyfish.prd.building.BuildingRepository;
 import com.flyfish.prd.building.BuildingEntranceRules;
@@ -160,9 +159,8 @@ public class PositionService {
     private final ScenarioRepository scenarioRepository;
     /**
      * （契约 §47.2）：**待审窗口闸门**——位置写接口会改变在团角色的现场状态，
-     * 所以与战斗行动同一口径，先过 {@code AiPendingGuard}。只调用，不改 ai 包。
+     * 所以决策协议 v2.0 起旧待审闸门已移除；行动只走当前引擎。
      */
-    private final AiPendingGuard aiPendingGuard;
     /**
      * （D95 双轨）：镜像语义出口——位置判定用它区分「NPC（有镜像）/ 玩家（无镜像）」。
      * 只调用，不改镜像包；依赖方向 position → campaignsnapshot 单向，无回边。
@@ -188,7 +186,6 @@ public class PositionService {
                            CharacterStaminaStore staminaStore,
                            BuildingRepository buildingRepository,
                            ScenarioRepository scenarioRepository,
-                           AiPendingGuard aiPendingGuard,
                            com.flyfish.prd.campaignsnapshot.CampaignSnapshotManager campaignSnapshotManager,
                            com.flyfish.prd.fixedbuilding.FixedBuildingSupport fixedBuildingSupport) {
         this.repository = repository;
@@ -205,7 +202,6 @@ public class PositionService {
         this.staminaStore = staminaStore;
         this.buildingRepository = buildingRepository;
         this.scenarioRepository = scenarioRepository;
-        this.aiPendingGuard = aiPendingGuard;
         this.campaignSnapshotManager = campaignSnapshotManager;
         this.fixedBuildingSupport = fixedBuildingSupport;
     }
@@ -920,7 +916,6 @@ public class PositionService {
         }
         for (String scenarioId : scenarioIds) {
             for (CampaignEntity campaign : openCampaignsOfScenario(scenarioId)) {
-                aiPendingGuard.requireClear(campaign.getCampaignId());
             }
         }
     }

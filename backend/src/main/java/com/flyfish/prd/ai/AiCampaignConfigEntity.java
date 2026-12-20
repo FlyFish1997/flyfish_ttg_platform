@@ -56,7 +56,7 @@ public class AiCampaignConfigEntity {
     @Column(name = "UPDATED_AT")
     private LocalDateTime updatedAt;
 
-    protected AiCampaignConfigEntity() {
+    public AiCampaignConfigEntity() {
     }
 
     public String getConfigId() {

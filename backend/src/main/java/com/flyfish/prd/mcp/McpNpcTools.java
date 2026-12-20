@@ -1,6 +1,6 @@
 package com.flyfish.prd.mcp;
 
-import com.flyfish.prd.ai.AiDecisionService;
+import com.flyfish.prd.persona.CharacterPersonaBindingService;
 import com.flyfish.prd.character.CharacterCloneDtos;
 import com.flyfish.prd.character.CharacterCloneService;
 import com.flyfish.prd.character.CharacterDtos;
@@ -46,7 +46,7 @@ public class McpNpcTools {
     private final CharacterItemService characterItemService;
     private final CharacterAbilityService characterAbilityService;
     private final EffectiveAttributeService effectiveAttributeService;
-    private final AiDecisionService aiDecisionService;
+    private final CharacterPersonaBindingService personaBindingService;
     private final RaceAttrService raceAttrService;
     private final ObjectMapper objectMapper;
 
@@ -55,7 +55,7 @@ public class McpNpcTools {
                        CharacterItemService characterItemService,
                        CharacterAbilityService characterAbilityService,
                        EffectiveAttributeService effectiveAttributeService,
-                       AiDecisionService aiDecisionService,
+                       CharacterPersonaBindingService personaBindingService,
                        RaceAttrService raceAttrService,
                        ObjectMapper objectMapper) {
         this.characterService = characterService;
@@ -63,7 +63,7 @@ public class McpNpcTools {
         this.characterItemService = characterItemService;
         this.characterAbilityService = characterAbilityService;
         this.effectiveAttributeService = effectiveAttributeService;
-        this.aiDecisionService = aiDecisionService;
+        this.personaBindingService = personaBindingService;
         this.raceAttrService = raceAttrService;
         this.objectMapper = objectMapper;
     }
@@ -160,7 +160,7 @@ public class McpNpcTools {
     public String getNpcPersona(
             @McpToolParam(description = "角色卡ID（必填）", required = true) String characterId) {
         assertShopRole();
-        return toJson(aiDecisionService.persona(characterId, CurrentUser.id()));
+        return toJson(personaBindingService.persona(characterId, CurrentUser.id()));
     }
 
     @McpTool(name = "list_race_attrs",
@@ -487,7 +487,7 @@ public class McpNpcTools {
             @McpToolParam(description = "人格ID（必填；允许空串或全空白，表示解绑）", required = true)
             String personaId) {
         assertShopRole();
-        return toJson(aiDecisionService.bindPersona(characterId, CurrentUser.id(), personaId));
+        return toJson(personaBindingService.bindPersona(characterId, CurrentUser.id(), personaId));
     }
 
     // ---------- 权限闸门 / 序列化 ----------
