@@ -2817,7 +2817,11 @@ public class BattleService {
                 String.class, itemRowId);
         action.setItemId(itemId);
         actionRepository.save(action);
-        campaignCharacterEventService.recordActor(action, "赠予物品给目标角色");
+                // 决策协议 v2.0：角色事件同时留下赠予物品与数量，供 AI 历史记录准确回放。
+                String giftItemName = jdbc.queryForObject(
+                        "select item_name from public.t_item where item_id = ?", String.class, action.getItemId());
+                campaignCharacterEventService.recordActor(action, "赠予物品给目标角色："
+                        + (giftItemName == null ? "物品" : giftItemName) + "×" + quantity);
         return BattleDtos.BattleActionView.of(action);
     }
 
