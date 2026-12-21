@@ -236,12 +236,11 @@ const routes: RouteRecordRaw[] = [
         props: true,
         meta: { shopOnly: true }
       },
-      // AI 待审队列（契约 §46.8）：托管配置 / 决策详情 / 通过 / 打回 / 代打 / 恢复 / 回滚；
-      // 异议是玩家动作，本页只显示。**店家 / 管理员专属**（玩家敲 URL 被守卫挡回自己首页）。
+      // AI 调用记录（决策协议 v2.0，只读）：旧审核队列已下线；店家 / 管理员专属。
       {
-        path: 'campaigns/:campaignId/ai-review',
-        name: 'campaign-ai-review',
-        component: () => import('../views/campaign/shop/CampaignAiReviewView.vue'),
+        path: 'campaigns/:campaignId/ai-calls',
+        name: 'campaign-ai-calls',
+        component: () => import('../views/campaign/shop/CampaignAiCallsView.vue'),
         props: true,
         meta: { shopOnly: true }
       },

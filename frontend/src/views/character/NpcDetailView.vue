@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { npcApi, professionApi, raceAttrApi, raceApi, aiApi, assetDefaults } from '../../api/endpoints'
+import { npcApi, professionApi, raceAttrApi, raceApi, aiApi, personaApi, worldviewApi, assetDefaults } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { dict } from '../../stores/dict'
 import CharacterItemsPanel from './CharacterItemsPanel.vue'
@@ -16,6 +16,7 @@ import type {
   CharacterShareView,
   EffectiveAttrsView,
   NpcCharacterView,
+  PersonaView,
   ProfessionView,
   RaceAttrView,
   RaceView,
@@ -122,6 +123,14 @@ const personaHint = ref('')
 const personaValue = ref('')
 /** 服务端当前真正落库的人格 ID（`''` = 未绑定）；用来显示「已绑定 / 未绑定」。 */
 const personaBound = ref('')
+/** 可绑定的有效本地人格：启用、已同步到 AI 中心，且所属世界观已同步。 */
+const personaOptions = ref<PersonaView[]>([])
+const personaBoundLabel = computed(
+  () => personaOptions.value.find((p) => p.personaId === personaBound.value)?.personaName ?? personaBound.value
+)
+const personaBoundInvalid = computed(
+  () => !!personaBound.value && !personaOptions.value.some((p) => p.personaId === personaBound.value)
+)
 
 /** 后端 message 已经是人话，这里只补「这一码该怎么办」（契约 §43.5）。 */
 function hintOf(code: number): string {
@@ -906,10 +915,24 @@ async function loadPersona(): Promise<void> {
   personaError.value = ''
   personaHint.value = ''
   try {
-    const view = await aiApi.persona(props.characterId)
+    const [view, personas, worldviews] = await Promise.all([
+      aiApi.persona(props.characterId),
+      personaApi.list(),
+      worldviewApi.listMine()
+    ])
+    const syncedWorldviewIds = new Set(
+      (worldviews ?? []).filter((w) => !!w.aiCenterWorldviewId).map((w) => w.worldviewId)
+    )
+    personaOptions.value = (personas ?? []).filter(
+      (p) =>
+        p.status === 'ENABLED' &&
+        !!p.aiCenterPersonaId &&
+        syncedWorldviewIds.has(p.worldviewId)
+    )
     personaValue.value = view.personaId ?? ''
     personaBound.value = view.personaId ?? ''
   } catch (e) {
+    personaOptions.value = []
     personaError.value = errText(e)
   } finally {
     personaLoading.value = false
@@ -925,7 +948,9 @@ async function savePersona(): Promise<void> {
     const view = await aiApi.bindPersona(props.characterId, personaValue.value.trim())
     personaValue.value = view.personaId ?? ''
     personaBound.value = view.personaId ?? ''
-    personaHint.value = personaBound.value ? `已绑定人格：${personaBound.value}` : '已解绑人格（空串 = 解绑）'
+    personaHint.value = personaBound.value
+      ? `已绑定人格：${personaOptions.value.find((p) => p.personaId === personaBound.value)?.personaName ?? personaBound.value}`
+      : '已解绑人格'
     ElMessage.success(personaHint.value)
   } catch (e) {
     personaError.value = errText(e)
@@ -1742,7 +1767,7 @@ onMounted(() => {
         <div class="head">
           <span>AI 人格绑定</span>
           <el-text size="small" type="info">
-            当前：<span data-testid="npc-persona-current">{{ personaBound || '未绑定' }}</span>
+            当前：<span data-testid="npc-persona-current">{{ personaBound ? personaBoundLabel : '未绑定' }}</span>
           </el-text>
         </div>
       </template>
@@ -1751,21 +1776,44 @@ onMounted(() => {
         type="info"
         :closable="false"
         class="alert"
-        title="AI 托管只对已绑定人格的 NPC 发起决策（人格 ID 由外部 AI 中心维护，项目只存字符串）；留空保存 = 解绑。"
+        title="只能选择本人名下已启用、已同步到 AI 中心、且所属世界观已同步的本地人格；留空保存 = 解绑。"
+      />
+      <el-alert
+        v-if="personaBoundInvalid"
+        type="warning"
+        :closable="false"
+        class="alert"
+        data-testid="npc-persona-invalid"
+        title="当前绑定的人格已停用或尚未同步，不能用于 AI 托管；请重新选择有效人格或解绑。"
+      />
+      <el-alert
+        v-if="!personaLoading && personaOptions.length === 0"
+        type="warning"
+        :closable="false"
+        class="alert"
+        data-testid="npc-persona-empty"
+        title="还没有可绑定的有效人格：请先到「人格」页启用并同步人格，以及它所属的世界观。"
       />
       <el-alert v-if="personaError" :title="personaError" data-testid="npc-persona-error" type="error" :closable="false" class="alert" />
       <el-alert v-if="personaHint" :title="personaHint" data-testid="npc-persona-hint" type="success" :closable="false" class="alert" />
 
       <div class="persona-row">
-        <el-input
+        <el-select
           v-model="personaValue"
-          maxlength="128"
-          show-word-limit
+          clearable
+          filterable
           :loading="personaLoading"
-          placeholder="人格 ID（例如 persona-gatekeeper-01）；留空 = 解绑"
-          data-testid="npc-persona-input"
-          @keyup.enter="savePersona"
-        />
+          placeholder="选择已启用且已同步的有效人格；留空 = 解绑"
+          class="persona-select"
+          data-testid="npc-persona-select"
+        >
+          <el-option
+            v-for="p in personaOptions"
+            :key="p.personaId"
+            :label="`${p.personaName}（${p.worldviewName ?? p.worldviewId}）`"
+            :value="p.personaId"
+          />
+        </el-select>
         <el-button type="primary" :loading="personaSaving" data-testid="npc-persona-save" @click="savePersona">
           保存人格绑定
         </el-button>
@@ -2037,6 +2085,9 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.persona-select {
+  width: 320px;
 }
 .share-error {
   margin-top: 12px;

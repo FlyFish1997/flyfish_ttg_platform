@@ -1436,6 +1436,12 @@ export interface CampaignBoardCharacterView {
   visionSharedToPlayers?: number | null
   /** 主持人指定参与行动排序（用户 2026-12-19）：1 = 指定，0 = 未指定；只对 NPC 有意义。 */
   turnDesignated?: number | null
+  /** AI 托管指定：1 = 已指定，0 = 未指定或已降级清除。 */
+  aiHosted?: number | null
+  /** 最近一次 AI 调用失败原因（降级后显示；正常 / 未托管时为 null）。 */
+  aiFailureReason?: string | null
+  /** 不可指定 AI 托管的原因（未绑人格 / 停用 / 未同步等）；可指定时为 null。 */
+  aiHostingBlockedReason?: string | null
   characterName: string | null
   /** 字典 `CHARACTER_KIND`：`NPC` / `PLAYER`。 */
   characterKind: string | null
@@ -3258,152 +3264,55 @@ export interface EffectiveAttrsView {
   }
 }
 
-// ---------- AI 托管与人工审核（契约 §46）----------
-//
-// 形状逐字对齐后端 `com.flyfish.prd.ai.AiDtos` 的 record；口径正本见
-// [`docs/AI中心协议.md`](../../../docs/AI中心协议.md) 与 [`docs/业务规则契约.md`](../../../docs/业务规则契约.md) §18。
-// 状态 / 动作 / 范围 / 叙事可见性全部走字典（`AI_DECISION_STATUS` / `AI_ACTION_TYPE` /
-// `AI_REVIEW_SCOPE` / `AI_NARRATIVE_STATUS`），**不要在前端硬编码中文**。
+// ---------- AI 托管（决策协议 v2.0）----------
+// 形状对齐 PRD 的 AiHostingDtos / AiDecisionCallLogService.CallLogView。
 
-/** 一条审核策略（`RuleView`）：`scopeType` ∈ `ACTION_TYPE`（内容类别）/ `CHARACTER`（指定 NPC）。 */
-export interface AiRuleView {
-  scopeType: string
-  /** `ACTION_TYPE` 时是字典 `AI_ACTION_TYPE` 的码值；`CHARACTER` 时是 NPC 的 `characterId`。 */
-  scopeValue: string
-  /** `true` = 命中该范围时**关闭人审**（直接执行）；`false` = 仍需人审。 */
-  autoApprove: boolean | null
-  note: string | null
-}
-
-/**
- * 最近一次**由系统写入**的「托管自动暂停」记录（`GET /ai/config` 的 `lastAutoPause`，契约 §51.5）。
- *
- * 不是新表：取该战役最近一条系统操作者写入的暂停 `T_OPERATION_LOG`；无则整字段为 `null`。
- * 前端只用它展示「托管已被系统自动暂停」横幅（错误码 / 时间 / 简述），判定仍在后端。
- */
-export interface AiAutoPauseView {
-  /** 失败错误码：`50200` 连接失败 / `50201` 超时 / `50202` 回执非法（契约 §51.3）。 */
-  errorCode: number
-  /** 暂停发生时间（服务端本地时间字符串）。 */
-  at: string | null
-  /** 系统写入的**简述文本**（失败原因，如「AI 中心不可用」）；错误码单独在 `errorCode`（§51.5）。 */
-  detail: string | null
-}
-
-/**
- * 战役托管配置（`ConfigView`）。
- *
- * `aiEnabled` 是**战役开关**；`aiCenterEnabled` 是**后端配置项**（`app.ai-center`）是否就绪——
- * 后者为 `false` 时发起决策一律 `40941`，与战役开关无关。
- * （契约 §51.5）加 `autoRotationEnabled` / `autoRotationIntervalSeconds` 两字段（表只加 2 列），
- * `GET` 额外返回 `lastAutoPause`（系统自动暂停的原因，前端展示用）。
- */
+/** 战役级 AI 托管开关（旧审核规则 / 自动轮转字段已退出）。 */
 export interface AiConfigView {
-  aiEnabled: boolean | null
-  /** 自动轮转开关（缺省 `false` = 关，§51.4）。 */
-  autoRotationEnabled: boolean
-  /** 自动轮转间隔秒数 **1..60**（缺省 3，§51.4）。 */
-  autoRotationIntervalSeconds: number
-  note: string | null
-  rules: AiRuleView[]
-  aiCenterEnabled: boolean
-  /** 最近一次系统自动暂停；无记录时 `null`（恢复托管后仍可能返回上一条历史暂停，前端只在 `aiEnabled = false` 时展示横幅）。 */
-  lastAutoPause: AiAutoPauseView | null
+  campaignId?: string
+  aiEnabled: boolean
 }
 
-/**
- * 保存托管配置的请求体（**整体替换**）：规则唯一键 `(scopeType, scopeValue)`。
- *
- * 此后起带上自动轮转两字段（契约 §51.5）；缺省 = `false` / `3`，所以**老调用方**
- * 不传也合法，但会把轮转**关掉**（整体替换的语义）。
- */
 export interface AiConfigSaveRequest {
   aiEnabled: boolean
-  autoRotationEnabled?: boolean
-  autoRotationIntervalSeconds?: number
-  note?: string | null
-  rules: { scopeType: string; scopeValue: string; autoApprove?: boolean | null; note?: string | null }[]
 }
 
-/**
- * 一条 AI 决策（`DecisionView`，契约 §46.4 第 4 行摘要视图）。
- *
- * 三段式原文在 {@link AiDecisionDetailView} 里；`status` 取字典 `AI_DECISION_STATUS`。
- * 打回后**每次尝试一行**（`attemptNo` 1..3，`requestId` 不变），所以列表里同一 `requestId`
- * 可能有多行——历史行不改写（契约 §46.3 存证）。
- */
-export interface AiDecisionView {
-  decisionId: string
-  requestId: string
-  attemptNo: number | null
+export interface AiHostingSaveRequest {
+  enabled: boolean
+}
+
+export interface AiHostingView {
   campaignId: string
+  campaignCharacterId: string
+  enabled: boolean
+}
+
+/** 一次 AI 调用尝试的只读留痕。status 取字典 AI_ACTION_CALL_STATUS。 */
+export interface AiCallView {
+  callId: string
+  requestId: string
+  campaignId: string
+  campaignCharacterId: string
   characterId: string
-  characterName: string | null
   personaId: string | null
   roundNo: number | null
+  stepNo: number | null
+  attemptNo: number | null
+  toolName: string | null
+  toolArguments: string | null
   status: string
-  actionType: string | null
-  dialogueText: string | null
-  reason: string | null
-  feedback: string | null
-  autoApproved: boolean
-  /** 人审截止时间（进入待审时 = now + 60 秒；惰性判定，没有后台任务）。 */
-  reviewDeadlineAt: string | null
-  reviewedAt: string | null
-  executedAt: string | null
-  executionRef: string | null
-  /** 提异议的玩家 userId；没有异议为 `null`（同一决策只允许一条异议）。 */
-  objectionBy: string | null
-  objectionReason: string | null
-  objectedAt: string | null
-  rolledBackAt: string | null
-  rollbackReason: string | null
+  rejectReason: string | null
+  actionId: string | null
+  failureReason: string | null
+  durationMs: number | null
   createdAt: string | null
+  updatedAt: string | null
 }
 
-/** 决策三段式详情（`DecisionDetailView`）：摘要 + 请求原文 + 回执原文 + 本回合合法动作类型。 */
-export interface AiDecisionDetailView {
-  decision: AiDecisionView
-  /** 发给 AI 中心的请求 JSON **原文**（含感知快照，可空）。 */
-  requestPayload: string | null
-  /** AI 中心回执 JSON **原文**（失败时可能为 `null`）。 */
-  responsePayload: string | null
-  /** 请求体 `legalActions` 里的动作类型清单（只读展示用）。 */
-  legalActions: string[]
-}
-
-/**
- * 一条叙事消息（`NarrativeView`，契约 §46.4 第 12 行）。
- *
- * 玩家侧**只读 `VISIBLE`**；店家 / 管理员可带 `includeRolledBack` 看已撤回（`ROLLED_BACK`）。
- * 回滚只改状态与可见性，不反算数值（业务规则 §18.2 第 5 条）。
- */
-export interface AiNarrativeView {
-  messageId: string
-  campaignId: string
-  decisionId: string
-  characterId: string
-  characterName: string | null
-  /** 字典 `AI_ACTION_TYPE`（本批只有 `SAY` / `NARRATE` 写叙事）。 */
-  messageType: string
-  content: string | null
-  /** 字典 `AI_NARRATIVE_STATUS`：`VISIBLE` / `ROLLED_BACK`。 */
-  status: string
-  createdAt: string | null
-}
-
-/** NPC 人格绑定（`PersonaView`）：`personaId` 为空串 = 未绑定。 */
+/** NPC 人格绑定：personaId 是本地 T_PERSONA.persona_id；null = 未绑定。 */
 export interface AiPersonaView {
   characterId: string
   personaId: string | null
-}
-
-/** 主持人代打（`override`）的请求体：动作 / 参数 / 台词 / 理由全部由主持人给。 */
-export interface AiOverrideRequest {
-  actionType: string
-  params?: Record<string, unknown> | null
-  dialogueText?: string | null
-  reason: string
 }
 
 // ---------- 职业经验曲线（契约 §50）----------

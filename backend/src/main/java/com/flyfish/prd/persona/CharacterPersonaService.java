@@ -59,6 +59,42 @@ public class CharacterPersonaService {
         return validate(persona, character, false);
     }
 
+    /**
+     * 只读可绑定原因（PRD-12 桌面展示用）：有效返回 null；不可指定时返回可读中文原因。
+     * 与 requireBindable 同判据：本地人格存在未删、卡主名下、启用、已同步，所属世界观存在且已同步。
+     */
+    public String bindableBlockedReason(String personaId, String creatorId) {
+        String localId = personaId == null ? "" : personaId.trim();
+        if (localId.isEmpty()) {
+            return "尚未绑定人格";
+        }
+        PersonaEntity persona = personaRepository.findById(localId).orElse(null);
+        if (persona == null || PersonaStatuses.DELETED.equals(persona.getStatus())) {
+            return "人格不存在或已删除";
+        }
+        if (persona.getCreatorId() == null || !persona.getCreatorId().equals(creatorId)) {
+            return "人格不属于角色卡主";
+        }
+        if (!PersonaStatuses.ENABLED.equals(persona.getStatus())) {
+            return "人格已停用";
+        }
+        if (trimToEmpty(persona.getAiCenterPersonaId()).isEmpty()) {
+            return "人格尚未同步到 AI 中心";
+        }
+        String worldviewId = trimToEmpty(persona.getWorldviewId());
+        if (worldviewId.isEmpty()) {
+            return "人格未挂靠世界观";
+        }
+        WorldviewEntity worldview = worldviewRepository.findById(worldviewId).orElse(null);
+        if (worldview == null) {
+            return "人格所属世界观不存在";
+        }
+        if (trimToEmpty(worldview.getAiCenterWorldviewId()).isEmpty()) {
+            return "人格所属世界观尚未同步到 AI 中心";
+        }
+        return null;
+    }
+
     private BoundPersona validate(PersonaEntity persona, CharacterEntity character, boolean forBinding) {
         boolean ownerMatches = persona.getCreatorId() != null
                 && persona.getCreatorId().equals(character.getUserId());

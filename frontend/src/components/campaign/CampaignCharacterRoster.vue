@@ -59,6 +59,15 @@ const props = defineProps<{
             {{ row.characterName ?? row.characterId }}
           </span>
           <el-tag v-if="row.isMine" size="small" type="success" class="inline-tag">我的</el-tag>
+          <el-tag
+            v-if="Number(row.aiHosted ?? 0) === 1"
+            size="small"
+            type="primary"
+            class="inline-tag"
+            data-testid="board-ai-hosted-badge"
+          >
+            AI 托管
+          </el-tag>
           <!-- 契约 §75.3 / 业务规则 §32 R1：鬼魂态（生效生命值 ≤ 0）在花名册里给可见标记 -->
           <el-tag
             v-if="row.ghost"

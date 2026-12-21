@@ -6,6 +6,7 @@ import com.flyfish.prd.campaignbuff.CampaignBuffDtos;
 import com.flyfish.prd.campaignbuff.CampaignBuffService;
 import com.flyfish.prd.campaignbuff.CampaignBuffTypes;
 import com.flyfish.prd.characterability.CharacterAbilityService;
+import com.flyfish.prd.character.CharacterKinds;
 import com.flyfish.prd.common.BizException;
 import com.flyfish.prd.common.ErrorCode;
 import com.flyfish.prd.position.CharacterStaminaStore;
@@ -90,6 +91,7 @@ public class CampaignBoardService {
      * 体力读写只有 {@link CharacterStaminaStore} 一份实现（kickoff §9 修订 3），这里不自写 SQL。
      */
     private final CharacterStaminaStore staminaStore;
+    private final com.flyfish.prd.persona.CharacterPersonaService characterPersonaService;
 
     /**
      * （D95 双轨）生效卡面读口：本方法读出角色后，**数值段改从镜像读口取**——
@@ -140,8 +142,9 @@ public class CampaignBoardService {
                                 CampaignBuffService campaignBuffService,
                                 com.flyfish.prd.character.CharacterProgressService characterProgressService,
                                 com.flyfish.prd.character.CharacterCapService characterCapService,
-                                com.flyfish.prd.campaign.VisionService visionService,
-                                CampaignMirrorReader mirror) {
+                         com.flyfish.prd.campaign.VisionService visionService,
+                         CampaignMirrorReader mirror,
+                         com.flyfish.prd.persona.CharacterPersonaService characterPersonaService) {
         this.jdbc = jdbc;
         this.battleService = battleService;
         this.staminaStore = staminaStore;
@@ -152,6 +155,7 @@ public class CampaignBoardService {
         this.characterCapService = characterCapService;
         this.visionService = visionService;
         this.mirror = mirror;
+        this.characterPersonaService = characterPersonaService;
     }
 
     /**
@@ -558,7 +562,7 @@ public class CampaignBoardService {
                         + "      and m.status = 'ENABLED' and s.status = 'ENABLED'"
                         + "    order by p.updated_at desc, p.position_id limit 1) as on_map_chapter_no,"
                         // （D167 / 契约 §140.3）：视野距离（实际卡列）与共享开关（本战役行自己的列）
-                        + " c.vision_range, cc.vision_shared_to_players, cc.turn_designated"
+                        + " c.vision_range, cc.vision_shared_to_players, cc.turn_designated, cc.ai_hosted, c.persona_id"
                         + " from public.t_campaign_character cc"
                         + " left join public.t_character c on c.character_id = cc.character_id"
                         + " left join public.t_profession p on p.profession_id = c.profession_id"
@@ -592,7 +596,9 @@ public class CampaignBoardService {
                         rs.getObject("on_map_chapter_no", Integer.class),
                         rs.getObject("vision_range", Integer.class),
                         rs.getObject("vision_shared_to_players", Integer.class),
-                        rs.getObject("turn_designated", Integer.class)),
+                        rs.getObject("turn_designated", Integer.class),
+                        rs.getObject("ai_hosted", Integer.class),
+                        rs.getString("persona_id")),
                 campaignId, campaignId, campaignId, CAMPAIGN_CHARACTER_ACTIVE);
         if (rows.isEmpty()) {
             return List.of();
@@ -603,6 +609,7 @@ public class CampaignBoardService {
         // 这一条判断上保持可读。
         java.util.Map<String, CampaignActionRow> lastActions =
                 lastActionsOfRound(campaignId, roundNo);
+        Map<String, String> aiFailureByCharacter = latestAiFailureReasons(campaignId);
         List<CampaignBoardDtos.CharacterView> views = new ArrayList<>(rows.size());
         for (CharacterRow row : rows) {
             PositionRef position = mapId == null ? null : positionOf(row.characterId(), mapId);
@@ -736,7 +743,11 @@ public class CampaignBoardService {
                     // （D167 / 契约 §140.3）共享开关：只读本战役行自己的列，空按 0
                     row.visionSharedToPlayers() == null ? 0 : row.visionSharedToPlayers(),
                     // （用户 2026-12-19）主持人指定参与行动排序：只读本战役行自己的列，空按 0
-                    row.turnDesignated() == null ? 0 : row.turnDesignated()));
+                    row.turnDesignated() == null ? 0 : row.turnDesignated(),
+                    row.aiHosted() == null ? 0 : row.aiHosted(),
+                    (row.aiHosted() != null && row.aiHosted() == 1)
+                            ? null : aiFailureByCharacter.get(row.campaignCharacterId()),
+                    aiHostingBlockedReason(row)));
         }
         return views;
     }
@@ -842,7 +853,32 @@ public class CampaignBoardService {
                                 // （D167 / 契约 §140.3）：视野距离（实际卡列）与共享开关（本战役行）
                                 Integer visionRange, Integer visionSharedToPlayers,
                                 // （用户 2026-12-19）：主持人指定参与行动排序（本战役行）
-                                Integer turnDesignated) {
+                                Integer turnDesignated,
+                                Integer aiHosted,
+                                String personaId) {
+    }
+
+    /** 仅对在用普通 NPC 计算「不可指定 AI 托管」的可读原因；玩家卡 / 固定物 / 停用卡为 null。 */
+    private String aiHostingBlockedReason(CharacterRow row) {
+        if (!CharacterKinds.NPC.equals(row.characterKind()) || !CAMPAIGN_CHARACTER_ACTIVE.equals(row.status())) {
+            return null;
+        }
+        return characterPersonaService.bindableBlockedReason(row.personaId(), row.ownerUserId());
+    }
+
+    /** 每个战役角色最近一次 AI 调用留痕的失败原因（按时间倒序取第一条；用于降级后的关闭态提示）。 */
+    private Map<String, String> latestAiFailureReasons(String campaignId) {
+        Map<String, String> result = new HashMap<>();
+        jdbc.query("select campaign_character_id, failure_reason from public.t_ai_action_call"
+                        + " where campaign_id = ? and campaign_character_id is not null"
+                        + " order by created_at desc, call_id desc",
+                rs -> {
+                    String ccId = rs.getString("campaign_character_id");
+                    if (ccId != null && !result.containsKey(ccId)) {
+                        result.put(ccId, rs.getString("failure_reason"));
+                    }
+                }, campaignId);
+        return result;
     }
 
     /** （批次 147）本回合某角色最后一条行动的判定依据：气泡只看 `actionType` 与 `sayText`。 */

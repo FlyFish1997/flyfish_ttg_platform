@@ -448,7 +448,13 @@ public final class CampaignBoardDtos {
              * 主持人指定参与行动排序（用户 2026-12-19）：0 = 未指定，1 = 指定；空按 0。
              * 只对 NPC 有意义；主持人面板据此显示开关。
              */
-            Integer turnDesignated) {
+            Integer turnDesignated,
+            /** 本战役该角色是否被指定 AI 托管：0 / 1，空按 0（决策协议 v2.0）。 */
+            Integer aiHosted,
+            /** 最近一次 AI 调用的失败原因（降级后显示；未降级 / 已重新托管时为 null）。 */
+            String aiFailureReason,
+            /** 不可指定 AI 托管的原因（仅在用普通 NPC；可指定 / 非适用类别时为 null）。 */
+            String aiHostingBlockedReason) {
     }
 
 

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ApiError } from '../../api/client'
 import {
+  aiApi,
   campaignApi,
   campaignCharacterApi,
   characterAbilityApi,
@@ -1625,6 +1626,79 @@ const turnDesignationRows = computed(() =>
 const turnDesignationPanelOpen = ref(true)
 const turnDesignationBusy = ref<string | null>(null)
 
+// ---------- AI 托管（决策协议 v2.0）：角色级开关、不可指定原因、降级关闭提示与实时刷新 ----------
+const aiHostingPanelOpen = ref(true)
+const aiHostingBusy = ref<string | null>(null)
+const aiHostingRows = computed(() =>
+  (board.value?.characters ?? [])
+    .filter((char) => char.status === 'ACTIVE'
+      && (char.characterKind === 'NPC' || char.characterKind === 'FIXED_BUILDING'))
+    .map((char) => {
+      const fixed = char.characterKind === 'FIXED_BUILDING'
+      return {
+        campaignCharacterId: char.campaignCharacterId,
+        characterName: char.characterName ?? char.characterId,
+        fixed,
+        hosted: Number(char.aiHosted ?? 0) === 1,
+        failureReason: char.aiFailureReason ?? null,
+        blockedReason: fixed ? '固定物建筑不能指定 AI 托管' : (char.aiHostingBlockedReason ?? null),
+        current: board.value?.currentActorCampaignCharacterId === char.campaignCharacterId
+      }
+    })
+)
+
+let aiPollTimer: ReturnType<typeof setInterval> | null = null
+let aiPollBusy = false
+
+/** 有任一角色处于 AI 托管时，桌面每 2 秒重读真值，让 AI 动作 / 对话 / 气泡 / 降级关闭实时出现。 */
+function syncAiPolling(): void {
+  const should = shopMode.value && !!board.value && aiHostingRows.value.some((row) => row.hosted)
+  if (should && !aiPollTimer) {
+    aiPollTimer = setInterval(() => {
+      if (aiPollBusy) return
+      aiPollBusy = true
+      void (async () => {
+        try {
+          await loadBoard()
+          await loadDialogues()
+        } finally {
+          aiPollBusy = false
+        }
+      })()
+    }, 2000)
+  } else if (!should && aiPollTimer) {
+    clearInterval(aiPollTimer)
+    aiPollTimer = null
+  }
+}
+
+async function toggleAiHosting(
+  row: { campaignCharacterId: string; characterName: string; fixed: boolean },
+  enabled: boolean
+): Promise<void> {
+  const id = campaignId.value
+  if (!id || row.fixed) return
+  aiHostingBusy.value = row.campaignCharacterId
+  try {
+    await aiApi.setHosting(id, row.campaignCharacterId, { enabled })
+    ElMessage.success(enabled
+      ? `已指定「${row.characterName}」由 AI 托管`
+      : `已取消「${row.characterName}」的 AI 托管`)
+  } catch (e) {
+    ElMessage.error(errText(e))
+  } finally {
+    aiHostingBusy.value = null
+    await loadBoard()
+  }
+}
+
+function onAiHostingChange(
+  row: { campaignCharacterId: string; characterName: string; fixed: boolean },
+  value: unknown
+): void {
+  void toggleAiHosting(row, value === true)
+}
+
 /** 指定 / 取消指定某个 NPC 参与行动排序；成功后重拉桌面，行动顺序条随之刷新。 */
 async function toggleTurnDesignation(
   row: { campaignCharacterId: string; characterName: string },
@@ -3207,6 +3281,7 @@ async function loadBoard(): Promise<void> {
       grantItemDefinitions.value = []
     }
   }
+  syncAiPolling()
 }
 
 /**
@@ -4855,6 +4930,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (aiPollTimer) {
+    clearInterval(aiPollTimer)
+    aiPollTimer = null
+  }
   // D184：离开页面时收尾动作反馈队列（清渲染器临时精灵 / 标尺，兑现等待中的 Promise）
   clearActionFxQueue()
   window.removeEventListener('click', onWindowClick)
@@ -7566,6 +7645,54 @@ function exitV2Desktop(): void {
           </div>
         </div>
       </div>
+      <!-- AI 托管（决策协议 v2.0）：角色级开关 / 不可指定原因 / 降级失败原因 -->
+      <div class="host-section v2-host-ai" data-testid="v2-host-ai-section">
+        <div class="host-section-head">
+          <el-text strong>AI 托管</el-text>
+          <el-button link type="primary" data-testid="v2-host-ai-toggle" @click="aiHostingPanelOpen = !aiHostingPanelOpen">
+            {{ aiHostingPanelOpen ? '收起' : '展开' }}
+          </el-button>
+        </div>
+        <div v-show="aiHostingPanelOpen" data-testid="v2-host-ai">
+          <el-text size="small" type="info">
+            AI 只在轮到此角色时连续决策；超时 / 失败 / 非法重试用尽会关闭该角色托管并保留失败原因，不影响其他角色。
+          </el-text>
+          <el-empty v-if="aiHostingRows.length === 0" description="本战役还没有在用的 NPC" :image-size="50" />
+          <div
+            v-for="row in aiHostingRows"
+            :key="row.campaignCharacterId"
+            class="ai-host-row"
+            :data-testid="'v2-ai-row-' + row.campaignCharacterId"
+          >
+            <div class="host-tools turn-designation-row">
+              <span class="vision-name">{{ row.characterName }}</span>
+              <el-tag v-if="row.current" size="small" type="success">当前行动者</el-tag>
+              <el-tag v-if="row.hosted && !row.fixed" size="small" type="primary" :data-testid="'v2-ai-state-' + row.campaignCharacterId">
+                {{ row.current ? 'AI 决策中' : 'AI 托管中' }}
+              </el-tag>
+              <el-switch
+                :model-value="row.hosted && !row.fixed"
+                :loading="aiHostingBusy === row.campaignCharacterId"
+                :disabled="row.fixed || (!row.hosted && !!row.blockedReason)"
+                :data-testid="'v2-ai-hosted-' + row.campaignCharacterId"
+                @change="onAiHostingChange(row, $event)"
+              />
+            </div>
+            <el-text
+              v-if="!row.hosted && row.blockedReason"
+              size="small"
+              type="warning"
+              :data-testid="'v2-ai-blocked-' + row.campaignCharacterId"
+            >不可指定：{{ row.blockedReason }}</el-text>
+            <el-text
+              v-if="!row.hosted && row.failureReason"
+              size="small"
+              type="danger"
+              :data-testid="'v2-ai-failure-' + row.campaignCharacterId"
+            >AI 已降级并关闭：{{ row.failureReason }}</el-text>
+          </div>
+        </div>
+      </div>
       <!-- 视野共享（原主持区的一块）：数据与交互都在页面侧，形态与整行按钮不同，走默认插槽 -->
       <div class="host-section v2-host-vision" data-testid="v2-host-vision-section">
         <div class="host-section-head">
@@ -8996,6 +9123,29 @@ function exitV2Desktop(): void {
 }
 .v2-host-turn .turn-designation-row {
   margin-bottom: 4px;
+  gap: 8px;
+}
+/* AI 托管区块（决策协议 v2.0） */
+.v2-host-ai {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+.v2-host-ai .vision-name {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 110px;
+}
+.ai-host-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 6px;
+}
+.ai-host-row .turn-designation-row {
+  margin-bottom: 0;
   gap: 8px;
 }
 </style>

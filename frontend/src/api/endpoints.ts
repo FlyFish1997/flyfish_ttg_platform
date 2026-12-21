@@ -8,10 +8,9 @@ import type {
   AiCenterConfigView,
   AiConfigSaveRequest,
   AiConfigView,
-  AiDecisionDetailView,
-  AiDecisionView,
-  AiNarrativeView,
-  AiOverrideRequest,
+  AiCallView,
+  AiHostingSaveRequest,
+  AiHostingView,
   AiPersonaView,
   AttributeDeltas,
   BookshelfDetailView,
@@ -2329,112 +2328,26 @@ export const tradeApi = {
  * 读队列会惰性置 `SUSPENDED`，不是后台任务）。
  */
 export const aiApi = {
-  // ---------- 托管配置（整体替换）----------
-
-  /**
-   * 读托管配置 + 审核策略 + 自动轮转两字段 + `lastAutoPause`（系统自动暂停记录，无则 `null`）。
-   *
-   * （契约 §51.5）：**不新增端点**，只在既有响应上扩字段；`lastAutoPause` 取最近一条
-   * 系统操作者写入的暂停日志。
-   */
+  /** 读战役级 AI 托管开关（决策协议 v2.0，仅 aiEnabled）。 */
   config: (campaignId: string) => http.get<AiConfigView>(`/api/campaigns/${campaignId}/ai/config`),
 
-  /**
-   * 保存（**整体替换**）：`rules` 里没有的旧规则会被删除；规则唯一键 `(scopeType, scopeValue)`。
-   * 此后起同时整体替换 `autoRotationEnabled` / `autoRotationIntervalSeconds`（缺省 `false` / `3`），
-   * 所以只想改轮转时也要把 `aiEnabled` / `note` / `rules` 按当前值回传。
-   */
+  /** 保存战役级托管开关。 */
   saveConfig: (campaignId: string, body: AiConfigSaveRequest) =>
     http.put<AiConfigView>(`/api/campaigns/${campaignId}/ai/config`, body),
 
-  // ---------- 决策：发起 / 查询 ----------
+  /** 指定 / 取消某个在用 NPC 的角色级 AI 托管。 */
+  setHosting: (campaignId: string, campaignCharacterId: string, body: AiHostingSaveRequest) =>
+    http.put<AiHostingView>(`/api/campaigns/${campaignId}/characters/${campaignCharacterId}/ai-hosting`, body),
 
-  /**
-   * 发起一次决策（主持人显式触发，**没有自动轮转**）：项目组装感知快照 + 合法动作清单，
-   * 同步调 AI 中心 → 落待审（命中自动通过规则则直接执行）。
-   *
-   * `characterId` 必须是**该战役店家名下的 NPC 卡**且**已绑定人格**（否则 `40000`）；
-   * 该战役未开启托管 / 后端配置项未就绪 → `40941`；已有待审决策 → `40942`。
-   */
-  trigger: (campaignId: string, body: { characterId: string; roundNo?: number }) =>
-    http.post<AiDecisionDetailView>(`/api/campaigns/${campaignId}/ai/decisions`, body),
+  /** 只读 AI 调用留痕（每次 HTTP 请求尝试一行，时间升序）。 */
+  calls: (campaignId: string) => http.get<AiCallView[]>(`/api/campaigns/${campaignId}/ai/calls`),
 
-  /** 决策列表（摘要）：`status` 缺省时后端返回**全部**（页面默认筛 `PENDING_REVIEW`）。 */
-  decisions: (
-    campaignId: string,
-    query: { status?: string; characterId?: string } = {}
-  ) => {
-    const qs = new URLSearchParams()
-    if (query.status) {
-      qs.set('status', query.status)
-    }
-    if (query.characterId) {
-      qs.set('characterId', query.characterId)
-    }
-    const suffix = qs.toString()
-    return http.get<AiDecisionView[]>(`/api/campaigns/${campaignId}/ai/decisions${suffix ? `?${suffix}` : ''}`)
-  },
+  // ---------- NPC 人格绑定（本地 T_PERSONA.persona_id）----------
 
-  /** 三段式详情：请求原文 / 回执原文 / 合法动作清单 + 处置与异议 / 回滚字段。 */
-  decision: (campaignId: string, decisionId: string) =>
-    http.get<AiDecisionDetailView>(`/api/campaigns/${campaignId}/ai/decisions/${decisionId}`),
-
-  // ---------- 决策：处置 ----------
-
-  /**
-   * 通过 → 校验并执行（`MOVE` / `ATTACK` / `USE_ITEM` 复用既有战斗服务；
-   * `SAY` / `NARRATE` 写叙事消息；`END_TURN` 结束行动窗口）。
-   * 校验 / 执行失败不报错，而是把决策置 `REJECTED` 并带反馈（契约 §46.4 第 6 行）。
-   */
-  approve: (campaignId: string, decisionId: string) =>
-    http.post<AiDecisionView>(`/api/campaigns/${campaignId}/ai/decisions/${decisionId}/approve`),
-
-  /** 打回（带反馈）：成功 → 该行 `REJECTED` 且**同一事务内**用 `attemptNo + 1` 重新请求 AI 中心。 */
-  reject: (campaignId: string, decisionId: string, feedback?: string) =>
-    http.post<AiDecisionView>(
-      `/api/campaigns/${campaignId}/ai/decisions/${decisionId}/reject`,
-      feedback ? { feedback } : {}
-    ),
-
-  /** 代打：主持人直接给 6 类动作之一；`PENDING_REVIEW` / `REJECTED` / `SUSPENDED` 可用。 */
-  override: (campaignId: string, decisionId: string, body: AiOverrideRequest) =>
-    http.post<AiDecisionView>(`/api/campaigns/${campaignId}/ai/decisions/${decisionId}/override`, body),
-
-  /** 超时暂停（`SUSPENDED`）后恢复为待审，并**重置 60 秒**。 */
-  resume: (campaignId: string, decisionId: string) =>
-    http.post<AiDecisionView>(`/api/campaigns/${campaignId}/ai/decisions/${decisionId}/resume`),
-
-  /** 玩家提异议（**本战役在团玩家**；只有已执行 `EXECUTED` 的决策可提；重复 → `40946`）。 */
-  objection: (campaignId: string, decisionId: string, reason?: string) =>
-    http.post<AiDecisionView>(
-      `/api/campaigns/${campaignId}/ai/decisions/${decisionId}/objection`,
-      reason ? { reason } : {}
-    ),
-
-  /** 店家逻辑回滚（`EXECUTED` → `ROLLED_BACK`）：只改状态、撤回叙事可见性与审计，**不反算**。 */
-  rollback: (campaignId: string, decisionId: string, reason?: string) =>
-    http.post<AiDecisionView>(
-      `/api/campaigns/${campaignId}/ai/decisions/${decisionId}/rollback`,
-      reason ? { reason } : {}
-    ),
-
-  // ---------- 叙事消息 ----------
-
-  /**
-   * 叙事消息列表（按创建时间升序）：玩家只读 `VISIBLE`；
-   * 店家 / 管理员带 `includeRolledBack = true` 可看已撤回（服务端只对宿主生效）。
-   */
-  narrative: (campaignId: string, includeRolledBack = false) =>
-    http.get<AiNarrativeView[]>(
-      `/api/campaigns/${campaignId}/ai/narrative?includeRolledBack=${includeRolledBack ? 'true' : 'false'}`
-    ),
-
-  // ---------- NPC 人格绑定 ----------
-
-  /** 读 NPC 卡的人格绑定（`personaId` 为空 = 未绑定）。 */
+  /** 读 NPC 卡的人格绑定（personaId 为空 = 未绑定）。 */
   persona: (characterId: string) => http.get<AiPersonaView>(`/api/characters/${characterId}/persona`),
 
-  /** 绑定 / 解绑（传空串 = 解绑）：只有 NPC 可以绑定（玩家卡 → `40000`）。 */
+  /** 绑定 / 解绑（传空串 = 解绑）：只能选择该卡主名下已启用且已同步的有效本地人格。 */
   bindPersona: (characterId: string, personaId: string) =>
     http.put<AiPersonaView>(`/api/characters/${characterId}/persona`, { personaId })
 }

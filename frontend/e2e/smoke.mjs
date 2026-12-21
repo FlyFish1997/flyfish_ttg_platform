@@ -66,7 +66,9 @@ const ONLY = (process.env.E2E_ONLY ?? '')
  * 要跑它们：E2E_AI=1 node frontend/e2e/smoke.mjs（配合 `start.ps1 -Smoke`，或手工设那两个变量）。
  * 被屏蔽的判据**不计入 pass、也不计失败**，汇总里单列，退出码不受影响。
  */
-const AI_DISABLED = (process.env.E2E_AI ?? '') !== '1'
+// 决策协议 v2.0 起旧 v1 审核队列 / 自动轮转的浏览器判据已退出（不再提供 E2E_AI=1 开关）；
+// 新流程由 frontend/e2e/ai-hosting-smoke.mjs 真浏览器覆盖托管开关、失败降级与只读调用记录。
+const AI_DISABLED = true
 /** 名字含这些关键词的判据依赖 AI 中心（stub 协议 / 托管 / 待审队列 / 自动轮转）。 */
 const AI_CHECK_KEYWORDS = ['批次39', '批次45']
 const skipped = []
@@ -78,7 +80,7 @@ function isAiCheck(name) {
 async function check(name, fn) {
   if (AI_DISABLED && isAiCheck(name)) {
     skipped.push(name)
-    console.log('SKIP  ' + name.slice(0, 80) + '…（AI 中心判据已屏蔽；E2E_AI=1 可开启）')
+    console.log('SKIP  ' + name.slice(0, 80) + '…（旧 v1 审核 / 自动轮转判据已下线，改由 ai-hosting-smoke.mjs 覆盖）')
     return
   }
   if (ONLY.length > 0 && !ONLY.some((keyword) => name.includes(keyword))) {
@@ -167,7 +169,7 @@ if (!AI_DISABLED) {
 }
 
 if (AI_DISABLED) {
-  console.log('AI 中心判据已屏蔽（E2E_AI=1 可开启）：本轮不要求后端配置 APP_AI_CENTER_*，上面那行提示忽略。')
+  console.log('旧 v1 AI 中心判据已下线：本轮不要求旧 APP_AI_CENTER_*；新 v2 真浏览器冒烟见 ai-hosting-smoke.mjs。')
 }
 
 const browser = await chromium.launch({ executablePath, headless: true })
@@ -30532,7 +30534,7 @@ if (auth401.length > 0) {
 if (skipped.length > 0) {
   console.log(`\n（已屏蔽）AI 中心判据 ${skipped.length} 条，不计入上面的条数与失败数：`)
   for (const s of skipped) console.log('  - ' + s.slice(0, 90))
-  console.log('  开启方式：E2E_AI=1 node frontend/e2e/smoke.mjs（后端需带 APP_AI_CENTER_*）')
+  console.log('  新链路真浏览器冒烟：node frontend/e2e/ai-hosting-smoke.mjs')
 }
 console.log(`\n共 ${results.length} 条，失败 ${failures} 条；截图在 ${OUT}`)
 process.exit(failures === 0 ? 0 : 1)
