@@ -866,11 +866,16 @@ public class CampaignBoardService {
         return characterPersonaService.bindableBlockedReason(row.personaId(), row.ownerUserId());
     }
 
-    /** 每个战役角色最近一次 AI 调用留痕的失败原因（按时间倒序取第一条；用于降级后的关闭态提示）。 */
+    /**
+     * 每个战役角色最近一次「降级类」终态留痕的失败原因（按时间倒序取第一条）。
+     * 只取 FAILED 或已达动作上限的 EXECUTED；REQUESTING / REJECTED / ABANDONED 不算降级，
+     * 避免主持人手动取消托管后，迟到响应作废的原因被显示成「AI 已降级并关闭」。
+     */
     private Map<String, String> latestAiFailureReasons(String campaignId) {
         Map<String, String> result = new HashMap<>();
         jdbc.query("select campaign_character_id, failure_reason from public.t_ai_action_call"
                         + " where campaign_id = ? and campaign_character_id is not null"
+                        + " and (status = 'FAILED' or (status = 'EXECUTED' and failure_reason is not null))"
                         + " order by created_at desc, call_id desc",
                 rs -> {
                     String ccId = rs.getString("campaign_character_id");

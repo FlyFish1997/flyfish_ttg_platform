@@ -366,6 +366,18 @@ class AiTurnOrchestrationFlowTest extends AbstractCampaignActionTest {
                     && !orchestrator.isRunning(f.world().campaignId()));
             assertThat(stub.requests).hasSize(1);
             assertThat(jdbc.queryForObject("select count(*) from public.t_campaign_action where campaign_id=?", Integer.class, f.world().campaignId())).isZero();
+            // 主持人取消托管导致迟到响应 ABANDONED：桌面不得把它显示成 AI 降级失败原因。
+            ResponseEntity<Map> boardResp = get("/api/campaigns/" + f.world().campaignId() + "/board", f.world().token());
+            assertThat(boardResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> boardData = (Map<String, Object>) boardResp.getBody().get("data");
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> boardChars = (List<Map<String, Object>>) boardData.get("characters");
+            Map<String, Object> actorRow = boardChars.stream()
+                    .filter(c -> f.actorCc().equals(c.get("campaignCharacterId")))
+                    .findFirst().orElseThrow();
+            assertThat(actorRow.get("aiHosted")).isEqualTo(0);
+            assertThat(actorRow.get("aiFailureReason")).isNull();
         }
     }
 

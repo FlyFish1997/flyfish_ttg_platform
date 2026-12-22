@@ -1660,7 +1660,6 @@ function syncAiPolling(): void {
       void (async () => {
         try {
           await loadBoard()
-          await loadDialogues()
         } finally {
           aiPollBusy = false
         }
@@ -3271,7 +3270,9 @@ async function loadBoard(): Promise<void> {
   }
   // ：board 一到位就预载行动者持有物品——「攻击」按钮的可用性取决于
   // 「已装备武器的 attackRange」，不能等用户先点开物品 / 攻击模式才去读武器。
-  await Promise.all([refreshStamina(), loadActions(), loadActorItems()])
+  // 对话记录与行动记录同源同刷：首屏、换图、行动后重拉以及 AI 托管轮询都走这里。
+  // 此前只在 AI 轮询 / 打开大窗时拉对话，导致刷新页面后「行动记录有对话、对话记录仍为 0」。
+  await Promise.all([refreshStamina(), loadActions(), loadActorItems(), loadDialogues()])
   // D183：店家模式下预载「启用中的物品定义」，主持人面板【发放物品】的可用性依赖它。
   // 失败不阻断桌面（只在弹窗里提示）；玩家侧不白读。
   if (shopMode.value && board.value) {
