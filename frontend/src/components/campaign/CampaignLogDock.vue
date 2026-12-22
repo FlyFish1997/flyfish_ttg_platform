@@ -60,7 +60,7 @@ function toggleDialogue(): void {
         @click="toggleAction"
       >
         <span class="head-name">行动记录</span>
-        <span class="head-count">{{ actionCount }} 条</span>
+        <span class="head-count" data-testid="v2-action-count">{{ actionCount }} 条</span>
         <span class="head-toggle">{{ actionOpen ? '收起' : '展开' }}</span>
       </button>
       <div v-if="actionOpen" class="log-body" data-testid="v2-log-body-action">
@@ -78,7 +78,7 @@ function toggleDialogue(): void {
         @click="toggleDialogue"
       >
         <span class="head-name">对话记录</span>
-        <span class="head-count">{{ dialogueCount }} 条</span>
+        <span class="head-count" data-testid="v2-dialogue-count">{{ dialogueCount }} 条</span>
         <span class="head-toggle">{{ dialogueOpen ? '收起' : '展开' }}</span>
       </button>
       <div v-if="dialogueOpen" class="log-body" data-testid="v2-log-body-dialogue">

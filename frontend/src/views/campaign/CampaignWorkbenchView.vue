@@ -168,12 +168,10 @@ type PanelMode = 'none' | 'move' | 'item' | 'skill' | 'say' | 'attack' | 'give' 
 /** 路由参数名两条路由都用 `campaignId`。 */
 const campaignId = computed(() => String(route.params.campaignId ?? ''))
 /**
- * 玩家模式判定：**按路由名**，不按「当前账号是不是玩家」——
- * 店家也可能从「我的战役」进（§14.6 裁定：玩家侧页面登录即可进），那时仍该是玩家模式。
- * 批次 D181：玩家**新版**桌面路由 `my-campaign-board-v2` 也必须判为玩家模式，
- * 否则 shopMode 误真 → 玩家看到店家主持区、且 isV2Desktop 误假（新版布局整个不渲染）。
+ * 玩家模式判定：按唯一新版玩家桌面路由名，不按当前账号类型。
+ * 老路由只做重定向，不再进入本组件。
  */
-const isPlayerMode = computed(() => route.name === 'my-campaign-board' || route.name === 'my-campaign-board-v2')
+const isPlayerMode = computed(() => route.name === 'my-campaign-board-v2')
 const myUserId = computed(() => auth.state.user?.userId ?? '')
 const shopMode = computed(() => !isPlayerMode.value)
 
@@ -424,18 +422,8 @@ const board2dRef = ref<unknown>(null)
 const panelTab = ref<'action' | 'bag' | 'state' | 'equip' | 'abilities'>('action')
 
 // ---------- 新版桌面（用户 2026-12-12）的布局状态 ----------
-/**
- * 新版桌面判定：**按路由名**，与 `isPlayerMode` 同一套口径。
- *
- * 为什么用「同一个组件 + 一个开关」而不是复制一份页面：
- * 新版改的是**布局与分组**（全屏、底部总面板、左侧主持人面板、右侧两张短框），
- * 取数、权限、回合与动作判定一条都没变。复制页面等于把 4400 行逻辑维护两份，
- * 用户对比期间改一处就要同步两处，必然跑偏。
- *
- * 用户第 7 条口径：**新版不覆盖老版**，两者各自独立入口、并列展示，
- * 待用户对比满意后再考虑下线老版 —— 所以老版渲染路径必须逐字保留。
- */
-const isV2Desktop = computed(() => isPlayerMode.value ? route.name === 'my-campaign-board-v2' : route.name === 'campaign-board-v2')
+/** 老版桌面已下线：本组件只渲染新版桌面布局。 */
+const isV2Desktop = computed(() => true)
 
 /** 底部总面板当前页签（与老版 `panelTab` 是两个独立状态：对比时要能各看各的）。 */
 const v2DockTab = ref<'action' | 'bag' | 'state' | 'equip' | 'abilities'>('action')
@@ -957,17 +945,6 @@ const rowCount = computed(() => board.value?.rowCount ?? 0)
 const colCount = computed(() => board.value?.colCount ?? 0)
 const hasMap = computed(() => !!mapId.value && rowCount.value > 0 && colCount.value > 0)
 const characters = computed(() => board.value?.characters ?? [])
-
-/**
- * **当前这张图上有位置的**角色。
- *
- * `/board` 的 `characters[]` 返回的是「本战役全部在用的卡」，每张卡各自带 `rowNo / colNo`
- * （不在当前图上是 `null`）。用户口径是「角色在 N 章图上就不在 M 章图上」，
- * 所以「图上几个角色」必须按 `rowNo !== null` 数，不能拿 `characters.length` 当图上人数。
- */
-const charactersOnMap = computed(() =>
-  characters.value.filter((c) => c.rowNo !== null && c.colNo !== null)
-)
 
 function mine(char: { ownerUserId: string | null }): boolean {
   return !!char.ownerUserId && char.ownerUserId === myUserId.value
@@ -5942,7 +5919,9 @@ function exitV2Desktop(): void {
       <span class="v2-title" data-testid="v2-campaign-name">{{ board.campaignName }}</span>
       <el-tag :type="campaignStatusTag" size="small" data-testid="v2-campaign-status">{{ campaignStatusLabel || board.status }}</el-tag>
       <el-text v-if="board.progressChapterName" size="small" type="info" data-testid="v2-progress-chapter">进度章节：{{ board.progressChapterName }}</el-text>
+      <el-text v-if="hasMap && board.mapName" size="small" type="info" data-testid="v2-map-name">{{ board.mapName }}</el-text>
       <el-text v-if="hasMap" size="small" type="info" class="v2-map-size" data-testid="v2-map-size">{{ rowCount }} × {{ colCount }}</el-text>
+      <el-tag v-if="shopMode && fogPreviewOn && hasMap" type="warning" size="small" data-testid="v2-host-fog-preview-badge">预览玩家视角</el-tag>
       <span class="v2-title-spacer" />
       <div v-if="boardChapters.length > 0" class="chapter-picker v2-chapter-picker">
         <el-select
@@ -5985,7 +5964,7 @@ function exitV2Desktop(): void {
       >
         <template #trailing>
           <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" data-testid="v2-my-turn">轮到你了，请行动</el-tag>
-          <el-text v-if="mapSourceLabel" size="small" type="info" data-testid="v2-map-source">{{ mapSourceLabel }}</el-text>
+          <el-text v-if="mapSourceLabel" size="small" type="info" data-testid="v2-map-source" :data-map-source="board?.mapSource ?? ''">{{ mapSourceLabel }}</el-text>
         </template>
       </CampaignTurnOrderStrip>
     </div>
@@ -6017,157 +5996,6 @@ function exitV2Desktop(): void {
       data-testid="v2-board-my-cards-note"
     />
 
-    <!-- ---------------- 顶部条：战役名 / 状态 / 回合 / 轮到谁（老版；新版走上面的 v2-top-bar） ---------------- -->
-    <el-card v-if="!isV2Desktop" class="head-card">
-      <template #header>
-        <div class="head">
-          <div class="title-line">
-            <span class="title" data-testid="board-campaign-name">{{ board?.campaignName ?? '战役桌面' }}</span>
-            <el-tag v-if="board" :type="campaignStatusTag" size="small" data-testid="board-campaign-status">
-              {{ campaignStatusLabel || board.status }}
-            </el-tag>
-            <el-text v-if="board?.progressChapterName" size="small" type="info" data-testid="board-progress-chapter">
-              进度章节：{{ board.progressChapterName }}
-            </el-text>
-            <el-text v-else-if="board" size="small" type="info">（还没有进度章节）</el-text>
-          </div>
-          <div class="head-actions">
-            <!--
-              批次 64（契约 §64.2）：章节切换器；批次 85（契约 §82 / D107）加默认项「跟随行动者」。
-              选项**只来自响应的 `chapters[]`**（后端已限定 1..当前进度章节），前端不再自己算范围。
-              默认项 `AUTO` = 跟随行动者：`loadBoard` **不传** `chapterNo`，换行动者自动换图；
-              选具体章节 = 手动查看（与批次 64 行为逐字一致），3D / 2D / 无图三种渲染分支共用同一份数据。
-            -->
-            <div v-if="board && boardChapters.length > 0" class="chapter-picker">
-              <el-text size="small" type="info">章节</el-text>
-              <el-select
-                v-model="chapterSelection"
-                class="chapter-select"
-                placeholder="选择章节"
-                data-testid="board-chapter-select"
-                @change="onChapterChange"
-              >
-                <el-option :key="AUTO_CHAPTER" label="跟随行动者" :value="AUTO_CHAPTER" />
-                <el-option
-                  v-for="ch in boardChapters"
-                  :key="ch.chapterNo"
-                  :label="chapterOptionLabel(ch)"
-                  :value="ch.chapterNo"
-                />
-              </el-select>
-            </div>
-            <el-button :loading="loading" data-testid="board-refresh" @click="loadBoard">刷新</el-button>
-            <!--
-              批次 71（契约 §70.7 / §70.10）：战役增减益入口。
-              **两种模式都给**：玩家也能看到自己角色身上有什么（读端点对战役可见者开放），
-              只是弹窗里的「施加 / 移除」只在店家模式渲染（写端点是 `SHOP_OR_ADMIN`）。
-            -->
-            <el-button data-testid="campaign-buff-open" @click="buffPanelVisible = true">增减益</el-button>
-            <template v-if="shopMode">
-              <el-button data-testid="enter-campaign-manage" @click="router.push(`/campaigns/${campaignId}/manage`)">
-                管理（成员 / 场次）
-              </el-button>
-              <el-button
-                data-testid="enter-campaign-characters"
-                @click="router.push(`/campaigns/${campaignId}/characters`)"
-              >
-                战役角色卡
-              </el-button>
-              <!-- （D164，契约 §134）：放置固定物建筑 —— 选一张已引入的卡，再点地图格落位。 -->
-              <el-button
-                :type="fixedPlaceMode ? 'warning' : 'default'"
-                :loading="fixedPlaceBusy"
-                data-testid="board-fixed-place-toggle"
-                @click="toggleFixedPlaceMode"
-              >
-                {{ fixedPlaceMode ? '退出放置固定物建筑' : '放置固定物建筑' }}
-              </el-button>
-              <el-select
-                v-if="fixedPlaceMode"
-                v-model="fixedPlaceId"
-                data-testid="board-fixed-place-select"
-                class="fixed-place-select"
-                placeholder="选一张已引入本战役的固定物建筑"
-              >
-                <el-option
-                  v-for="c in fixedPlaceTargets"
-                  :key="c.campaignCharacterId"
-                  :label="c.characterName ?? c.campaignCharacterId"
-                  :value="c.campaignCharacterId"
-                />
-              </el-select>
-              <el-text
-                v-if="fixedPlaceMode && fixedPlaceTargets.length === 0"
-                size="small"
-                type="warning"
-                data-testid="board-fixed-place-empty"
-              >
-                本战役还没有在用的固定物建筑：先去「战役角色卡」页从卡池引入一张。
-              </el-text>
-              <el-text v-if="fixedPlaceMode && fixedPlaceHint" size="small" type="success" data-testid="board-fixed-place-hint">
-                {{ fixedPlaceHint }}
-              </el-text>
-            </template>
-            <el-button v-else @click="router.push('/my-campaigns')">返回我的战役</el-button>
-          </div>
-        </div>
-      </template>
-
-      <!--
-        回合条（批次 127 / 契约 §120 改造）：左侧回合数，其后是**所有参与行动排序的角色立绘**，
-        立绘下面写角色名；玩家卡 / NPC 卡有区分度；当前行动者立绘更大、名称高亮。
-        右键立绘沿用桌面画布那**同一个**右键菜单 + 详情抽屉模块（不另造第二份详情）。
-        轮到我时整条变绿（§57.7 第 4 点沿用）。
-      -->
-      <div
-        class="turn-bar"
-        :class="{ 'is-my-turn': isMyTurn }"
-        data-testid="board-turn-bar"
-        :data-my-turn="isMyTurn ? '1' : '0'"
-      >
-        <CampaignTurnOrderStrip
-          :actors="settledTurnActors"
-          :round-no="boardRoundNo"
-          :current-id="board?.currentActorCampaignCharacterId ?? null"
-          :empty-text="turnStripHint"
-          @context-menu="openTurnRosterContextMenu"
-          @open-detail="focusTurnRosterCharacter"
-        >
-          <template #trailing>
-            <!-- 「轮到我」的强提示（玩家模式专用；店家恒可操作，所以不对店家亮） -->
-            <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" data-testid="board-my-turn">
-              轮到你了，请行动
-            </el-tag>
-            <!--
-              批次 85（契约 §82 / D107）：这张地图是**怎么选出来的**。
-              - 默认「跟随当前行动者」；行动者还停在旧章时文案里带章节号（用户拍板「旧章也跟随」）；
-              - 行动者为空 / 没有位置 → 「地图回退：当前进度章节」；
-              - 章节下拉手动选了具体章 → 「手动查看第 N 章」。
-              `data-map-source` 给冒烟直接读三值（不解析中文），`board-map-source` 读文案。
-            -->
-            <el-text
-              v-if="mapSourceLabel"
-              size="small"
-              type="info"
-              data-testid="board-map-source"
-              :data-map-source="board?.mapSource ?? ''"
-            >
-              {{ mapSourceLabel }}
-            </el-text>
-          </template>
-        </CampaignTurnOrderStrip>
-      </div>
-
-      <el-alert v-if="errorText" :title="errorText" type="error" :closable="false" class="alert" data-testid="board-error" />
-      <el-alert
-        v-if="myCardsNote"
-        :title="myCardsNote"
-        type="warning"
-        :closable="false"
-        class="alert"
-        data-testid="board-my-cards-note"
-      />
-    </el-card>
 
     <!--
       ---------------- 无地图空态（§54.10 / 批次 64 契约 §64.2） ----------------
@@ -6195,140 +6023,6 @@ function exitV2Desktop(): void {
       **新版桌面不渲染这张卡**：同样的功能归拢到左侧悬浮的「主持人面板」（用户第 5 条），
       老版渲染路径逐字保留（用户第 7 条：新版不得覆盖老版功能）。
     -->
-    <el-card v-if="board && shopMode && !isV2Desktop" class="panel-card" data-testid="board-host-card">
-      <!--
-        批次 64（契约 §64.4）：主持人「换章落位」入口。
-        为什么放在主持区而不是画布下：这是**主持人的搬运**（要消耗该角色本回合），
-        与「站位」面板（卡主写口、不消耗回合）是两条不同出口。
-      -->
-      <div class="host-tools">
-        <!--
-          批次 153（契约 §144.2 / 用户 2026-12-07 第 7 条）：「新角色落位」——
-          只给「刚加入战役、还没有确切地图位置」的角色（玩家 / NPC / 固定物建筑）第一次放上地图。
-          与「换章落位」并排：两者都是主持人的搬运，但前者不结束回合、不扣体力。
-        -->
-        <el-button
-          type="success"
-          plain
-          :disabled="!!placeBlockedReason"
-          data-testid="board-place-character"
-          @click="openPlace"
-        >
-          新角色落位
-        </el-button>
-        <el-text v-if="placeBlockedReason" size="small" type="info" data-testid="board-place-character-blocked">
-          {{ placeBlockedReason }}
-        </el-text>
-        <el-text v-else size="small" type="info" data-testid="board-place-character-note">
-          把刚加入战役、还没有位置的 {{ positionlessCharacters.length }} 个角色放到地图上（不结束回合；下一回合起参与行动排序）
-        </el-text>
-      </div>
-      <div class="host-tools">
-        <el-button
-          type="warning"
-          plain
-          :disabled="!!transferBlockedReason"
-          data-testid="board-transfer-chapter"
-          @click="openTransfer"
-        >
-          换章落位
-        </el-button>
-        <el-text v-if="transferBlockedReason" size="small" type="info" data-testid="board-transfer-chapter-blocked">
-          {{ transferBlockedReason }}
-        </el-text>
-        <el-text v-else size="small" type="info">
-          把当前行动者换到另一章地图的指定格（会结束该角色本回合；不扣体力）
-        </el-text>
-      </div>
-      <!--
-        批次 66（契约 §2.2）：主持人「开始战役」入口，就在换章落位旁边。
-        为什么需要它：没打过仗的战役（没有战斗可结算先手）永远停在「行动顺序未排」的
-        兜底状态（待办 D85）；这个按钮让主持人**不建战斗**也能把全场顺序排出来。
-        批次 124（契约 §117）：按钮改名为「开始战役」，并且**只在还没有行动顺序时可点**——
-        顺序一旦排出就禁用（之后的行动轮换走「结束回合」），不再「可重复点、每次重算覆盖」。
-      -->
-      <div class="host-tools">
-        <el-button
-          type="primary"
-          plain
-          :loading="startCampaignActing"
-          :disabled="!!startCampaignBlockedReason"
-          data-testid="board-start-campaign"
-          @click="startCampaign"
-        >
-          开始战役
-        </el-button>
-        <el-text
-          v-if="startCampaignBlockedReason"
-          size="small"
-          type="info"
-          data-testid="board-start-campaign-note"
-        >
-          {{ startCampaignBlockedReason }}
-        </el-text>
-        <el-text v-else size="small" type="info" data-testid="board-start-campaign-note">
-          按敏捷 → 力量 → 体质 → 魅力 → 精神排出全场行动顺序（战役开始后按行动顺序轮流行动）
-        </el-text>
-      </div>
-      <!--
-        批次 153（契约 §144.7 / 用户第 5 条）：视野共享面板要能**展开 / 收起**——
-        原来是一张常驻页签，NPC 多时把主持区撑得很长。现在标题行带折叠按钮，内容默认展开。
-      -->
-      <div class="host-section">
-        <div class="host-section-head">
-          <el-text strong>视野共享</el-text>
-          <!--
-            批次 161（契约 §151 R4 / D176 拍板 3B）：店家的「雾预览」开关。
-            打开后后端按玩家口径算掩码——让店家自己确认「玩家看到的是什么」。
-          -->
-          <el-switch
-            v-model="fogPreviewOn"
-            size="small"
-            active-text="雾预览"
-            data-testid="board-host-fog-preview"
-            @change="onFogPreviewChange"
-          />
-          <el-tag
-            v-if="fogPreviewOn"
-            size="small"
-            type="warning"
-            data-testid="board-host-fog-preview-badge"
-          >
-            预览玩家视角
-          </el-tag>
-          <el-button
-            link
-            type="primary"
-            data-testid="board-host-vision-toggle"
-            @click="visionPanelOpen = !visionPanelOpen"
-          >
-            {{ visionPanelOpen ? '收起' : '展开' }}
-          </el-button>
-        </div>
-        <div v-show="visionPanelOpen" data-testid="board-host-vision">
-            <el-text size="small" type="info">
-              打开后，玩家能看到这个 NPC 视野内的格子；玩家之间默认共享各自全部角色的视野。
-            </el-text>
-            <el-empty
-              v-if="visionShareRows.length === 0"
-              description="本战役还没有 NPC 或固定物建筑"
-              :image-size="60"
-            />
-            <div v-for="row in visionShareRows" :key="row.campaignCharacterId" class="host-tools">
-              <span>{{ row.characterName }}</span>
-              <el-tag size="small" :type="row.characterKind === 'FIXED_BUILDING' ? 'info' : 'warning'">
-                {{ row.characterKind === 'FIXED_BUILDING' ? '固定物建筑' : 'NPC' }} · 视野 {{ row.visionRange }}
-              </el-tag>
-              <el-switch
-                :model-value="row.shared"
-                :loading="visionShareBusy === row.campaignCharacterId"
-                :data-testid="'board-vision-share-' + row.campaignCharacterId"
-                @change="onVisionShareChange(row, $event)"
-              />
-            </div>
-        </div>
-      </div>
-    </el-card>
 
     <!-- ---------------- 中间画布 + 右侧行动面板 ---------------- -->
     <div v-if="board && hasMap" class="board-grid">
@@ -6338,21 +6032,6 @@ function exitV2Desktop(): void {
       -->
       <el-card ref="canvasCardRef" class="canvas-card" data-testid="board-canvas-card" :data-chapter-no="boardChapterNo ?? ''">
         <!-- 新版：地图名 / 尺寸 / 角色数已在顶部条的「地图」格里，这里不再重复一行 -->
-        <template v-if="!isV2Desktop" #header>
-          <div class="card-head">
-            <span>{{ board.mapName ?? '地图' }}</span>
-            <el-text size="small" type="info">
-              {{ dict.label('MAP_TYPE', board.mapType) || board.mapType || '' }}
-              · {{ rowCount }} × {{ colCount }}
-              <!--
-                批次 64：这里数的是**在当前这张图上**的角色，不是「本战役的角色总数」。
-                用户口径「角色在 N 章图上就不在 M 章图上」——若按总数显示，切到第二章会看到
-                「3 个角色」却一个棋子都没有，等于用文案否掉了规则。
-              -->
-              · 图上 {{ charactersOnMap.length }} / 共 {{ characters.length }} 个角色
-            </el-text>
-          </div>
-        </template>
 
         <!-- 3D 优先；?renderer=2d 或本机没有 WebGL2 → 回退 2D 等距图（批次 51 / §56.2） -->
         <CampaignBoard3D
@@ -6429,83 +6108,6 @@ function exitV2Desktop(): void {
 
       <!-- 右侧行动面板：按「当前行动者是否属于我」启用 -->
       <!-- ---------------- 底部行动记录（§54.4 GET /actions）——老版右列；新版挪进右侧两张短框 ---------------- -->
-      <el-card
-        v-if="board && !isV2Desktop"
-        v-loading="actionsLoading"
-        class="log-card"
-        data-testid="board-action-log-card"
-        :style="isWideLayout && logCardHeight ? { height: `${logCardHeight}px`, boxSizing: 'border-box' } : undefined"
-      >
-        <template #header>
-          <!--
-            批次 146（D150 需求 5 / 契约 §138.3）：行动记录**服务端**筛选。
-            为什么输入框与「生效条件」分开：刷新 / 行动后重拉也会调 `loadActions`，
-            若它读输入框，「改了但没点查询」的筛选会被一次后台刷新悄悄生效。
-          -->
-          <div class="card-head">
-            <span data-testid="board-action-log-title">行动记录</span>
-            <div class="card-head-right">
-              <el-text size="small" type="info" data-testid="board-action-count">{{ actionRows.length }} 条</el-text>
-              <el-button size="small" data-testid="board-dialogue-open" @click="openDialogueDialog">对话</el-button>
-              <el-button size="small" :loading="actionsLoading" data-testid="board-action-refresh" @click="loadActions">
-                刷新
-              </el-button>
-            </div>
-          </div>
-          <!--
-            筛选单独占一行：这张卡在窄栏里只有 320px 宽（`.board-grid` 右列），
-            四个控件与「条数 / 对话 / 刷新」挤同一行会把标题压成两三行、把列表挤没。
-          -->
-          <div class="log-filter" data-testid="board-action-filter">
-            <el-select
-              v-model="actionRoundFilter"
-              size="small"
-              clearable
-              class="log-filter-round"
-              placeholder="全部回合"
-              data-testid="board-action-round-filter"
-            >
-              <!-- 「全部回合」是显式选项（不只是 placeholder）：用户能主动选回全量，
-                   与「重置」同一语义。`null` = 不带 `roundNo` 参数。 -->
-              <el-option label="全部回合" :value="null" data-testid="board-action-round-all" />
-              <el-option v-for="no in roundFilterOptions" :key="no" :label="`第 ${no} 回合`" :value="no" />
-            </el-select>
-            <el-input
-              v-model="actionKeyword"
-              size="small"
-              clearable
-              class="log-filter-keyword"
-              placeholder="内容 / 角色模糊查询"
-              data-testid="board-action-keyword"
-              @keyup.enter="queryActions"
-            />
-            <el-button size="small" type="primary" :loading="actionsLoading" data-testid="board-action-query" @click="queryActions">
-              查询
-            </el-button>
-            <el-button size="small" :loading="actionsLoading" data-testid="board-action-reset" @click="resetActionQuery">
-              重置
-            </el-button>
-          </div>
-        </template>
-
-        <div v-if="actionRows.length > 0" class="log-list" data-testid="board-action-log">
-          <div v-for="row in actionRows" :key="row.actionId" class="log-item" data-testid="board-action-row">
-            <div class="log-head">
-              <el-tag size="small" :style="dict.color('CAMPAIGN_ACTION_TYPE', row.actionType) ? { backgroundColor: dict.color('CAMPAIGN_ACTION_TYPE', row.actionType), borderColor: dict.color('CAMPAIGN_ACTION_TYPE', row.actionType), color: '#fff' } : {}">
-                {{ row.typeLabel }}
-              </el-tag>
-              <span class="log-actor">{{ row.actorLabel }}</span>
-              <el-text v-if="row.targetLabel !== '—'" size="small" type="info">→ {{ row.targetLabel }}</el-text>
-              <el-text size="small" type="info">第 {{ row.roundNo ?? '—' }} 回合</el-text>
-              <el-text size="small" type="info" class="log-time">{{ row.timeLabel }}</el-text>
-            </div>
-            <div v-if="row.actionType === 'SAY'" class="log-say" data-testid="board-action-say">「{{ row.sayText ?? '' }}」</div>
-            <el-text v-else-if="row.detailLabel" size="small" class="log-detail">{{ row.detailLabel }}</el-text>
-            <el-text v-if="row.moveLabel" size="small" type="info" class="log-detail">{{ row.moveLabel }}</el-text>
-          </div>
-        </div>
-        <el-empty v-else :description="actionLogEmptyText" data-testid="board-action-log-empty" />
-      </el-card>
 
       <!--
         行动面板（新版桌面改造成「桌面底部总面板」的主体，用户第 2 条）：
@@ -6517,103 +6119,6 @@ function exitV2Desktop(): void {
           新版：卡片头整块不渲染（图 9.PNG 的底部只有一条功能条，没有标题栏）。
           「当前行动者 + 体力」移到条上方的一行里（见 `v2-dock-strip-meta`），老版头部逐字不动。
         -->
-        <template v-if="!isV2Desktop" #header>
-          <div class="card-head">
-            <!-- 新版：底部总面板的头部只留「当前行动者 + 体力 + 收起」，标题与「查看角色」移到工具栏行（见下） -->
-            <div v-if="!isV2Desktop" class="card-head-left">
-              <span data-testid="board-panel-title">
-                {{ panelTitleText }}
-                <el-tag v-if="isMyTurn" type="success" effect="dark" size="small" class="inline-tag" data-testid="board-panel-my-turn">
-                  轮到你了
-                </el-tag>
-              </span>
-              <!--
-                2026-11-24 用户反馈：店家切换查看角色的入口从「状态」页内部搬到面板标题栏；
-                一次选择同时驱动「背包 / 状态 / 装备」三个页签（此前只影响状态页）。
-                玩家模式**没有**这个下拉（固定自己的卡）。
-              -->
-              <div
-                v-if="!isPlayerMode && characters.length > 0"
-                class="role-picker"
-                data-testid="board-panel-role-picker"
-              >
-                <span class="role-picker-label">查看角色</span>
-                <el-select
-                  v-model="viewRoleSelection"
-                  size="small"
-                  class="role-picker-select"
-                  placeholder="选择本战役角色（在用）"
-                  data-testid="board-panel-role-select"
-                  @change="onViewRolePicked"
-                >
-                  <el-option
-                    v-for="row in characters"
-                    :key="row.campaignCharacterId"
-                    :label="row.characterName ?? row.characterId"
-                    :value="row.campaignCharacterId"
-                  />
-                </el-select>
-              </div>
-            </div>
-            <div class="card-head-right">
-              <!-- 新版：查看角色 / 体力条 / 页签先在底部总面板的工具栏行渲染（这里只留体力数值芯片） -->
-              <el-text v-if="panelCharacter.name" size="small" type="info" data-testid="board-panel-actor">{{ panelCharacter.name }}</el-text>
-              <!--
-                批次 56（契约 §60.1 第 4 条）：体力数值从最右侧移到**行动面板头部**，含「当前 / 上限」。
-                `board-stamina` 仍只放**当前值**（既有 e2e / 冒烟按它比对数字，别把这里改成 "x / y"）；
-                上限走新 testid `board-stamina-max`，整块另有 `board-stamina-chip` 便于定位。
-                窄屏：外层 flex-wrap + 本块 nowrap，数字不会被拆行（用户第 3 条：不能换行错位）。
-              -->
-              <span class="stamina-chip" data-testid="board-stamina-chip">
-                <span class="stamina-chip-label">体力</span>
-                <span class="stamina-chip-value" data-testid="board-stamina">{{ staminaDisplay.current === null ? '—' : staminaDisplay.current }}</span>
-                <span class="stamina-chip-sep">/</span>
-                <span class="stamina-chip-max" data-testid="board-stamina-max">{{ staminaDisplay.max === null ? '—' : staminaDisplay.max }}</span>
-              </span>
-            </div>
-          </div>
-        </template>
-
-        <!--
-          提示条：新版移进浮窗（图 9 的底部只有一条功能条，常驻提示会把它顶高）；
-          老版仍在卡片正文顶部，逐字不动。
-        -->
-        <!-- 「轮到我」的强提示：玩家最容易漏看的就是这一条，所以单独一条 success 条 -->
-        <el-alert
-          v-if="isMyTurn && !isV2Desktop"
-          title="轮到你了：下方选「移动 / 使用物品 / 使用技能 / 对话」执行行动（本回合可做多个动作），做完点「结束回合」交给下一位。"
-          type="success"
-          :closable="false"
-          show-icon
-          class="alert"
-          data-testid="board-my-turn-alert"
-        />
-        <!-- 契约 §75.4 第 2 条：鬼魂态只可结束回合——提示条常驻，别让五个灰按钮无解释 -->
-        <el-alert
-          v-if="ghostActor && !isV2Desktop"
-          :title="GHOST_ONLY_END_TURN_HINT"
-          type="warning"
-          :closable="false"
-          show-icon
-          class="alert"
-          data-testid="board-ghost-only-end-turn"
-        />
-        <el-alert
-          v-if="panelBlockedReason && !isV2Desktop"
-          :title="panelBlockedReason"
-          type="info"
-          :closable="false"
-          class="alert"
-          data-testid="board-panel-blocked"
-        />
-        <el-alert
-          v-if="exploreHint && !isV2Desktop"
-          :title="exploreHint"
-          type="info"
-          :closable="false"
-          class="alert"
-          data-testid="board-panel-explore-hint"
-        />
         <el-alert v-if="panelError" :title="panelError" type="error" :closable="false" class="alert" data-testid="board-panel-error" />
         <el-alert v-if="panelHint" :title="panelHint" type="success" :closable="false" class="alert" data-testid="board-panel-hint" />
         <el-alert v-if="staminaNote" :title="staminaNote" type="warning" :closable="false" class="alert" data-testid="board-stamina-note" />
@@ -7382,12 +6887,6 @@ function exitV2Desktop(): void {
           </el-tab-pane>
         </el-tabs>
 
-        <!-- 角色状态（抽出成组件：两版共用同一份列定义，各自选 testid 前缀） -->
-        <CampaignCharacterRoster
-          v-if="!isV2Desktop"
-          testid="board-roster"
-          :rows="visibleCharacterRows"
-        />
         </div>
       </el-card>
     </div>

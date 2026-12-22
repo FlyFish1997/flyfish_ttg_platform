@@ -1021,7 +1021,7 @@ watch(
         <div class="card-header">
           <span>{{ campaign?.campaignName ?? '战役详情' }}<el-text size="small" type="info" class="title-hint">（管理：成员 / 场次 / 出勤）</el-text></span>
           <div class="actions">
-            <el-button data-testid="back-to-campaign-board" @click="router.push(`/campaigns/${campaignId}`)">
+            <el-button data-testid="back-to-campaign-board" @click="router.push(`/campaigns/${campaignId}/desktop`)">
               返回战役桌面
             </el-button>
             <el-button @click="router.push('/campaigns')">返回战役列表</el-button>

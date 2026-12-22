@@ -194,26 +194,12 @@ const routes: RouteRecordRaw[] = [
         component: () => import('../views/campaign/shop/CampaignHistoryView.vue'),
         meta: { shopOnly: true }
       },
-      /**
-       * 战役桌面（契约 **§54.10**）：`/campaigns/:id` 从「详情」改成**桌面**——
-       * 当前回合行动者所在地图（批次 85 起默认；找不到回退当前进度章节）+ 全部角色 +
-       * 回合条 + 行动面板 + 行动记录。
-       *
-       * 原详情（成员 / 场次 / 出勤 / 结束取消）**原样**迁到 `:campaignId/manage`（下面那条），
-       * 一处代码都没删——只是换了地址，并把「桌面」插在前面成为详情页的默认落点。
-       */
+      /** 老版桌面地址：不再渲染旧桌面，统一重定向到新版桌面。 */
       {
         path: 'campaigns/:campaignId',
-        name: 'campaign-board',
-        component: () => import('../views/campaign/CampaignWorkbenchView.vue'),
-        props: true,
-        meta: { shopOnly: true }
+        redirect: (to) => ({ path: `/campaigns/${to.params.campaignId}/desktop`, query: to.query, hash: to.hash })
       },
-      /**
-       * **新版战役桌面**（用户 2026-12-12）：与老桌面 `campaigns/:campaignId` **并列**存在，
-       * 各自独立入口（老版入口一个都没删）。用户口径第 7 条：新版不覆盖老版，
-       * 待用户对比满意后再考虑下线老版。
-       */
+      /** 战役桌面（唯一入口）：/campaigns/:campaignId/desktop。 */
       {
         path: 'campaigns/:campaignId/desktop',
         name: 'campaign-board-v2',
@@ -281,24 +267,12 @@ const routes: RouteRecordRaw[] = [
         name: 'my-campaign-history',
         component: () => import('../views/campaign/MyCampaignHistoryView.vue')
       },
-      /**
-       * **玩家侧的战役桌面**（契约 **§54.10**）：同一个 `CampaignWorkbenchView`，
-       * 由页面按**路由名**切换成玩家模式——右侧行动面板只在自己的角色轮到行动时可用，
-       * 管理区（成员 / 场次 / 托管）入口不出现。
-       *
-       * 静态段 `my-campaigns/history` 必须排在它前面（上面那条），否则 `/my-campaigns/history`
-       * 会落进 `:campaignId`。
-       */
+      /** 老版玩家桌面地址：不再渲染旧桌面，统一重定向到新版玩家桌面。 */
       {
         path: 'my-campaigns/:campaignId',
-        name: 'my-campaign-board',
-        component: () => import('../views/campaign/CampaignWorkbenchView.vue'),
-        props: true
+        redirect: (to) => ({ path: `/my-campaigns/${to.params.campaignId}/desktop`, query: to.query, hash: to.hash })
       },
-      /**
-       * **玩家侧新版战役桌面**（用户 2026-12-12 第 7 条）：与 `my-campaigns/:campaignId` 并列。
-       * 静态段 `my-campaigns/history` 已排在前面，不会被参数段吞掉。
-       */
+      /** 玩家侧战役桌面（唯一入口）：/my-campaigns/:campaignId/desktop。 */
       {
         path: 'my-campaigns/:campaignId/desktop',
         name: 'my-campaign-board-v2',

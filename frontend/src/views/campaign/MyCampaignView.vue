@@ -47,13 +47,8 @@ function openDetail(row: JoinedCampaignView): void {
   detailVisible.value = true
 }
 
-/** 玩家侧战役桌面（§54.10）：只显示自己的卡、轮到自己时才能操作。 */
+/** 玩家侧战役桌面：老版已下线，统一进入新版桌面。 */
 function openBoard(row: JoinedCampaignView): void {
-  void router.push(`/my-campaigns/${row.campaignId}`)
-}
-
-/** 用户 2026-12-12 第 7 条：新版桌面与老版桌面各自独立入口、并列展示；新版不覆盖老版。 */
-function openDesktopV2(row: JoinedCampaignView): void {
   void router.push(`/my-campaigns/${row.campaignId}/desktop`)
 }
 
@@ -248,12 +243,8 @@ onMounted(() => {
         <el-table-column label="操作" width="330" fixed="right">
           <template #default="{ row }">
             <!-- 批次 49（契约 §54.10）：玩家侧的**战役桌面**——地图 + 回合 + 轮到自己时才能操作 -->
-            <el-button link type="primary" data-testid="my-campaign-board" @click.stop="openBoard(row)">
-              战役桌面
-            </el-button>
+            <el-button link type="primary" data-testid="my-campaign-board" @click.stop="openBoard(row)">进入桌面</el-button>
             <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-            <!-- 用户 2026-12-12 第 7 条：新版桌面与老版桌面各自独立入口、并列展示；新版不覆盖老版。 -->
-            <el-button link type="primary" data-testid="my-campaign-desktop-v2-button" @click="openDesktopV2(row)">新版桌面</el-button>
             <el-button
               link
               type="primary"

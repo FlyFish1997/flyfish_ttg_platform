@@ -503,8 +503,8 @@ async function openDemoCampaignDetail() {
   await page.waitForSelector('.el-table__row', { timeout: 15000 })
   const row = page.locator('.el-table__row').filter({ hasText: '迷雾灯塔' }).first()
   await row.waitFor({ state: 'visible', timeout: 15000 })
-  await row.locator('button', { hasText: '详情' }).first().click()
-  await page.waitForURL(/\/campaigns\/[^/]+$/, { timeout: 15000 })
+  await row.locator('button', { hasText: '管理' }).first().click()
+  await page.waitForURL(/\/campaigns\/[^/]+\/manage$/, { timeout: 15000 })
   await page.waitForSelector('[data-testid="enter-campaign-characters"]', { timeout: 15000 })
   return new URL(page.url()).pathname.split('/')[2]
 }
@@ -528,8 +528,8 @@ async function createCampaign(campaignName) {
   await dialog.getByRole('button', { name: '创建' }).click()
   await waitForRowText(page, campaignName)
   const row = page.locator('.el-table__row').filter({ hasText: campaignName }).first()
-  await row.locator('button', { hasText: '详情' }).first().click()
-  await page.waitForURL(/\/campaigns\/[^/]+$/, { timeout: 15000 })
+  await row.locator('button', { hasText: '管理' }).first().click()
+  await page.waitForURL(/\/campaigns\/[^/]+\/manage$/, { timeout: 15000 })
   await page.waitForSelector('[data-testid="enter-campaign-characters"]', { timeout: 15000 })
   return new URL(page.url()).pathname.split('/')[2]
 }
@@ -6428,11 +6428,12 @@ await check(
       )
 
       // 战役桌面：地图工具条 / 角色状态表 / 弹窗三处都不该再有「站位」
-      await playerPage.goto(`${BASE}/my-campaigns/${inCampaign.campaignId}`, {
+      await playerPage.goto(`${BASE}/my-campaigns/${inCampaign.campaignId}/desktop`, {
         waitUntil: 'domcontentloaded'
       })
       await playerPage.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
-      const rosterTable = playerPage.locator('[data-testid="board-roster-table"]')
+      await playerPage.locator('[data-testid="v2-roster-toggle"]').click()
+      const rosterTable = playerPage.locator('[data-testid="v2-roster-table"]')
       await rosterTable.waitFor({ state: 'visible', timeout: 15000 })
       must(
         (await playerPage.locator('[data-testid="board-open-position"]').count()) === 0,
@@ -6456,7 +6457,9 @@ await check(
 
       // 批次 112（契约 §104 / 业务规则 §56）：未结算行动顺序时，**玩家面板整块禁用**
       // 「按行动规则，非角色回合时角色不可行动」——未排时没有任何角色处于回合，必须先由主持人结算。
-      const panelBlocked = playerPage.locator('[data-testid="board-panel-blocked"]')
+      await playerPage.locator('[data-testid="v2-dock-tab-action"]').click()
+      await playerPage.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
+      const panelBlocked = playerPage.locator('[data-testid="v2-panel-blocked"]')
       await panelBlocked.waitFor({ state: 'visible', timeout: 15000 })
       const blockedText = (await panelBlocked.innerText()).trim()
       must(
@@ -13863,13 +13866,13 @@ async function b49Board(campaignId) {
   return resp.body.data
 }
 
-/** 从战役列表点「详情」进演示战役的**桌面**（`/campaigns/{id}`），返回 campaignId。 */
+/** 从战役列表点「进入桌面」进演示战役的新版桌面（`/campaigns/{id}/desktop`），返回 campaignId。 */
 async function b49OpenDemoBoard() {
   await page.goto(`${BASE}/campaigns`, { waitUntil: 'domcontentloaded' })
   const row = page.locator('.el-table__row').filter({ hasText: B48_DEMO_CAMPAIGN_NAME }).first()
   await row.waitFor({ state: 'visible', timeout: 15000 })
-  await row.locator('button', { hasText: '详情' }).first().click()
-  await page.waitForURL(/\/campaigns\/[^/]+$/, { timeout: 15000 })
+  await row.locator('button', { hasText: '进入桌面' }).first().click()
+  await page.waitForURL(/\/campaigns\/[^/]+\/desktop$/, { timeout: 15000 })
   await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
   return new URL(page.url()).pathname.split('/')[2]
 }
@@ -13950,7 +13953,7 @@ await check('批次51：战役桌面 3D 渲染——/campaigns/{id} 出 3D canva
   const boardView = await b49Board(b49CampaignId)
 
   // ① 顶部条：战役名来自聚合响应（不是前端猜的）
-  const shownName = (await page.locator('[data-testid="board-campaign-name"]').innerText()).trim()
+  const shownName = (await page.locator('[data-testid="v2-campaign-name"]').innerText()).trim()
   must(shownName.includes(B48_DEMO_CAMPAIGN_NAME), `桌面顶部应显示战役名「${B48_DEMO_CAMPAIGN_NAME}」：实际「${shownName}」`)
 
   // ② 地图：这一章必须有图，否则桌面走的是「这一节还没有地图」空态（§54.10 末条）
@@ -14450,7 +14453,7 @@ await check('批次63返工：演示库自带验收数据 —— 1 NPC + 2 玩�
     return el && Number(el.getAttribute('data-token-count') ?? 0) === 3
   }, null, { timeout: 25000 })
   must(
-    (await page.locator('[data-testid="board-progress-chapter"]').innerText()).includes('第一章'),
+    (await page.locator('[data-testid="v2-progress-chapter"]').innerText()).includes('第一章'),
     '桌面顶部应显示进度章节 = 第一章'
   )
 
@@ -14566,7 +14569,7 @@ async function b85WaitMapSource(expected, label, timeout = 20000) {
   // Playwright 会先等默认 30s，超时信息反而比这里更差）
   const read = () =>
     page
-      .evaluate(() => document.querySelector('[data-testid="board-map-source"]')?.getAttribute('data-map-source') ?? null)
+      .evaluate(() => document.querySelector('[data-testid="v2-map-source"]')?.getAttribute('data-map-source') ?? null)
       .catch(() => null)
   const deadline = Date.now() + timeout
   let last = null
@@ -14584,7 +14587,7 @@ async function b85WaitMapSource(expected, label, timeout = 20000) {
 
 /** 批次 85：读 `board-map-source` 的可见文案（空白归一；元素不存在返回空串）。 */
 async function b85MapSourceText() {
-  return ((await page.locator('[data-testid="board-map-source"]').innerText().catch(() => '')) ?? '')
+  return ((await page.locator('[data-testid="v2-map-source"]').innerText().catch(() => '')) ?? '')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -14639,7 +14642,7 @@ await check('批次64：桌面章节下拉 = 默认项「跟随行动者」+ 第
   // ---------- ② 界面：打开桌面 → 读下拉选项（批次 85 起首项是「跟随行动者」）----------
   await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
-  const select = page.locator('[data-testid="board-chapter-select"]')
+  const select = page.locator('[data-testid="v2-chapter-select"]')
   await select.waitFor({ state: 'visible', timeout: 20000 })
   const optionTexts = await selectOptionTexts(page, select)
   must(
@@ -14682,11 +14685,14 @@ await check('批次64：桌面章节下拉 = 默认项「跟随行动者」+ 第
     (await page.locator('[data-testid="board-chapter-empty"]').count()) === 0,
     '第 1 章有地图，不该显示「这一章还没有地图」空态'
   )
-  // 地图名真的跟着章走了（不只是属性对了）：画布卡片标题 = 第一章地图名
-  const canvasCardText = await page.locator('[data-testid="board-canvas-card"]').innerText()
+  // 地图真的跟着章走了（不只是属性对了）：新版顶部章节下拉显示第一章名称，
+  // 接口 chapterNo=1 的 mapName 同步为第一章地图（旧版画布卡片标题已随旧桌面删除）。
+  const selectedChapterText = (await page.locator('[data-testid="v2-chapter-select"]').innerText()) ?? ''
+  const chapterOneBoard = await b64Board(campaignId, 1)
   must(
-    canvasCardText.includes('验收·第一章地图'),
-    `画布应展示第 1 章的地图名「验收·第一章地图」：实际「${canvasCardText.slice(0, 120)}」`
+    selectedChapterText.includes('第 1 章') && selectedChapterText.includes('验收·第一章·渡口')
+      && chapterOneBoard.mapName === '验收·第一章地图',
+    `切到第 1 章后下拉应显示「第 1 章 · 验收·第一章·渡口」且接口地图名应为「验收·第一章地图」：下拉「${selectedChapterText.slice(0, 120)}」/ 接口 ${JSON.stringify(chapterOneBoard.mapName)}`
   )
 
   const errs = pageErrors.slice(before)
@@ -14699,7 +14705,7 @@ await check('批次64：桌面「刷新」带当前 chapterNo 重新拉 /board�
   const before = pageErrors.length
 
   // 承接第 93 条：此时仍在「验收·三章战役」桌面、看的是第 1 章
-  const select = page.locator('[data-testid="board-chapter-select"]')
+  const select = page.locator('[data-testid="v2-chapter-select"]')
   await select.waitFor({ state: 'visible', timeout: 20000 })
   must(
     (await b64ChapterNoFromDom()) === '1',
@@ -14717,7 +14723,7 @@ await check('批次64：桌面「刷新」带当前 chapterNo 重新拉 /board�
     },
     { timeout: 20000 }
   )
-  await page.locator('[data-testid="board-refresh"]').click()
+  await page.locator('[data-testid="v2-board-refresh"]').click()
   const resp = await waitBoard
   must(resp.status() === 200, `刷新应重新拉 /board 且成功：HTTP ${resp.status()}`)
   // 刷新**不得丢掉当前章节选择**（这正是"不整页 reload"的判据）
@@ -14866,7 +14872,7 @@ await check('批次64：主持人「推进章节」不结束场次把进度推�
   // ---------- ③ 桌面「立刻」跟着变：下拉多出一项、默认展示新章地图 ----------
   await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
-  const boardSelect = page.locator('[data-testid="board-chapter-select"]')
+  const boardSelect = page.locator('[data-testid="v2-chapter-select"]')
   await boardSelect.waitFor({ state: 'visible', timeout: 20000 })
   await b64WaitChapterNo(nextNo)
   must(
@@ -14946,14 +14952,17 @@ async function b65ShopNpcChapter(campaignId, progressNo) {
 
 /** 打开验收战役桌面并**切到指定章**（等待 `data-chapter-no` 变成目标，不靠固定 sleep）。 */
 async function b65OpenBoardAtChapter(campaignId, chapterNo) {
-  await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+  await page.goto(`${BASE}/campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
-  const select = page.locator('[data-testid="board-chapter-select"]')
+  const select = page.locator('[data-testid="v2-chapter-select"]')
   await select.waitFor({ state: 'visible', timeout: 20000 })
   if ((await b64ChapterNoFromDom()) !== String(chapterNo)) {
     await pickSelectByText(page, select, `第 ${chapterNo} 章`)
     await b64WaitChapterNo(chapterNo)
   }
+  // 新版桌面的行动按钮在底部总面板浮窗里：先展开「行动」浮窗。
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
   return select
 }
 
@@ -15036,7 +15045,7 @@ await check('批次65+113：无战斗、行动顺序未排时六类动作按钮�
   must(!!target, '验收数据里应能找到已放位的店家 NPC（冒烟库不干净时请 -Smoke -Reset 重建）')
   await b65OpenBoardAtChapter(campaignId, target.chapterNo)
 
-  const blocked = page.locator('[data-testid="board-panel-blocked"]')
+  const blocked = page.locator('[data-testid="v2-panel-blocked"]')
   await blocked.waitFor({ state: 'visible', timeout: 20000 })
   must(
     (((await blocked.innerText()) ?? '').replace(/\s+/g, ' ').trim()).includes('战役还没有开始'),
@@ -15055,7 +15064,7 @@ await check('批次65+113：无战斗、行动顺序未排时六类动作按钮�
     must(await button.isDisabled(), '行动顺序未排时「' + label + '」必须禁用（契约 §105：NPC 侧也按规则限制）')
   }
   // 状态 / 背包 / 装备是只读绑定：未排时仍有默认卡可看（但不是行动者）
-  const panelActorText = ((await page.locator('[data-testid="board-panel-actor"]').innerText().catch(() => '')) ?? '')
+  const panelActorText = ((await page.locator('[data-testid="v2-dock-actor"]').innerText().catch(() => '')) ?? '')
     .replace(/\s+/g, ' ')
     .trim()
   must(panelActorText.length > 0, '只读绑定应有默认卡（桌面不该整块空白）')
@@ -15075,7 +15084,7 @@ await check('批次65+113：无战斗面板说明陈述实际行为，未排时�
   must(!!target, '验收数据里应能找到已放位的店家 NPC（冒烟库不干净时请 -Smoke -Reset 重建）')
   await b65OpenBoardAtChapter(campaignId, target.chapterNo)
 
-  const hint = page.locator('[data-testid="board-panel-explore-hint"]')
+  const hint = page.locator('[data-testid="v2-panel-explore-hint"]')
   await hint.waitFor({ state: 'visible', timeout: 20000 })
   const hintText = ((await hint.innerText()) ?? '').replace(/\s+/g, ' ').trim()
   // 战斗已整体删除（2026-12-05 用户裁定）：面板说明不再提「战斗」，只陈述战役层实际行为。
@@ -15118,13 +15127,16 @@ await check('批次65+113：行动顺序未排时「换章落位」禁用并说�
   must(!!target, '验收数据里应能找到已放位的店家 NPC（冒烟库不干净时请 -Smoke -Reset 重建）')
 
   await b65OpenBoardAtChapter(campaignId, target.chapterNo)
-  const transferButton = page.locator('[data-testid="board-transfer-chapter"]')
+  const hostRestore = page.locator('[data-testid="v2-host-restore"]')
+  if (await hostRestore.isVisible().catch(() => false)) await hostRestore.click()
+  await page.locator('[data-testid="v2-host-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  const transferButton = page.locator('[data-testid="v2-host-action-transfer"]')
   await transferButton.waitFor({ state: 'visible', timeout: 20000 })
   must(
     await transferButton.isDisabled(),
     '行动顺序未排时「换章落位」必须禁用（换章作用于当前行动者；批次 113 起没有回落兜底）'
   )
-  const blockedNote = page.locator('[data-testid="board-transfer-chapter-blocked"]')
+  const blockedNote = page.locator('[data-testid="v2-host-hint-transfer"]')
   await blockedNote.waitFor({ state: 'visible', timeout: 15000 })
   const noteText = ((await blockedNote.innerText()) ?? '').replace(/\s+/g, ' ').trim()
   must(
@@ -15155,9 +15167,12 @@ await check(
     const campaignId = await b64AcceptanceCampaignId()
     const progressNo = b85ProgressChapterNo(await b64Board(campaignId))
     await b65OpenBoardAtChapter(campaignId, progressNo)
+    const hostRestore153 = page.locator('[data-testid="v2-host-restore"]')
+    if (await hostRestore153.isVisible().catch(() => false)) await hostRestore153.click()
+    await page.locator('[data-testid="v2-host-panel"]').waitFor({ state: 'visible', timeout: 15000 })
 
     // ① 主持区「新角色落位」
-    const placeButton = page.locator('[data-testid="board-place-character"]')
+    const placeButton = page.locator('[data-testid="v2-host-action-place"]')
     await placeButton.waitFor({ state: 'visible', timeout: 20000 })
     must(
       (await placeButton.count()) === 1,
@@ -15165,9 +15180,9 @@ await check(
     )
 
     // ② 视野共享展开 / 收起
-    const visionToggle = page.locator('[data-testid="board-host-vision-toggle"]')
+    const visionToggle = page.locator('[data-testid="v2-host-vision-toggle"]')
     await visionToggle.waitFor({ state: 'visible', timeout: 15000 })
-    const visionContent = page.locator('[data-testid="board-host-vision"]')
+    const visionContent = page.locator('[data-testid="v2-host-vision"]')
     await visionContent.waitFor({ state: 'visible', timeout: 15000 })
     await visionToggle.click()
     await visionContent.waitFor({ state: 'hidden', timeout: 15000 })
@@ -15176,6 +15191,9 @@ await check(
     await visionContent.waitFor({ state: 'visible', timeout: 15000 })
 
     // ③ 侧边栏同时只展开一个大类
+    // 新版战役桌面是全屏页（不渲染侧栏）：先回到普通页面再验侧栏唯一展开。
+    await page.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="app-menu"]').waitFor({ state: 'visible', timeout: 15000 })
     const titles = page.locator('[data-testid="app-menu"] .el-sub-menu__title')
     must((await titles.count()) >= 2, '侧栏应至少有两个大类：实际 ' + (await titles.count()))
     await titles.nth(0).click()
@@ -15283,14 +15301,21 @@ await check(
     )
 
     // ⑥ 真浏览器：进移动模式 → 点入口格 (1,1) → 出现路径确认条（修复前是「没有可通行的路径」toast）
-    await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+    await page.goto(`${BASE}/campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
     const threeCanvas = page.locator('[data-testid="campaign-board-3d"]')
     await threeCanvas.waitFor({ state: 'visible', timeout: 25000 })
     const centers = await b79Wait3dCellCenters(threeCanvas, rows, cols)
+    await page.locator('[data-testid="v2-dock-tab-action"]').click()
+    await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
     await page.locator('[data-testid="board-move-button"]').click()
     await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+    // 浮窗会挡住画布格：先收起浮窗点格，再打开浮窗看路径确认条（模式状态保留）。
+    await page.locator('[data-testid="v2-dock-float-close"]').click()
+    await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'hidden', timeout: 10000 })
     await threeCanvas.click({ position: b79CellCenter(centers, cols, 1, 1) })
+    await page.locator('[data-testid="v2-dock-tab-action"]').click()
+    await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 10000 })
     const confirmBar = page.locator('[data-testid="board-path-confirm-bar"]')
     await confirmBar.waitFor({ state: 'visible', timeout: 15000 })
     const preview = ((await page.locator('[data-testid="board-path-preview"]').innerText()) ?? '')
@@ -15344,6 +15369,9 @@ await check(
     const before = pageErrors.length
 
     // ---------- ① 菜单两项（接口契约 §68.9：店家侧新增「技能」「天赋」）----------
+    // 新版桌面是全屏页（不渲染侧栏）：先回到普通页面再读店家菜单。
+    await page.goto(`${BASE}/scenarios`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="app-menu"]').waitFor({ state: 'visible', timeout: 15000 })
     const menuTexts = (await page.locator('.el-menu-item').allInnerTexts()).map((t) =>
       t.replace(/\s+/g, '').trim()
     )
@@ -17225,7 +17253,7 @@ await check(
       await b113MakeCurrent(campaignId, b75.ccGhost, 'B75 鬼魂')
 
       // ---------- ⑤ 真浏览器：3D 桌面换鬼魂立绘 + 鬼魂态只可结束回合 ----------
-      await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
+      await page.goto(`${BASE}/campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
       await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
 
       // 3D 画布可能因无 WebGL2 回退 2D：先两种都等，再按本条要求断言 3D（与 3D 立绘判据同一纪律）
@@ -17248,15 +17276,18 @@ await check(
       const portraitCount = Number((await canvas3d.getAttribute('data-portrait-count')) ?? 0)
       must(portraitCount > 0, `3D 画布上的立绘平面数应 > 0（鬼魂立绘也是立绘）：实际 ${portraitCount}`)
 
+      // 新版桌面的行动按钮与提示在新版行动浮窗里。
+      await page.locator('[data-testid="v2-dock-tab-action"]').click()
+      await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
       // 面板行动者 = 鬼魂：无战斗、未排行动顺序时回落到第一张我可操作且在图的卡（本条先建的就是鬼魂）
-      const panelActorText = ((await page.locator('[data-testid="board-panel-actor"]').innerText()) ?? '').trim()
+      const panelActorText = ((await page.locator('[data-testid="v2-dock-actor"]').innerText()) ?? '').trim()
       must(
         panelActorText === ghostName,
         `无战斗时面板行动者应回落到鬼魂 NPC（「${ghostName}」）：实际「${panelActorText}」`
       )
 
-      // 提示条常驻 + 文案（`data-testid="board-ghost-only-end-turn"`）
-      const ghostHint = page.locator('[data-testid="board-ghost-only-end-turn"]')
+      // 提示条常驻 + 文案（新版 `data-testid="v2-ghost-only-end-turn"`）
+      const ghostHint = page.locator('[data-testid="v2-ghost-only-end-turn"]')
       await ghostHint.waitFor({ state: 'visible', timeout: 20000 })
       must(
         ((await ghostHint.innerText()) ?? '').includes('本回合只能结束回合'),
@@ -17281,8 +17312,9 @@ await check(
 
       // 花名册 / 状态面板的「鬼魂」标签：花名册那一个随每行渲染，状态面板在「状态」页签里，
       // 两处共用同一 testid（契约不区分位置）。这里按花名册精确定位，避免和页签里的那个抢 first()。
+      await page.locator('[data-testid="v2-roster-toggle"]').click()
       const rosterGhostBadge = page.locator(
-        '[data-testid="board-roster"] [data-testid="board-ghost-badge"]'
+        '[data-testid="v2-roster"] [data-testid="board-ghost-badge"]'
       )
       await rosterGhostBadge.first().waitFor({ state: 'attached', timeout: 20000 })
       must(
@@ -17763,10 +17795,10 @@ await check(
     await b113MakeCurrent(campaignId, casterCc, 'B79-3D 施放者')
 
     // ---------- ② 默认 URL（不带 ?renderer=2d）→ 必须是 3D ----------
-    await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
-    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
-    const threeCanvas = page.locator('[data-testid="campaign-board-3d"]')
-    await threeCanvas.waitFor({ state: 'visible', timeout: 25000 })
+  await page.goto(`${BASE}/campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+  const threeCanvas = page.locator('[data-testid="campaign-board-3d"]')
+  await threeCanvas.waitFor({ state: 'visible', timeout: 25000 })
     const fallbackShown = await page
       .locator('[data-testid="board-3d-fallback"]')
       .isVisible()
@@ -17791,7 +17823,9 @@ await check(
     )
 
     // ---------- ④ 进入「使用物品」模式 ----------
-    const itemButton = page.locator('[data-testid="board-item-button"]')
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
+  const itemButton = page.locator('[data-testid="board-item-button"]')
     await itemButton.waitFor({ state: 'visible', timeout: 20000 })
     const itemSelect = page.locator('[data-testid="board-item-select"]')
     const targetSelect = page.locator('[data-testid="board-item-target"]')
@@ -17820,7 +17854,12 @@ await check(
 
     // ---------- ⑤ 真实指针事件点空格 (1,1) 的格心 ----------
     // 选空格而非 (0,1)：3D 的 `pickAt` 先试棋子，点棋子会走 `tokenClick` 而不是 `cellClick`。
+    // 浮窗会挡住目标格：先收起浮窗点格，再打开浮窗读取释放点回执。
+    await page.locator('[data-testid="v2-dock-float-close"]').click()
+    await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'hidden', timeout: 10000 })
     await threeCanvas.click({ position: center11 })
+    await page.locator('[data-testid="v2-dock-tab-action"]').click()
+    await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 10000 })
     await b79WaitText(releasePointText, '释放点：(1, 1)', '3D 画布真点击 (1,1) 格心应把该格设为释放点')
     await page.waitForFunction(
       () => {
@@ -18770,12 +18809,13 @@ await check(
  * 面板里的数字来自父层 `/board` 的异步加载，**调用方仍需等具体文本**（见 {@link b84WaitStateText}）。
  */
 async function b84OpenStatePanel(target, basePath, campaignId) {
-  await target.goto(`${BASE}${basePath}/${campaignId}`, { waitUntil: 'domcontentloaded' })
+  await target.goto(`${BASE}${basePath}/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
   await target.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
-  // 下方四页签（行动 / 背包 / 状态 / 装备）在 `/board` 加载完后才渲染 → 先等页签出现再点。
-  const stateTab = target.getByRole('tab', { name: '状态' })
+  // 新版桌面：点底部总面板的「状态」页签，展开浮窗后等状态面板出现。
+  const stateTab = target.locator('[data-testid="v2-dock-tab-state"]')
   await stateTab.waitFor({ state: 'visible', timeout: 20000 })
   await stateTab.click()
+  await target.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
   await target.locator('[data-testid="board-state-panel"]').waitFor({ state: 'visible', timeout: 15000 })
 }
 
@@ -19032,10 +19072,10 @@ await check(
     await b84OpenStatePanel(page, '/campaigns', b84a.campaignId)
     // 2026-11-24 用户反馈：「查看角色」入口在**面板标题栏**，不在状态页内部。
     must(
-      (await page.locator('[data-testid="board-state-panel"] [data-testid="board-panel-role-select"]').count()) === 0,
+      (await page.locator('[data-testid="board-state-panel"] [data-testid="v2-panel-role-select"]').count()) === 0,
       '「查看角色」下拉应已移出状态页内部（2026-11-24 用户反馈）'
     )
-    const roleSelect = page.locator('[data-testid="board-panel-role-select"]')
+    const roleSelect = page.locator('[data-testid="v2-panel-role-select"]')
     await roleSelect.waitFor({ state: 'visible', timeout: 15000 })
     const roleOptions = await selectOptionTexts(page, roleSelect)
     must(
@@ -19047,14 +19087,14 @@ await check(
     await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '3 / 10', '选 B 后力量应显示「3 / 10」')
     await b84WaitStateText(page, 'board-state-level', '1', '选 B 后等级应 1')
     // 2026-11-24 用户反馈：切换「查看角色」时背包 / 装备页签**同步切换**。
-    await page.getByRole('tab', { name: '背包' }).click()
+    await page.locator('[data-testid="v2-dock-tab-bag"]').click()
     await b35WaitText(
       page,
       page.locator('[data-testid="board-bag-summary"]'),
       (t) => t.includes(B84_NPC_B_NAME),
       '切换查看角色后「背包」页签应同步切到 B'
     )
-    await page.getByRole('tab', { name: '装备' }).click()
+    await page.locator('[data-testid="v2-dock-tab-equip"]').click()
     await b35WaitText(
       page,
       page.locator('[data-testid="board-equip-panel-summary"]'),
@@ -19062,10 +19102,10 @@ await check(
       '切换查看角色后「装备」页签应同步切到 B'
     )
     must(
-      await page.locator('[data-testid="board-panel-role-select"]').isVisible(),
+      await page.locator('[data-testid="v2-panel-role-select"]').isVisible(),
       '「查看角色」下拉在非状态页签也应可见（面板级入口，批次 129）'
     )
-    await page.getByRole('tab', { name: '状态' }).click()
+    await page.locator('[data-testid="v2-dock-tab-state"]').click()
     // 再选 A，并断言 A 的初始读数
     await pickSelectByText(page, roleSelect, B84_NPC_A_NAME)
     await b84WaitStateText(page, 'board-growth-attr-STRENGTH', '1 / 10', '选 A 后力量应显示「1 / 10」')
@@ -19410,7 +19450,7 @@ await check(
       // ---------- ④ 玩家在自己的战役桌面「状态」页：无下拉 → 升级 → 加点 ----------
       await b84OpenStatePanel(playerSession.page, '/my-campaigns', b84b.campaignId)
       must(
-        (await playerSession.page.locator('[data-testid="board-panel-role-select"]').count()) === 0,
+      (await playerSession.page.locator('[data-testid="v2-panel-role-select"]').count()) === 0,
         '玩家模式状态页**不得**有角色下拉（§81.6：固定自己的卡）'
       )
       // 力量「1 / 10」= 绑定的是玩家自己的卡；店家 NPC 是「3 / 10」（若绑错会在这里红）
@@ -19833,7 +19873,7 @@ async function b85ExpectBoardRequest(campaignId, expectChapterNo, label, action)
 /** 批次 85：点桌面「刷新」（跟随模式 / 手动模式的参数要求见 {@link b85ExpectBoardRequest}）。 */
 async function b85RefreshAndExpectBoard(campaignId, expectChapterNo, label) {
   return b85ExpectBoardRequest(campaignId, expectChapterNo, label, () =>
-    page.locator('[data-testid="board-refresh"]').click()
+    page.locator('[data-testid="v2-board-refresh"]').click()
   )
 }
 
@@ -19865,12 +19905,12 @@ async function b85AssertBoardShown(expect, label) {
     shownChapterNo === String(expect.chapterNo),
     `${label}：展示地图所在章节（data-chapter-no）应为 ${expect.chapterNo}：实际 ${JSON.stringify(shownChapterNo)}`
   )
-  const canvasText = ((await page.locator('[data-testid="board-canvas-card"]').innerText().catch(() => '')) ?? '')
+  const canvasText = ((await page.locator('[data-testid="v2-map-name"]').innerText().catch(() => '')) ?? '')
     .replace(/\s+/g, ' ')
     .trim()
   must(
     canvasText.includes(expect.mapName),
-    `${label}：画布卡片应展示地图「${expect.mapName}」：实际「${canvasText.slice(0, 160)}」`
+    `${label}：新版顶部应展示地图「${expect.mapName}」：实际「${canvasText.slice(0, 160)}」`
   )
 }
 
@@ -19979,7 +20019,7 @@ await check(
     // ---------- ④ 真浏览器：桌面显示第 1 章图 + 来源「跟随行动者（第 1 章）」----------
     await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
-    const select = page.locator('[data-testid="board-chapter-select"]')
+    const select = page.locator('[data-testid="v2-chapter-select"]')
     await select.waitFor({ state: 'visible', timeout: 20000 })
     await b85AssertBoardShown(
       { mapSource: 'ACTOR', sourceText: '地图跟随当前行动者', chapterNo: 1, mapName: B85A_MAP1_NAME },
@@ -20148,7 +20188,7 @@ await check(
     // ---------- ③ 真浏览器：来源「地图回退：当前进度章节」+ 显示第 2 章图 ----------
     await page.goto(`${BASE}/campaigns/${campaignId}`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
-    const select = page.locator('[data-testid="board-chapter-select"]')
+    const select = page.locator('[data-testid="v2-chapter-select"]')
     await select.waitFor({ state: 'visible', timeout: 20000 })
     await b85AssertBoardShown(
       { mapSource: 'ACTOR_FALLBACK', sourceText: '地图回退：当前进度章节', chapterNo: 2, mapName: B85B_MAP2_NAME },
@@ -20456,7 +20496,7 @@ await check(
       // 用户 2026-12-19：玩家不能自助放卡，由店家拉玩家的卡进战役
       const ccPlayer = await b31PlaceCard(page, campaignId, playerCardId, '店家拉玩家卡')
       await b84OpenStatePanel(page, '/campaigns', campaignId)
-      const roleSelect = page.locator('[data-testid="board-panel-role-select"]')
+      const roleSelect = page.locator('[data-testid="v2-panel-role-select"]')
       await roleSelect.waitFor({ state: 'visible', timeout: 20000 })
       const roleOptions = await selectOptionTexts(page, roleSelect)
       must(
@@ -20466,7 +20506,7 @@ await check(
       await pickSelectByText(page, roleSelect, B86A_PLAYER_CARD_NAME)
       await b86WaitPairText(page, 'board-state-action-point', 1, 1, '状态页选玩家卡后的行动点')
       // 2026-11-25 用户反馈：店家查看玩家卡时——① 背包不再报「角色卡不存在（40406）」；② 店家也有「技能 / 天赋」页签
-      await page.getByRole('tab', { name: '背包' }).click()
+      await page.locator('[data-testid="v2-dock-tab-bag"]').click()
       await b35WaitText(
         page,
         page.locator('[data-testid="board-bag-summary"]'),
@@ -20478,7 +20518,7 @@ await check(
         (await page.locator('[data-testid="board-bag-panel"] .el-alert').count()) === 0,
         '店家查看玩家卡背包不应显示错误条（旧实现报「角色卡不存在（40406）」）'
       )
-      const abilitiesTab = page.getByRole('tab', { name: '技能 / 天赋' })
+      const abilitiesTab = page.locator('[data-testid="v2-dock-tab-abilities"]')
       await abilitiesTab.waitFor({ state: 'visible', timeout: 10000 })
       await abilitiesTab.click()
       await page.locator('[data-testid="ability-panel"]').waitFor({ state: 'visible', timeout: 15000 })
@@ -20491,7 +20531,7 @@ await check(
         (await page.locator('[data-testid="ability-panel"]').innerText()).includes('技能槽'),
         '「技能 / 天赋」面板应正常渲染（技能槽）'
       )
-      await page.getByRole('tab', { name: '状态' }).click()
+      await page.locator('[data-testid="v2-dock-tab-state"]').click()
       const boardPlayer = await b84BoardRow(page, campaignId, ccPlayer)
       must(
         boardPlayer.level === 1 && boardPlayer.actionPoint === 1 && boardPlayer.actionPointCap === 1,
@@ -22725,9 +22765,10 @@ await check(
       )
 
       // ---------- ⑤ 战役桌面「管理物品 / 装备」→ 从仓库取货（带 campaignId 才成功） ----------
-      await playerPage.goto(`${BASE}/my-campaigns/${e2eCampaignId}`, { waitUntil: 'domcontentloaded' })
+      await playerPage.goto(`${BASE}/my-campaigns/${e2eCampaignId}/desktop`, { waitUntil: 'domcontentloaded' })
       await playerPage.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
-      await playerPage.getByRole('tab', { name: '背包' }).click()
+      await playerPage.locator('[data-testid="v2-dock-tab-bag"]').click()
+      await playerPage.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
       const manageBtn = playerPage.locator('[data-testid="board-manage-items"]')
       await manageBtn.waitFor({ state: 'visible', timeout: 15000 })
       await manageBtn.click()
@@ -22768,7 +22809,7 @@ await check(
       await manageDialog.waitFor({ state: 'hidden', timeout: 15000 })
 
       // ---------- ⑥ 战役桌面「技能 / 天赋」页签：刷新同步（战役内同一接口放行） ----------
-      await playerPage.getByRole('tab', { name: '技能 / 天赋' }).click()
+      await playerPage.locator('[data-testid="v2-dock-tab-abilities"]').click()
       const abilityPanel = playerPage.locator('[data-testid="ability-panel"]')
       await abilityPanel.waitFor({ state: 'visible', timeout: 15000 })
       await abilityPanel.locator('[data-testid="ability-refresh"]').click()
@@ -25146,9 +25187,9 @@ await check(
       )
 
       // ---------- ⑤ 界面：战役桌面「技能 / 天赋」页签 → 提示条 + 「解除授予」禁用 ----------
-      await playerPage.goto(BASE + '/my-campaigns/' + fresh.campaignId, { waitUntil: 'domcontentloaded' })
+      await playerPage.goto(BASE + '/my-campaigns/' + fresh.campaignId + '/desktop', { waitUntil: 'domcontentloaded' })
       await playerPage.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 20000 })
-      await playerPage.getByRole('tab', { name: '技能 / 天赋' }).click()
+      await playerPage.locator('[data-testid="v2-dock-tab-abilities"]').click()
       const abilityPanel = playerPage.locator('[data-testid="ability-panel"]')
       await abilityPanel.waitFor({ state: 'visible', timeout: 15000 })
       const revokeHint = abilityPanel.locator('[data-testid="ability-campaign-revoke-locked"]')
@@ -25474,8 +25515,10 @@ await check(
     )
 
     // 前端寻路：同样起点 → (1,1)，预览路径必须先绕到入口 (0,0)，不能 2 步直穿
-    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.goto(BASE + '/campaigns/' + campaignId + '/desktop?renderer=2d', { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    await page.locator('[data-testid="v2-dock-tab-action"]').click()
+    await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
     const moveButton122 = page.locator('[data-testid="board-move-button"]')
     await moveButton122.waitFor({ state: 'visible', timeout: 20000 })
     await moveButton122.click()
@@ -25579,8 +25622,10 @@ await check(
     await b113MakeCurrent(campaignId, ccId, 'B121 正邻优先移动者')
 
     // 真浏览器：移动模式 → 点 (1,1) → 预览 → 确认
-    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.goto(BASE + '/campaigns/' + campaignId + '/desktop?renderer=2d', { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    await page.locator('[data-testid="v2-dock-tab-action"]').click()
+    await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
     const moveButton = page.locator('[data-testid="board-move-button"]')
     await moveButton.waitFor({ state: 'visible', timeout: 20000 })
     must(await moveButton.isEnabled(), 'B121 正邻夹具：轮到自己时「移动」按钮应可用')
@@ -26002,15 +26047,20 @@ await check(
 
     // ---------- ⑤ 战役桌面「放置固定物建筑」→ 点地图格 → 棋子出现 ----------
     // 走 2D 渲染器点格（本仓库既有判据都用 `?renderer=2d` + 等距投影算坐标，3D 要 WebGL）。
-    await page.goto(`${BASE}/campaigns/${campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
-    await page.locator('[data-testid="board-fixed-place-toggle"]').waitFor({ state: 'visible', timeout: 25000 })
-    await page.locator('[data-testid="board-fixed-place-toggle"]').click()
-    await page.locator('[data-testid="board-fixed-place-select"]').waitFor({ state: 'visible', timeout: 15000 })
+    await page.goto(`${BASE}/campaigns/${campaignId}/desktop?renderer=2d`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    const fixedHostRestore = page.locator('[data-testid="v2-host-restore"]')
+    if (await fixedHostRestore.isVisible().catch(() => false)) await fixedHostRestore.click()
+    await page.locator('[data-testid="v2-host-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="v2-host-action-fixed-place"]').click()
+    await page.locator('[data-testid="v2-fixed-place-select"]').waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="v2-host-close"]').click()
     // 默认已经选中第一张（本战役只有这一张）；点 (0,0) 落位
     const geo154 = await b76Canvas2d(3, 3, 0)
     await geo154.canvas.click({ position: b76CellPoint(geo154, 0, 0) })
-    await page.locator('[data-testid="board-fixed-place-hint"]').waitFor({ state: 'visible', timeout: 25000 })
-    const placeHint = ((await page.locator('[data-testid="board-fixed-place-hint"]').innerText()) ?? '')
+    await page.locator('[data-testid="v2-host-restore"]').click()
+    await page.locator('[data-testid="v2-fixed-place-hint"]').waitFor({ state: 'visible', timeout: 25000 })
+    const placeHint = ((await page.locator('[data-testid="v2-fixed-place-hint"]').innerText()) ?? '')
     must(placeHint.includes('已放在'), `放置回执应说明已放在哪一格：实际「${placeHint}」`)
 
     // 放置之后桌面聚合里那一行应当有坐标（此前 null）
@@ -26243,13 +26293,15 @@ await check(
     // ---------- ② 打开桌面 ----------
     await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
-    const countLocator = page.locator('[data-testid="board-action-count"]')
+    await page.locator('[data-testid="v2-log-toggle-action"]').click()
+    await page.locator('[data-testid="v2-log-body-action"]').waitFor({ state: 'visible', timeout: 15000 })
+    const countLocator = page.locator('[data-testid="v2-action-count"]')
     await countLocator.waitFor({ state: 'visible', timeout: 20000 })
     // 等首屏流水落地（不筛选 = 全量），否则基线会读到 0 条
     await page
       .waitForFunction(
         () => {
-          const el = document.querySelector('[data-testid="board-action-count"]')
+          const el = document.querySelector('[data-testid="v2-action-count"]')
           return !!el && /^\d+/.test((el.textContent ?? '').trim()) && Number((el.textContent ?? '').trim().split(/\s+/)[0]) > 0
         },
         undefined,
@@ -26264,18 +26316,18 @@ await check(
     const boardView = await b64Board(campaignId)
     const roundNo = boardView.roundNo
     must(roundNo !== null && roundNo !== undefined, '工作站应给出战役层回合号（§57.6）：' + JSON.stringify(roundNo))
-    await pickSelectByText(page, page.locator('[data-testid="board-action-round-filter"]'), '第 ' + roundNo + ' 回合')
+    await pickSelectByText(page, page.locator('[data-testid="v2-action-round-filter"]'), '第 ' + roundNo + ' 回合')
     const roundResp = await apiProbe(page, '/api/campaigns/' + campaignId + '/actions?roundNo=' + roundNo, 'GET')
     must(
       roundResp.status === 200 && roundResp.body?.code === 0,
       '带 roundNo 读行动流水应成功（契约 §138.3）：' + roundResp.status + '/' + JSON.stringify(roundResp.body)
     )
     const roundExpected = (roundResp.body.data ?? []).length
-    await page.locator('[data-testid="board-action-query"]').click()
+    await page.locator('[data-testid="v2-action-query"]').click()
     await page
       .waitForFunction(
         (want) => {
-          const el = document.querySelector('[data-testid="board-action-count"]')
+          const el = document.querySelector('[data-testid="v2-action-count"]')
           return !!el && Number((el.textContent ?? '').trim().split(/\s+/)[0]) === want
         },
         roundExpected,
@@ -26287,14 +26339,14 @@ await check(
       roundShown === roundExpected,
       '按第 ' + roundNo + ' 回合筛选后条数应等于带 roundNo 的接口返回 ' + roundExpected + ' 条：实际页面 ' + roundShown + ' 条'
     )
-    const roundRowTexts = await page.locator('[data-testid="board-action-row"]').allInnerTexts()
+    const roundRowTexts = await page.locator('[data-testid="v2-action-row"]').allInnerTexts()
     must(
       roundRowTexts.every((t) => String(t).includes('第 ' + roundNo + ' 回合')),
       '按回合筛选后每一行都应是第 ' + roundNo + ' 回合：实际 ' + JSON.stringify(roundRowTexts).slice(0, 400)
     )
 
     // ---------- ④ 再加关键词（命中台词）→ 条数与接口一致且行里真有这句台词 ----------
-    const keywordInput = page.locator('[data-testid="board-action-keyword"]')
+    const keywordInput = page.locator('[data-testid="v2-action-keyword"]')
     await keywordInput.fill(sayLine)
     const kwResp = await apiProbe(
       page,
@@ -26307,11 +26359,11 @@ await check(
     )
     const kwExpected = (kwResp.body.data ?? []).length
     must(kwExpected > 0, '按刚发出的台词做关键词查询应至少命中 1 条：实际 ' + JSON.stringify(kwResp.body.data))
-    await page.locator('[data-testid="board-action-query"]').click()
+    await page.locator('[data-testid="v2-action-query"]').click()
     await page
       .waitForFunction(
         (want) => {
-          const el = document.querySelector('[data-testid="board-action-count"]')
+          const el = document.querySelector('[data-testid="v2-action-count"]')
           return !!el && Number((el.textContent ?? '').trim().split(/\s+/)[0]) === want
         },
         kwExpected,
@@ -26322,7 +26374,7 @@ await check(
       countOf(await countLocator.innerText()) === kwExpected,
       '关键词筛选后条数应等于带 keyword 的接口返回 ' + kwExpected + ' 条：实际 ' + (await countLocator.innerText())
     )
-    const kwRowTexts = (await page.locator('[data-testid="board-action-row"]').allInnerTexts()).map((t) => String(t).replace(/\s+/g, ' '))
+    const kwRowTexts = (await page.locator('[data-testid="v2-action-row"]').allInnerTexts()).map((t) => String(t).replace(/\s+/g, ' '))
     must(
       kwRowTexts.some((t) => t.includes(sayLine)),
       '关键词命中后列表里应出现那句台词「' + sayLine + '」：实际 ' + JSON.stringify(kwRowTexts).slice(0, 400)
@@ -26330,23 +26382,23 @@ await check(
 
     // ---------- ⑤ 关键词必然不命中 → 列表清空 + 空态出现（证明查询真的生效） ----------
     await keywordInput.fill('B146绝不命中_' + suffix)
-    await page.locator('[data-testid="board-action-query"]').click()
-    await page.locator('[data-testid="board-action-log-empty"]').waitFor({ state: 'visible', timeout: 20000 })
+    await page.locator('[data-testid="v2-action-query"]').click()
+    await page.locator('[data-testid="v2-action-log-empty"]').waitFor({ state: 'visible', timeout: 20000 })
     must(
       countOf(await countLocator.innerText()) === 0,
       '必然不命中的关键词筛选后应为 0 条：实际 ' + (await countLocator.innerText())
     )
     must(
-      (await page.locator('[data-testid="board-action-row"]').count()) === 0,
+      (await page.locator('[data-testid="v2-action-row"]').count()) === 0,
       '筛选为 0 条时不该还留着旧的行（否则用户会以为筛选没生效）'
     )
 
     // ---------- ⑥ 重置 → 回到全量 ----------
-    await page.locator('[data-testid="board-action-reset"]').click()
+    await page.locator('[data-testid="v2-action-reset"]').click()
     await page
       .waitForFunction(
         (want) => {
-          const el = document.querySelector('[data-testid="board-action-count"]')
+          const el = document.querySelector('[data-testid="v2-action-count"]')
           return !!el && Number((el.textContent ?? '').trim().split(/\s+/)[0]) === want
         },
         baseline,
@@ -26443,7 +26495,9 @@ await check(
     // ---------- ② 打开桌面 → 点「对话」→ 弹窗出现且至少一行 ----------
     await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
-    const openButton = page.locator('[data-testid="board-dialogue-open"]')
+    await page.locator('[data-testid="v2-log-toggle-dialogue"]').click()
+    await page.locator('[data-testid="v2-log-body-dialogue"]').waitFor({ state: 'visible', timeout: 15000 })
+    const openButton = page.locator('[data-testid="v2-dialogue-open"]')
     await openButton.waitFor({ state: 'visible', timeout: 20000 })
     await openButton.click()
     await page.locator('[data-testid="board-dialogue-dialog"]').waitFor({ state: 'visible', timeout: 15000 })
@@ -26656,8 +26710,10 @@ await check('批次147：说话后角色头顶出现气泡、该角色下一次�
     )
 
     // ---------- ⑤ 界面上有问号图标，悬浮出对话规则 ----------
-    await page.goto(BASE + '/campaigns/' + campaignId + '?renderer=2d', { waitUntil: 'domcontentloaded' })
+    await page.goto(BASE + '/campaigns/' + campaignId + '/desktop?renderer=2d', { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    await page.locator('[data-testid="v2-dock-tab-action"]').click()
+    await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
     const rulesIcon = page.locator('[data-testid="board-say-rules"]')
     await rulesIcon.waitFor({ state: 'visible', timeout: 20000 })
     must((await rulesIcon.count()) === 1, '「对话」按钮旁应有问号图标（契约 §139.3）')
@@ -26987,14 +27043,17 @@ await check('批次148：玩家桌面有迷雾、主持人没有；可见范围 
   // 批次 161 / D176 拍板 3B（契约 §151 R4）：店家可以打开「雾预览」看玩家视角。
   // 判据三条：① 默认无雾（批次 148 口径不变）；② 打开后画布确实有雾且标 preview；
   // ③ 关掉后回到无雾——证明这是**查看开关**，不是把店家改成玩家。
-  await page.goto(`${BASE}/campaigns/${fresh.campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
+  await page.goto(`${BASE}/campaigns/${fresh.campaignId}/desktop?renderer=2d`, { waitUntil: 'domcontentloaded' })
   const hostCanvas = page.locator('[data-testid="campaign-board-canvas"]')
   await hostCanvas.waitFor({ state: 'visible', timeout: 25000 })
+  const fogHostRestore = page.locator('[data-testid="v2-host-restore"]')
+  if (await fogHostRestore.isVisible().catch(() => false)) await fogHostRestore.click()
+  await page.locator('[data-testid="v2-host-panel"]').waitFor({ state: 'visible', timeout: 15000 })
   must(
     (await hostCanvas.getAttribute('data-fog-enabled')) === 'false',
     '店家默认视角应无雾（批次 148 口径不变）：实际 ' + (await hostCanvas.getAttribute('data-fog-enabled'))
   )
-  await page.locator('[data-testid="board-host-fog-preview"]').click()
+  await page.locator('[data-testid="v2-host-fog-preview"]').click()
   await page
     .waitForFunction(
       () => document.querySelector('[data-testid="campaign-board-canvas"]')?.dataset.fogPreview === '1',
@@ -27011,13 +27070,13 @@ await check('批次148：玩家桌面有迷雾、主持人没有；可见范围 
     '雾预览打开后店家画布应有雾：实际 ' + (await hostCanvas.getAttribute('data-fog-enabled'))
   )
   must(
-    await page.locator('[data-testid="board-host-fog-preview-badge"]').isVisible(),
+    await page.locator('[data-testid="v2-host-fog-preview-badge"]').isVisible(),
     '雾预览打开时应显示「预览玩家视角」角标（避免店家误以为这是自己看到的画面）'
   )
   await hostCanvas.scrollIntoViewIfNeeded().catch(() => undefined)
   await hostCanvas.screenshot({ path: path.join(OUT, '161-b161-host-fog-preview.png') }).catch(() => undefined)
   // 关掉 → 回到无雾（证明是查看开关，不是改了身份）
-  await page.locator('[data-testid="board-host-fog-preview"]').click()
+  await page.locator('[data-testid="v2-host-fog-preview"]').click()
   await page.waitForTimeout(2500)
   must(
     (await hostCanvas.getAttribute('data-fog-enabled')) === 'false',
@@ -27650,9 +27709,11 @@ await check('批次163：桌面预过滤——看不见的目标不进下拉 / �
   // ---------- ③ 界面上：**距离够但看不见**的目标不列进攻击下拉 ----------
   // 行动者持 attack_range 7 的武器、目标在 6 格外：批次 162 之前它会被列出来（点了才报 40972），
   // 现在必须**列不出来**。这是本批最核心的界面判据。
-  await page.goto(`${BASE}/campaigns/${fresh.campaignId}?renderer=2d`, { waitUntil: 'domcontentloaded' })
-  await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
-  await page.locator('[data-testid="board-attack-button"]').click()
+    await page.goto(`${BASE}/campaigns/${fresh.campaignId}/desktop?renderer=2d`, { waitUntil: 'domcontentloaded' })
+    await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
+    await page.locator('[data-testid="v2-dock-tab-action"]').click()
+    await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="board-attack-button"]').click()
   const attackTarget = page.locator('[data-testid="board-attack-target"]')
   await attackTarget.waitFor({ state: 'visible', timeout: 15000 })
   const attackOptions = await selectOptionTexts(page, attackTarget)
@@ -27862,7 +27923,10 @@ await check(
 
     // ---------- ② 打开战役桌面 → 主持区「新角色落位」 ----------
     await b65OpenBoardAtChapter(campaignId, 1)
-    await page.locator('[data-testid="board-place-character"]').click()
+    const placeHostRestore = page.locator('[data-testid="v2-host-restore"]')
+    if (await placeHostRestore.isVisible().catch(() => false)) await placeHostRestore.click()
+    await page.locator('[data-testid="v2-host-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+    await page.locator('[data-testid="v2-host-action-place"]').click()
     const dialog = page.locator('[data-testid="board-place-dialog"]')
     await dialog.waitFor({ state: 'visible', timeout: 20000 })
     const picker = dialog.locator('[data-testid="board-place-picker"]')
@@ -27982,7 +28046,7 @@ await check(
 // 两版各自独立入口。本条只验**界面与交互存在**，不改任何数据（不做动作、不提交）。
 // =====================================================================================
 await check(
-  '批次165：新版战役桌面（全屏/顶部条/底部总面板/主持人浮板/两张日志框）与老版并存互不覆盖',
+  '批次165：唯一新版战役桌面（全屏/顶部条/底部总面板/主持人浮板/两张日志框）',
   async () => {
     // 先落到应用内页面再恢复会话：ensureShopSession 要读 localStorage，
     // 上一条判据可能把页面留在 about:blank（那种文档读 localStorage 会 SecurityError）。
@@ -27991,26 +28055,7 @@ await check(
     const before = pageErrors.length
     const campaignId = await b64AcceptanceCampaignId()
 
-    // ---------- ① 老版仍完整：侧栏 + 主持区 + 行动记录右列 + 角色状态表 ----------
-    await b65OpenBoardAtChapter(campaignId, b85ProgressChapterNo(await b64Board(campaignId)))
-    must(
-      await page.locator('[data-testid="app-menu"]').isVisible(),
-      '老版桌面必须仍有左侧菜单（新版才全屏；用户第 7 条：新版不得覆盖老版）'
-    )
-    must(
-      (await page.locator('[data-testid="board-host-card"]').count()) === 1,
-      '老版桌面必须仍有主持区卡片'
-    )
-    must(
-      (await page.locator('[data-testid="board-action-log-card"]').count()) === 1,
-      '老版桌面必须仍有行动记录卡片（右列）'
-    )
-    must(
-      (await page.locator('[data-testid="board-roster-table"]').count()) === 1,
-      '老版桌面必须仍有角色状态表'
-    )
-
-    // ---------- ② 新版：全屏（无侧栏）+ 顶部条 + 虚框「收起桌面」 ----------
+    // ---------- 唯一新版桌面：全屏（无侧栏）+ 顶部条 + 虚框「收起桌面」 ----------
     await page.goto(`${BASE}/campaigns/${campaignId}/desktop`, { waitUntil: 'domcontentloaded' })
     await page.locator('[data-testid="campaign-workbench"]').waitFor({ state: 'visible', timeout: 25000 })
     await page.waitForTimeout(2000)
@@ -29040,8 +29085,13 @@ async function b174MoveMotionOnce(rendererTag) {
   await canvasLoc.waitFor({ state: 'visible', timeout: 25000 })
   await page.waitForTimeout(1500)
 
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
   await page.locator('[data-testid="board-move-button"]').click()
   await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  // 收起浮窗后点地图目标格，再打开浮窗点路径确认（否则浮窗遮挡画布）。
+  await page.locator('[data-testid="v2-dock-float-close"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'hidden', timeout: 10000 })
   // 目的格 (0,2)：沿顶边走两格（(0,0)→(0,1)→(0,2)），90ms/格 放慢以便在同一帧循环里采到姿态
   if (rendererTag === '2d') {
     const geo = await b76Canvas2d(rows, cols, 1)
@@ -29050,6 +29100,8 @@ async function b174MoveMotionOnce(rendererTag) {
     const centers = await b79Wait3dCellCenters(canvasLoc, rows, cols)
     await canvasLoc.click({ position: b79CellCenter(centers, cols, 0, 2) })
   }
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 10000 })
   await page.locator('[data-testid="board-path-confirm-bar"]').waitFor({ state: 'visible', timeout: 15000 })
 
   // 在页面内装一个 rAF 采样器：每次读到 data-animating / data-move-pose 都记一笔（带 hrtime）
@@ -29382,8 +29434,12 @@ async function b175TokenFxOnce(rendererTag) {
   )
 
   // ④ 移动动画期间 floatCells 归 0（不与第一层上跳叠加）
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
   await page.locator('[data-testid="board-move-button"]').click()
   await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="v2-dock-float-close"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'hidden', timeout: 10000 })
   if (rendererTag === '2d') {
     const geo = await b76Canvas2d(rows, cols, 2)
     await geo.canvas.click({ position: b76CellPoint(geo, 1, 0) })
@@ -29391,6 +29447,8 @@ async function b175TokenFxOnce(rendererTag) {
     const centers = await b79Wait3dCellCenters(canvasLoc, rows, cols)
     await canvasLoc.click({ position: b79CellCenter(centers, cols, 1, 0) })
   }
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 10000 })
   await page.locator('[data-testid="board-path-confirm-bar"]').waitFor({ state: 'visible', timeout: 15000 })
   // 在页面内装一个 rAF 采样器：只记录「动画在途」那几帧的 floatCells
   await page.evaluate((s) => {
@@ -29763,8 +29821,12 @@ await check('2026-12-17 3D 悬浮名字不抢占拾取：悬浮放大的长名�
   }
 
   // 进入移动模式（行动者「甲」可移动）
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 15000 })
   await page.locator('[data-testid="board-move-button"]').click()
   await page.locator('[data-testid="board-move-panel"]').waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('[data-testid="v2-dock-float-close"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'hidden', timeout: 10000 })
   const centers = await b79Wait3dCellCenters(canvas, rows, cols)
 
   // ② 悬停旁观者棋子本体（(1,2) 格心）→ 过渡到 hover=1（名字放大到 ×2 仍然生效）
@@ -29793,6 +29855,8 @@ await check('2026-12-17 3D 悬浮名字不抢占拾取：悬浮放大的长名�
 
   // ④ 在 (1,0) 格心点击：应落到格子 → 出现路径确认条（缺陷时这次点击被名字抢成「点了旁观者」，只有占用提示、无确认条）
   await canvas.click({ position: neighbor })
+  await page.locator('[data-testid="v2-dock-tab-action"]').click()
+  await page.locator('[data-testid="v2-dock-body"]').waitFor({ state: 'visible', timeout: 10000 })
   const confirmBar = page.locator('[data-testid="board-path-confirm-bar"]')
   await confirmBar.waitFor({ state: 'visible', timeout: 5000 })
   const preview = ((await page.locator('[data-testid="board-path-preview"]').innerText()) ?? '').replace(/\s+/g, ' ').trim()
@@ -30408,11 +30472,22 @@ await check(
       const pager = page.locator(`[data-testid="${pagerId}"]`)
       await pager.waitFor({ state: 'visible', timeout: 15000 })
       must((await pager.count()) === 1, `${url} 应有且只有一个分页器 ${pagerId}`)
-      const totalText = ((await pager.locator('.el-pagination__total').innerText()) ?? '').trim()
-      const totalMatch = /(\d+)/.exec(totalText)
-      must(!!totalMatch, `${url} 分页器应显示总数：实际「${totalText}」`)
-      const total = Number(totalMatch[1])
-      const rowCount = await page.locator(`[data-testid="${tableId}"] .el-table__row`).count()
+      // 分页总数与表格行来自同一列表响应，但分页器可能先渲染占位总数；轮询到二者一致再断言，避免读到响应落地前的 0。
+      let totalText = ''
+      let total = 0
+      let rowCount = -1
+      const settleDeadline = Date.now() + 10000
+      while (Date.now() < settleDeadline) {
+        totalText = ((await pager.locator('.el-pagination__total').innerText().catch(() => '')) ?? '').trim()
+        const totalMatch = /(\d+)/.exec(totalText)
+        if (totalMatch) {
+          total = Number(totalMatch[1])
+          rowCount = await page.locator(`[data-testid="${tableId}"] .el-table__row`).count()
+          if (rowCount === Math.min(total, 20)) break
+        }
+        await page.waitForTimeout(120)
+      }
+      must(!!/(\d+)/.exec(totalText), `${url} 分页器应显示总数：实际「${totalText}」`)
       must(rowCount <= 20, `${url} 默认每页最多 20 行：实际 ${rowCount}`)
       must(rowCount === Math.min(total, 20), `${url} 首页应显示 min(总数,20) 行：总数 ${total}，实际 ${rowCount}`)
       if (total > 20) {

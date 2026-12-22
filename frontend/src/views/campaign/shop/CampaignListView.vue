@@ -144,24 +144,15 @@ function scenarioOptionLabel(opt: ScenarioOption): string {
 }
 
 /**
- * 打开一条战役。（契约 **§54.10**）起「详情」分两处：
- * - **桌面**（`/campaigns/{id}`）= 地图 + 回合 + 行动面板（默认落点，「详情」按钮走它）；
- * - **管理**（`/campaigns/{id}/manage`）= 成员 / 场次 / 出勤 / 结束取消（行上「管理」按钮）。
- *
- * 两个入口都留：用户口述目标是「列表页保持现状」（§54.1 第 1 条），只是详情页换了内容；
- * 而管理功能一件都不能丢，所以并排放。
+ * 进入战役桌面：老版桌面已下线，列表的名称链接与「进入桌面」按钮统一跳到唯一新版桌面。
+ * 成员 / 场次 / 出勤 / 结束取消在 `:campaignId/manage`。
  */
 function openDetail(row: CampaignView): void {
-  void router.push(`/campaigns/${row.campaignId}`)
+  void router.push(`/campaigns/${row.campaignId}/desktop`)
 }
 
 function openManage(row: CampaignView): void {
   void router.push(`/campaigns/${row.campaignId}/manage`)
-}
-
-/** 用户 2026-12-12 第 7 条：新版桌面与老版桌面各自独立入口、并列展示；新版不覆盖老版。 */
-function openDesktopV2(row: CampaignView): void {
-  void router.push(`/campaigns/${row.campaignId}/desktop`)
 }
 
 async function load(): Promise<void> {
@@ -337,9 +328,7 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-            <!-- 用户 2026-12-12 第 7 条：新版桌面与老版桌面各自独立入口、并列展示；新版不覆盖老版。 -->
-            <el-button link type="primary" data-testid="campaign-desktop-v2-button" @click="openDesktopV2(row)">新版桌面</el-button>
+            <el-button link type="primary" data-testid="campaign-desktop-v2-button" @click="openDetail(row)">进入桌面</el-button>
             <el-button link type="primary" data-testid="campaign-manage-button" @click="openManage(row)">管理</el-button>
           </template>
         </el-table-column>
