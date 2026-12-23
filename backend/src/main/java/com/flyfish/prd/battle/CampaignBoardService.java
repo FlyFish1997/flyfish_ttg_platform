@@ -135,6 +135,12 @@ public class CampaignBoardService {
      */
     private final CampaignMirrorReader mirror;
 
+    /**
+     * 2026-12-23（对话隐私）：气泡只给「名下角色说出或听见这句」的操作者看。
+     * 与对话记录查询、实时事件共用同一份资格判定，不在这里另写 SQL 口径。
+     */
+    private final com.flyfish.prd.dialogue.CampaignDialogueAccess dialogueAccess;
+
     public CampaignBoardService(JdbcTemplate jdbc, BattleService battleService,
                                 CharacterStaminaStore staminaStore,
                                 CharacterAbilityService characterAbilityService,
@@ -144,7 +150,8 @@ public class CampaignBoardService {
                                 com.flyfish.prd.character.CharacterCapService characterCapService,
                          com.flyfish.prd.campaign.VisionService visionService,
                          CampaignMirrorReader mirror,
-                         com.flyfish.prd.persona.CharacterPersonaService characterPersonaService) {
+                         com.flyfish.prd.persona.CharacterPersonaService characterPersonaService,
+                         com.flyfish.prd.dialogue.CampaignDialogueAccess dialogueAccess) {
         this.jdbc = jdbc;
         this.battleService = battleService;
         this.staminaStore = staminaStore;
@@ -156,6 +163,7 @@ public class CampaignBoardService {
         this.visionService = visionService;
         this.mirror = mirror;
         this.characterPersonaService = characterPersonaService;
+        this.dialogueAccess = dialogueAccess;
     }
 
     /**
@@ -228,7 +236,8 @@ public class CampaignBoardService {
         // 同一口径（空按 1），不另起一次查询——这行本来就已经读出来了。
         int bubbleRoundNo = campaign.roundNo() == null ? 1 : campaign.roundNo();
         List<CampaignBoardDtos.CharacterView> characters =
-                charactersOf(campaignId, map == null ? null : map.mapId(), turnParticipants, bubbleRoundNo);
+                charactersOf(campaignId, map == null ? null : map.mapId(), turnParticipants, bubbleRoundNo,
+                        viewerId);
         // 契约 §73：格增减益是**稀疏顶层数组**（不塞进 cells[]，守住桌面画布的体积纪律）
         List<CampaignBoardDtos.CellBuffView> cellBuffs =
                 cellBuffsOf(campaignId, map == null ? null : map.mapSnapshotId());
@@ -525,7 +534,7 @@ public class CampaignBoardService {
      */
     private List<CampaignBoardDtos.CharacterView> charactersOf(String campaignId, String mapId,
                                                                java.util.Set<String> turnParticipants,
-                                                               int roundNo) {
+                                                               int roundNo, String viewerId) {
         List<CharacterRow> rows = jdbc.query(
                 "select cc.campaign_character_id, cc.character_id, cc.status, cc.combat_status,"
                         + " cc.turn_order, c.character_name, c.character_kind, c.user_id,"
@@ -609,6 +618,18 @@ public class CampaignBoardService {
         // 这一条判断上保持可读。
         java.util.Map<String, CampaignActionRow> lastActions =
                 lastActionsOfRound(campaignId, roundNo);
+        // 2026-12-23（对话隐私）：一次算出当前观看者能看到哪些 SAY 气泡的行动 id。
+        // 不在说话者 / 对话对象 / 听者名下的观看者：这些角色的 speechBubbleText 与回合号都为 null。
+        java.util.Set<String> sayActionIds = new java.util.LinkedHashSet<>();
+        for (CampaignActionRow action : lastActions.values()) {
+            if (BattleActionTypes.SAY.equals(action.actionType())
+                    && action.sayText() != null && !action.sayText().isBlank()) {
+                sayActionIds.add(action.actionId());
+            }
+        }
+        java.util.Set<String> visibleSayActionIds = sayActionIds.isEmpty()
+                ? java.util.Set.of()
+                : dialogueAccess.visibleSayActionIds(campaignId, viewerId, sayActionIds);
         Map<String, String> aiFailureByCharacter = latestAiFailureReasons(campaignId);
         List<CampaignBoardDtos.CharacterView> views = new ArrayList<>(rows.size());
         for (CharacterRow row : rows) {
@@ -676,7 +697,8 @@ public class CampaignBoardService {
             CampaignActionRow lastAction = lastActions.get(row.campaignCharacterId());
             boolean bubbled = lastAction != null
                     && BattleActionTypes.SAY.equals(lastAction.actionType())
-                    && lastAction.sayText() != null && !lastAction.sayText().isBlank();
+                    && lastAction.sayText() != null && !lastAction.sayText().isBlank()
+                    && visibleSayActionIds.contains(lastAction.actionId());
             String speechText = bubbled ? lastAction.sayText() : null;
             Integer speechRoundNo = bubbled ? lastAction.roundNo() : null;
             views.add(new CampaignBoardDtos.CharacterView(
@@ -766,13 +788,14 @@ public class CampaignBoardService {
      */
     private Map<String, CampaignActionRow> lastActionsOfRound(String campaignId, int roundNo) {
         List<RoundActionRow> rows = jdbc.query(
-                "select actor_campaign_character_id, action_type, say_text, round_no"
+                "select action_id, actor_campaign_character_id, action_type, say_text, round_no"
                         + " from public.t_campaign_action"
                         + " where campaign_id = ? and round_no = ?"
                         + " order by created_at, action_id",
                 (rs, rowNum) -> new RoundActionRow(
                         rs.getString("actor_campaign_character_id"),
-                        new CampaignActionRow(rs.getString("action_type"), rs.getString("say_text"),
+                        new CampaignActionRow(rs.getString("action_id"), rs.getString("action_type"),
+                                rs.getString("say_text"),
                                 rs.getObject("round_no", Integer.class))),
                 campaignId, roundNo);
         LinkedHashMap<String, CampaignActionRow> last = new LinkedHashMap<>();
@@ -887,7 +910,7 @@ public class CampaignBoardService {
     }
 
     /** （批次 147）本回合某角色最后一条行动的判定依据：气泡只看 `actionType` 与 `sayText`。 */
-    private record CampaignActionRow(String actionType, String sayText, Integer roundNo) {
+    private record CampaignActionRow(String actionId, String actionType, String sayText, Integer roundNo) {
     }
 
     /** （批次 147）本回合行动行的读取载体：行动者 + 该行的判定依据（用于逐角色覆盖）。 */

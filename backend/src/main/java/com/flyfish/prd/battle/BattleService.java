@@ -365,6 +365,17 @@ public class BattleService {
      */
     private final com.flyfish.prd.item.CharacterItemService characterItemService;
 
+    /**
+     * 2026-12-23（多端实时动画）：动作提交后向同战役其他参与者广播即时回执与移动路径。
+     * 依赖方向单向：实时服务只读事件，不依赖本类。
+     */
+    private final CampaignRealtimeService campaignRealtimeService;
+
+    /**
+     * 2026-12-23（对话隐私）：行动流水里的 SAY 内容只对「名下角色说出或听见这句」的操作者可见。
+     */
+    private final com.flyfish.prd.dialogue.CampaignDialogueAccess campaignDialogueAccess;
+
     public BattleService(CampaignActionRepository actionRepository,
                          JdbcTemplate jdbc,
                          CharacterStaminaStore staminaStore,
@@ -392,7 +403,9 @@ public class BattleService {
                          PositionService positionService,
                          com.flyfish.prd.campaignsnapshot.CampaignMirrorReader mirror,
                          com.flyfish.prd.campaign.VisionService visionService,
-                         com.flyfish.prd.item.CharacterItemService characterItemService) {
+                         com.flyfish.prd.item.CharacterItemService characterItemService,
+                         CampaignRealtimeService campaignRealtimeService,
+                         com.flyfish.prd.dialogue.CampaignDialogueAccess campaignDialogueAccess) {
         this.actionRepository = actionRepository;
         this.jdbc = jdbc;
         this.staminaStore = staminaStore;
@@ -421,6 +434,8 @@ public class BattleService {
         this.mirror = mirror;
         this.visionService = visionService;
         this.characterItemService = characterItemService;
+        this.campaignRealtimeService = campaignRealtimeService;
+        this.campaignDialogueAccess = campaignDialogueAccess;
     }
 
     // ==================== 战役级结算行动顺序（契约 §1） ====================
@@ -1403,7 +1418,17 @@ public class BattleService {
     @Transactional
     public BattleDtos.BattleActionView executeCampaignAction(
             String campaignId, String viewerId, BattleDtos.BattleActionRequest request) {
-        return executeCampaignActionInternal(campaignId, viewerId, request, false);
+        return executeCampaignActionInternal(campaignId, viewerId, request, false, null);
+    }
+
+    /**
+     * 同上，外加发起端标识 {@code originClientId}（战役桌面携带的每标签页随机 id）。
+     * 事件会原样带给轮询方；发起标签页据它忽略自己的回显，避免同一段动画在本端播放两次。
+     */
+    @Transactional
+    public BattleDtos.BattleActionView executeCampaignAction(
+            String campaignId, String viewerId, BattleDtos.BattleActionRequest request, String originClientId) {
+        return executeCampaignActionInternal(campaignId, viewerId, request, false, originClientId);
     }
 
     /**
@@ -1422,11 +1447,12 @@ public class BattleService {
                 request.targetCampaignCharacterId(), request.skillId(), request.characterItemId(),
                 request.sayText(), false, request.pathCells(), request.releaseRowNo(), request.releaseColNo(),
                 request.costItems(), request.quantity());
-        return executeCampaignActionInternal(campaignId, OperationLogActions.SYSTEM_OPERATOR, aiRequest, true);
+        return executeCampaignActionInternal(campaignId, OperationLogActions.SYSTEM_OPERATOR, aiRequest, true, null);
     }
 
     private BattleDtos.BattleActionView executeCampaignActionInternal(
-            String campaignId, String viewerId, BattleDtos.BattleActionRequest request, boolean aiOperator) {
+            String campaignId, String viewerId, BattleDtos.BattleActionRequest request, boolean aiOperator,
+            String originClientId) {
         CampaignRef campaign = requireCampaign(campaignId);                     // 40411
         if (!aiOperator) {
             requireCampaignReadable(campaign, viewerId);                        // 40302 / 40411
@@ -1469,24 +1495,34 @@ public class BattleService {
         requireGhostCanOnlyEndTurn(campaignId, actor.campaignCharacterId(), actionType);  // 40916
         requireCampaignCurrentActor(campaignId, actor.campaignCharacterId());   // 40948
         CampaignActionContext context = campaignActionContext(campaignId, actor.campaignCharacterId());
-        BattleDtos.BattleActionView view = switch (actionType) {
-            case BattleActionTypes.MOVE -> campaignMove(context, actor, request);
-            case BattleActionTypes.SKILL_DAMAGE -> campaignSkillDamage(context, actor, request);
-            case BattleActionTypes.WEAPON_DAMAGE -> campaignWeaponDamage(context, actor, request);
-            case BattleActionTypes.ITEM_USE -> campaignItemUse(context, actor, request, viewerId);
-            case BattleActionTypes.SKILL_CAST -> campaignSkillCast(context, actor, request, viewerId);
-            case BattleActionTypes.SAY -> campaignSay(context, actor, request);
-            case BattleActionTypes.END_TURN -> campaignEndTurn(context, actor);
-            case BattleActionTypes.GIVE_ITEM -> campaignGiveItem(context, actor, request);
-            case BattleActionTypes.EXPLORE -> campaignExplore(context, actor);
+        java.util.List<MovementDtos.PathCell> movePath = java.util.List.of();
+        BattleDtos.BattleActionView view;
+        switch (actionType) {
+            case BattleActionTypes.MOVE -> {
+                MoveOutcome move = campaignMove(context, actor, request);
+                view = move.view();
+                movePath = move.path();
+            }
+            case BattleActionTypes.SKILL_DAMAGE -> view = campaignSkillDamage(context, actor, request);
+            case BattleActionTypes.WEAPON_DAMAGE -> view = campaignWeaponDamage(context, actor, request);
+            case BattleActionTypes.ITEM_USE -> view = campaignItemUse(context, actor, request, viewerId);
+            case BattleActionTypes.SKILL_CAST -> view = campaignSkillCast(context, actor, request, viewerId);
+            case BattleActionTypes.SAY -> view = campaignSay(context, actor, request);
+            case BattleActionTypes.END_TURN -> view = campaignEndTurn(context, actor);
+            case BattleActionTypes.GIVE_ITEM -> view = campaignGiveItem(context, actor, request);
+            case BattleActionTypes.EXPLORE -> view = campaignExplore(context, actor);
             default -> throw new BizException(ErrorCode.PARAM_INVALID,
                     "actionType 只接受 " + BattleActionTypes.ALL + "，收到 " + actionType);
-        };
+        }
         maybeAdvanceCampaignRound(campaignId);
         if (!aiOperator) {
             eventPublisher.publishEvent(new com.flyfish.prd.ai.decision.CampaignAiTurnEvent(
                     campaignId, actor.campaignCharacterId(), true));
         }
+        // 2026-12-23：动作成功才登记；真实广播在事务提交之后（回滚不留动画事件）。
+        // 人类动作带发起标签页 id；AI 动作没有发起端，所有在线参与者（含主持人）都播放。
+        campaignRealtimeService.publishActionAfterCommit(
+                campaignId, view, context.mapId(), movePath, aiOperator ? null : originClientId);
         return view;
     }
 
@@ -1559,6 +1595,18 @@ public class BattleService {
         for (CampaignActionEntity action : actions) {
             views.add(BattleDtos.BattleActionView.of(action, null,
                     nameOrNull(skillNames, action.getSkillId()), nameOrNull(itemNames, action.getItemId()), null));
+        }
+        // 2026-12-23（对话隐私）：行动流水里的 SAY 行也只留给「名下角色说出或听见」的操作者。
+        // 必须在 SQL 关键词匹配之后整行剔除——只清空 sayText 仍会让关键词探测命中行，暴露内容。
+        Set<String> sayActionIds = actions.stream()
+                .filter(action -> BattleActionTypes.SAY.equals(action.getActionType()))
+                .map(CampaignActionEntity::getActionId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (!sayActionIds.isEmpty()) {
+            Set<String> visibleSayActionIds =
+                    campaignDialogueAccess.visibleSayActionIds(campaignId, viewerId, sayActionIds);
+            views.removeIf(view -> BattleActionTypes.SAY.equals(view.actionType())
+                    && !visibleSayActionIds.contains(view.actionId()));
         }
         return views;
     }
@@ -2083,9 +2131,9 @@ public class BattleService {
      * {@link MovementManager#resolveMove}（8 邻、允许斜走；未传 `pathCells` 时算最短路径）。
      * （批次 77 / D97 契约 §1~§3）本批前端**统一走战役层 MOVE**，所以这里是主路径；战斗只是上下文。
      */
-    private BattleDtos.BattleActionView campaignMove(CampaignActionContext context,
-                                                    CampaignCharacterRef actor,
-                                                    BattleDtos.BattleActionRequest request) {
+    private MoveOutcome campaignMove(CampaignActionContext context,
+                                     CampaignCharacterRef actor,
+                                     BattleDtos.BattleActionRequest request) {
         Integer toRowNo = request.toRowNo();
         Integer toColNo = request.toColNo();
         if (toRowNo == null || toColNo == null) {
@@ -2158,7 +2206,11 @@ public class BattleService {
         campaignCharacterEventService.recordActor(action,
                 "移动到 (" + action.getToRowNo() + ", " + action.getToColNo() + ")，消耗体力 "
                         + staminaCost);
-        return BattleDtos.BattleActionView.of(action, triggered);
+        return new MoveOutcome(BattleDtos.BattleActionView.of(action, triggered), resolution.path());
+    }
+
+    /** 移动的即时结果 + 本次实际行走路径（不含起点、含终点；多端动画按它逐格重放）。 */
+    private record MoveOutcome(BattleDtos.BattleActionView view, java.util.List<MovementDtos.PathCell> path) {
     }
 
     /** 无战斗技能伤害（契约 §57.4：无进行中战斗时也允许；掷骰用战役种子，`battle_id` 落 `null`）。 */

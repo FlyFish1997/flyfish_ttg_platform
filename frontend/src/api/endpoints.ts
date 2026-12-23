@@ -32,6 +32,7 @@ import type {
   PlaceCampaignCharacterView,
   PlayerCardCandidateView,
   CampaignMemberView,
+  CampaignRealtimePollView,
   CampaignSessionView,
   CampaignSkillCooldownsView,
   CampaignView,
@@ -1264,8 +1265,24 @@ export const campaignApi = {
       releaseRowNo?: number
       releaseColNo?: number
       hosting?: boolean
-    }
-  ) => http.post<CampaignActionView>(`/api/campaigns/${campaignId}/actions`, body),
+    },
+    /** 发起标签页的随机 id（可选）：实时事件原样带回，用于忽略本端的回显事件。 */
+    clientId?: string
+  ) => {
+    const query = clientId ? `?clientId=${encodeURIComponent(clientId)}` : ''
+    return http.post<CampaignActionView>(`/api/campaigns/${campaignId}/actions${query}`, body)
+  },
+
+  /**
+   * **战役桌面实时动作事件**（2026-12-23）：`GET /api/campaigns/{campaignId}/realtime?afterSeq=`。
+   *
+   * 不传 `afterSeq` = 只取基线序号（空事件数组）；之后带上次的 `latestSeq` 轮询新增事件。
+   * 只有战役可见者能读；`SAY` 事件由服务端按操作者名下角色是否参与过滤。
+   */
+  realtime: (campaignId: string, afterSeq?: number | null) => {
+    const query = afterSeq === undefined || afterSeq === null ? '' : `?afterSeq=${afterSeq}`
+    return http.get<CampaignRealtimePollView>(`/api/campaigns/${campaignId}/realtime${query}`)
+  },
 
   /**
    * **战役层行动流水**（契约 **§57.4**）：`GET /api/campaigns/{campaignId}/actions`。

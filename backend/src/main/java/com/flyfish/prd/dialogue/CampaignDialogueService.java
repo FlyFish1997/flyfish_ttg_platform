@@ -71,6 +71,7 @@ public class CampaignDialogueService {
     private final BuildingZoneLookup buildingZoneLookup;
     private final FixedBuildingSupport fixedBuildingSupport;
     private final JdbcTemplate jdbc;
+    private final CampaignDialogueAccess dialogueAccess;
 
     public CampaignDialogueService(CampaignDialogueRepository dialogueRepository,
                                    CampaignDialogueHeardRepository heardRepository,
@@ -78,7 +79,8 @@ public class CampaignDialogueService {
                                    CampaignCharacterNames characterNames,
                                    BuildingZoneLookup buildingZoneLookup,
                                    FixedBuildingSupport fixedBuildingSupport,
-                                   JdbcTemplate jdbc) {
+                                   JdbcTemplate jdbc,
+                                   CampaignDialogueAccess dialogueAccess) {
         this.dialogueRepository = dialogueRepository;
         this.heardRepository = heardRepository;
         this.visibilityGuard = visibilityGuard;
@@ -86,6 +88,7 @@ public class CampaignDialogueService {
         this.buildingZoneLookup = buildingZoneLookup;
         this.fixedBuildingSupport = fixedBuildingSupport;
         this.jdbc = jdbc;
+        this.dialogueAccess = dialogueAccess;
     }
 
     // ==================== 写：一句 SAY ====================
@@ -285,6 +288,16 @@ public class CampaignDialogueService {
         }
         String like = SearchKeywords.likeOrNull(keyword);      // 40000（超长）
         String viewerCharacterId = blankToNull(characterId);
+        // 2026-12-23（用户口径）：操作者只能查询自己名下角色「说出或收到」的对话。
+        // 名下角色按 T_CHARACTER.user_id 判定；没有任何名下角色 → 空列表（权限错误仍按上面的可见性先判）。
+        Set<String> owned = dialogueAccess.ownedCampaignCharacterIds(campaignId, viewerId);
+        if (owned.isEmpty()) {
+            return List.of();
+        }
+        if (viewerCharacterId != null && !owned.contains(viewerCharacterId)) {
+            // 指定了别人名下的角色：不承认它属于操作者，直接空列表（不泄露该角色是否收到过对话）。
+            return List.of();
+        }
 
         StringBuilder sql = new StringBuilder(
                 "select d.dialogue_id, d.campaign_id, d.round_no, d.action_id,"
@@ -293,11 +306,24 @@ public class CampaignDialogueService {
                         + " from public.t_campaign_dialogue d where d.campaign_id = ?");
         List<Object> args = new ArrayList<>();
         args.add(campaignId);
+        // 只留「名下角色参与」的对话：说话者 / 对话对象 / 收听明细里的任一角色属于操作者。
+        String ownedPlaceholders = String.join(",", java.util.Collections.nCopies(owned.size(), "?"));
+        sql.append(" and (d.speaker_campaign_character_id in (").append(ownedPlaceholders).append(")")
+                .append(" or d.listener_campaign_character_id in (").append(ownedPlaceholders).append(")")
+                .append(" or exists (select 1 from public.t_campaign_dialogue_heard h"
+                        + " where h.dialogue_id = d.dialogue_id"
+                        + " and h.hearer_campaign_character_id in (").append(ownedPlaceholders).append(")))");
+        for (int i = 0; i < 3; i++) {
+            args.addAll(owned);
+        }
         if (roundNo != null) {
             sql.append(" and d.round_no = ?");
             args.add(roundNo);
         }
         if (viewerCharacterId != null) {
+            // 角色筛选沿用 D150 既有语义：说话者或对话对象任一匹配（收窄，不换一批）。
+            // 2026-12-23 只在其外再叠加「操作者名下角色」范围，不改变这个筛选字段本身的含义；
+            // 旁听到的对话仍在不带 characterId 的列表里，按角色筛选时不会被当成「该角色说的话」。
             sql.append(" and (d.speaker_campaign_character_id = ?"
                     + " or d.listener_campaign_character_id = ?)");
             args.add(viewerCharacterId);

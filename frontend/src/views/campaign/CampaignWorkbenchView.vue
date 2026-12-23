@@ -21,6 +21,7 @@ import type {
   CampaignBoardView,
   CampaignCharacterView,
   CampaignDialogueView,
+  CampaignRealtimeEventView,
   CampaignSkillCooldownView,
   CharacterItemView,
   CharacterSkillView,
@@ -945,6 +946,8 @@ const rowCount = computed(() => board.value?.rowCount ?? 0)
 const colCount = computed(() => board.value?.colCount ?? 0)
 const hasMap = computed(() => !!mapId.value && rowCount.value > 0 && colCount.value > 0)
 const characters = computed(() => board.value?.characters ?? [])
+/** 2026-12-23：对话筛选只列操作者名下的角色（归属看 /board 的 ownerUserId）。 */
+const myCharacters = computed(() => characters.value.filter((char) => char.ownerUserId === myUserId.value))
 
 function mine(char: { ownerUserId: string | null }): boolean {
   return !!char.ownerUserId && char.ownerUserId === myUserId.value
@@ -3866,7 +3869,199 @@ async function submitAction(body: {
   hosting?: boolean
 }): Promise<CampaignActionView> {
   // （§57.4）：动作一律发到**战役层**端点；战斗内动作由服务端按「本战役进行中的战斗」判定，
-  return campaignApi.act(campaignId.value, body)
+  // 2026-12-23：带上发起标签页 id——实时事件会带回它，本端据此跳过自己的回显，避免同一段动画播两遍。
+  const result = await campaignApi.act(campaignId.value, body, realtimeClientId)
+  if (result?.actionId) {
+    realtimeSeenActionIds.add(result.actionId)
+  }
+  return result
+}
+
+// ---------- 2026-12-23：多端实时动作事件（同一战役的其他参与者一起看动画） ----------
+
+/** 实时事件短轮询间隔：动作提交后其他端的动画最迟约一个间隔后开始播放。 */
+const REALTIME_POLL_MS = 350
+/** 超过这个时长的旧事件只刷新真值、不补播动画（休眠唤醒 / 长时间离线后不刷屏）。 */
+const REALTIME_STALE_MS = 15000
+
+function createRealtimeClientId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
+  } catch {
+    // 非安全上下文没有 randomUUID 时退回随机串
+  }
+  return 'tab-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)
+}
+
+/** 本标签页 id：只用于识别「这条实时事件是我自己提交的」，不参与鉴权。 */
+const realtimeClientId = createRealtimeClientId()
+let realtimeGeneration = 0
+let realtimeTimer: ReturnType<typeof setTimeout> | null = null
+let realtimeCursor: number | null = null
+let realtimeChain: Promise<void> = Promise.resolve()
+let realtimeUnmounted = false
+const realtimeSeenActionIds = new Set<string>()
+
+/** 换战役 / 离开页面：作废旧轮询与排队中的远程动画（迟到响应按 generation 丢弃）。 */
+function resetRealtime(): void {
+  realtimeGeneration += 1
+  if (realtimeTimer !== null) {
+    clearTimeout(realtimeTimer)
+    realtimeTimer = null
+  }
+  realtimeCursor = null
+  realtimeSeenActionIds.clear()
+  realtimeChain = Promise.resolve()
+}
+
+/** 开始监听本战役的实时动作事件（只在桌面组件挂载 / 切换战役时调用）。 */
+function startRealtime(): void {
+  if (realtimeUnmounted) {
+    return
+  }
+  resetRealtime()
+  const gen = realtimeGeneration
+  scheduleRealtime(gen, 0)
+}
+
+function scheduleRealtime(gen: number, delay: number): void {
+  if (gen !== realtimeGeneration || realtimeUnmounted) {
+    return
+  }
+  if (realtimeTimer !== null) {
+    clearTimeout(realtimeTimer)
+  }
+  realtimeTimer = setTimeout(() => {
+    realtimeTimer = null
+    void pollRealtime(gen)
+  }, delay)
+}
+
+async function pollRealtime(gen: number): Promise<void> {
+  if (gen !== realtimeGeneration || realtimeUnmounted) {
+    return
+  }
+  const id = campaignId.value
+  if (!id) {
+    return
+  }
+  try {
+    // 第一次 cursor 为 null：只取基线序号与空事件数组，进桌面不重播历史动画。
+    const poll = await campaignApi.realtime(id, realtimeCursor)
+    if (gen !== realtimeGeneration || realtimeUnmounted || id !== campaignId.value) {
+      return
+    }
+    const latest = Number(poll?.latestSeq ?? 0)
+    if (realtimeCursor !== null && latest < realtimeCursor) {
+      // 后端重启后内存序号归零：重置游标并拉一次最新真值，不把旧序号当成永远追不上。
+      realtimeCursor = latest
+      void loadBoard()
+    } else {
+      realtimeCursor = latest
+    }
+    const incoming = (poll?.events ?? []).filter(
+      (event) => !event.originClientId || event.originClientId !== realtimeClientId
+    )
+    if (incoming.length > 0) {
+      enqueueRemoteEvents(incoming, gen)
+    }
+    scheduleRealtime(gen, incoming.length > 0 ? 120 : REALTIME_POLL_MS)
+  } catch (e) {
+    if (gen !== realtimeGeneration || realtimeUnmounted) {
+      return
+    }
+    // 登录失效由统一请求层清理令牌，不在轮询里重复弹错；其他错误退避重试。
+    if (e instanceof ApiError && e.code === 40100) {
+      return
+    }
+    scheduleRealtime(gen, 1500)
+  }
+}
+
+/** 多条远程事件串行排队（与本地动作一致：一段演完再演下一段）。 */
+function enqueueRemoteEvents(events: CampaignRealtimeEventView[], gen: number): void {
+  for (const event of events) {
+    realtimeChain = realtimeChain
+      .then(async () => {
+        if (gen !== realtimeGeneration || realtimeUnmounted) {
+          return
+        }
+        await handleRemoteRealtimeEvent(event, gen)
+      })
+      .catch(() => undefined)
+  }
+}
+
+/** 本地动作还在播骰子 / 演出时，远程事件先等它收尾，避免两个动画抢同一覆盖层。 */
+async function waitForLocalActionIdle(gen: number): Promise<void> {
+  const deadline = Date.now() + 30000
+  while (acting.value && gen === realtimeGeneration && !realtimeUnmounted && Date.now() < deadline) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 60))
+  }
+}
+
+async function playRemoteMoveAnimation(
+  tokenId: string,
+  steps: { rowNo: number; colNo: number }[]
+): Promise<void> {
+  const handle = activeRendererHandle()
+  if (!handle || typeof handle.playMovePath !== 'function' || !tokenId || steps.length === 0) {
+    return
+  }
+  try {
+    // 事件里的 movePath 与后端实际行走路径同形：不含起点、含终点。
+    await handle.playMovePath(tokenId, steps.map((step) => ({ rowNo: step.rowNo, colNo: step.colNo })), 150)
+  } catch {
+    // 动画是纯视觉：失败不影响随后对 /board 真值的刷新
+  }
+}
+
+/**
+ * 重放一条其他参与者的动作：与提交方同一套表演顺序——
+ * MOVE 先逐格移动；其他动作先骰子（有骰值才播）再动作反馈；最后刷新桌面真值。
+ */
+async function handleRemoteRealtimeEvent(event: CampaignRealtimeEventView, gen: number): Promise<void> {
+  const action = event.action
+  if (!action || !action.actionId) {
+    return
+  }
+  if (realtimeSeenActionIds.has(action.actionId)) {
+    return
+  }
+  realtimeSeenActionIds.add(action.actionId)
+  if (realtimeSeenActionIds.size > 500) {
+    const oldest = realtimeSeenActionIds.values().next().value
+    if (oldest) {
+      realtimeSeenActionIds.delete(oldest)
+    }
+  }
+  await waitForLocalActionIdle(gen)
+  if (gen !== realtimeGeneration || realtimeUnmounted) {
+    return
+  }
+  const stale =
+    typeof event.occurredAt === 'number' && event.occurredAt > 0 && Date.now() - event.occurredAt > REALTIME_STALE_MS
+  const mapMatches = !event.mapId || !board.value?.mapId || event.mapId === board.value.mapId
+  if (!stale) {
+    try {
+      if (action.actionType === 'MOVE') {
+        if (mapMatches && event.movePath?.length) {
+          await playRemoteMoveAnimation(action.actorCampaignCharacterId, event.movePath)
+        }
+      } else if (action.actionType !== 'END_TURN' && mapMatches) {
+        await playDiceAnimation(action)
+        await playActionFxAnimation(action)
+      }
+    } catch {
+      // 纯视觉失败不阻断真值刷新
+    }
+  }
+  if (gen !== realtimeGeneration || realtimeUnmounted) {
+    return
+  }
+  await loadBoard()
 }
 
 /** 本次行动的**行动者 campaignCharacterId**（战斗内 = 当前行动者；无战斗 = 面板行动者 `panelActor`，
@@ -4908,6 +5103,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  realtimeUnmounted = true
+  resetRealtime()
   if (aiPollTimer) {
     clearInterval(aiPollTimer)
     aiPollTimer = null
@@ -5576,6 +5773,7 @@ watch(
     itemsOwnerCampaignCharacterId.value = ''
     // ：换战役 = 回到默认的「跟随行动者」，别把上一场战役选过的章号带过来
     chapterSelection.value = AUTO_CHAPTER
+    startRealtime()
     void loadBoard()
     void loadMyCards()
   },
@@ -7009,7 +7207,7 @@ function exitV2Desktop(): void {
               data-testid="v2-dialogue-role-filter"
             >
               <el-option
-                v-for="char in characters"
+                v-for="char in myCharacters"
                 :key="char.campaignCharacterId"
                 :label="char.characterName ?? char.characterId"
                 :value="char.campaignCharacterId"
@@ -7558,7 +7756,7 @@ function exitV2Desktop(): void {
           data-testid="board-dialogue-role-filter"
         >
           <el-option
-            v-for="char in characters"
+            v-for="char in myCharacters"
             :key="char.campaignCharacterId"
             :label="char.characterName ?? char.characterId"
             :value="char.campaignCharacterId"

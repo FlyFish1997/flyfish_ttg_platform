@@ -2981,6 +2981,30 @@ export interface CampaignActionView {
 }
 
 /**
+ * 战役桌面实时动作事件（2026-12-23）：其他参与者轮询 `GET /api/campaigns/{id}/realtime` 得到，
+ * 用来在本机重放与提交方相同的动画（骰子 → 动作反馈 → 移动路径 → 刷新真值）。
+ *
+ * `action` 就是动作的即时回执；`movePath` 仅 `MOVE` 非空（不含起点、含终点）；
+ * `originClientId` 是发起标签页的随机 id，发起标签页看到自己的事件时忽略。
+ */
+export interface CampaignRealtimeEventView {
+  seq: number
+  /** `ACTION` = 普通动作；`SAY` = 对话（只发给说话者 / 对话对象 / 听者名下的操作者）。 */
+  type: string
+  action: CampaignActionView
+  movePath: { rowNo: number; colNo: number }[]
+  mapId: string | null
+  originClientId: string | null
+  occurredAt: number
+}
+
+/** `GET /api/campaigns/{id}/realtime?afterSeq=` 的响应。 */
+export interface CampaignRealtimePollView {
+  latestSeq: number
+  events: CampaignRealtimeEventView[]
+}
+
+/**
  * **一条对话记录**（契约 **§138.3** / 业务规则 §79，`GET /api/campaigns/{id}/dialogues`）。
  *
  * 一行 = 一次「对话」行动（`SAY`）落下的那句台词。`listenerCampaignCharacterId` 为 `null`

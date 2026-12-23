@@ -68,8 +68,10 @@ public class CampaignActionController {
     @PreAuthorize("isAuthenticated()")
     public ApiResponse<BattleDtos.BattleActionView> act(
             @PathVariable String campaignId,
+            /** 发起标签页的随机 id（可选）：实时事件原样带回，发起标签页据此忽略自己的回显。 */
+            @RequestParam(required = false) String clientId,
             @Valid @RequestBody BattleDtos.BattleActionRequest request) {
-        return ApiResponse.ok(battleService.executeCampaignAction(campaignId, CurrentUser.id(), request));
+        return ApiResponse.ok(battleService.executeCampaignAction(campaignId, CurrentUser.id(), request, clientId));
     }
 
     /**
