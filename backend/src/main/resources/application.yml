@@ -160,3 +160,8 @@ app:
   ai-decision:
     # 请求超时（毫秒）。默认 60 秒，必须大于 aicenter 侧的模型超时（默认 50 秒）。
     timeout-ms: ${APP_AI_DECISION_TIMEOUT_MS:60000}
+
+  # 规则问答协议 v1.0：/v2/rule-qa 出站客户端（D187）。连接地址与 Bearer 令牌来自平台级 AI 中心配置。
+  ai-rule-qa:
+    # 请求超时（毫秒）。默认 35 秒，必须大于 aicenter 侧的规则问答模型超时（默认 30 秒）。
+    timeout-ms: ${APP_AI_RULE_QA_TIMEOUT_MS:35000}

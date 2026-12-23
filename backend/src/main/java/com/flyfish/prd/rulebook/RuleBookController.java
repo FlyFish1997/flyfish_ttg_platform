@@ -5,12 +5,14 @@ import com.flyfish.prd.security.Roles;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 业务规则书只读接口（3 个端点）。
+ * 业务规则书只读接口（4 个端点）。
  *
  * 权限与「内容创作」菜单一致：仅店家 / 管理员（{@code SHOP_OR_ADMIN}）；玩家调用 → {@code 40300}。
  * 规则书是系统内置只读数据，没有写端点。
@@ -20,9 +22,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class RuleBookController {
 
     private final RuleBookService ruleBookService;
+    private final RuleBookQaService ruleBookQaService;
 
-    public RuleBookController(RuleBookService ruleBookService) {
+    public RuleBookController(RuleBookService ruleBookService, RuleBookQaService ruleBookQaService) {
         this.ruleBookService = ruleBookService;
+        this.ruleBookQaService = ruleBookQaService;
     }
 
     /** 书籍信息 + 卷章目录（不含正文）。 */
@@ -45,5 +49,15 @@ public class RuleBookController {
     public ApiResponse<RuleBookDtos.RuleBookSearchResult> search(
             @RequestParam(name = "q", required = false) String q) {
         return ApiResponse.ok(ruleBookService.search(q));
+    }
+
+    /**
+     * 语义问答（只读）：本地检索切片 → AI 中心模型作答与引用校验；未配置 / 超时 / 远端失败时
+     * 降级为派生关键词的既有模糊查询结果，不向界面抛 5xx。
+     */
+    @PostMapping("/qa")
+    @PreAuthorize(Roles.SHOP_OR_ADMIN)
+    public ApiResponse<RuleBookDtos.RuleQaResponse> qa(@RequestBody RuleBookDtos.RuleQaRequest request) {
+        return ApiResponse.ok(ruleBookQaService.qa(request));
     }
 }

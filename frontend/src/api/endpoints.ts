@@ -100,6 +100,7 @@ import type {
   RuleBookChapter,
   RuleBookSearchResult,
   RuleBookToc,
+  RuleQaResult,
   SaveBuffRequest,
   SaveCampaignBuffRequest,
   SaveForbiddenRequest,
@@ -2622,5 +2623,7 @@ export const ruleBookApi = {
   toc: () => http.get<RuleBookToc>('/api/rule-book/toc'),
   chapter: (chapterId: string) =>
     http.get<RuleBookChapter>(`/api/rule-book/chapters/${encodeURIComponent(chapterId)}`),
-  search: (q: string) => http.get<RuleBookSearchResult>(`/api/rule-book/search?q=${encodeURIComponent(q)}`)
+  search: (q: string) => http.get<RuleBookSearchResult>(`/api/rule-book/search?q=${encodeURIComponent(q)}`),
+  /** 语义问答（规则问答协议 §7）：一个自然语言问题，失败按 ApiError 抛出。 */
+  qa: (question: string) => http.post<RuleQaResult>('/api/rule-book/qa', { question })
 }

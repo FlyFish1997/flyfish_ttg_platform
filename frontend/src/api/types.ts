@@ -3847,3 +3847,42 @@ export interface RuleBookSearchResult {
   total: number
   hits: RuleBookSearchHit[]
 }
+
+// ---------- 业务规则书 · 语义问答（规则问答协议 §7） ----------
+
+/** 语义问答的章节引用：citations 与 candidateChapters 共用同一形状。 */
+export interface RuleQaChapterRef {
+  ruleChapterId: string
+  chapterNo: string
+  title: string
+  volumeId: string
+  volumeNo: string
+  volumeTitle: string
+  /** 命中切片或标题所在片段。 */
+  excerpt: string
+}
+
+/** 语义问答的三种结果：有依据作答 / 无足够依据 / 降级为关键词检索。 */
+export type RuleQaMode = 'ANSWERED' | 'NO_EVIDENCE' | 'DEGRADED'
+
+/** 降级原因（仅 DEGRADED 有值）。 */
+export type RuleQaDegradeReason = 'NOT_CONFIGURED' | 'TIMEOUT' | 'MODEL_ERROR'
+
+/** `POST /api/rule-book/qa` 的响应 data（与冻结协议 §7 逐字对齐）。 */
+export interface RuleQaResult {
+  /** 去首尾空白后的问题。 */
+  question: string
+  mode: RuleQaMode
+  /** 仅 ANSWERED 非空；其他模式为空串。 */
+  answer: string
+  /** 仅 ANSWERED 非空；引用章节列表。 */
+  citations: RuleQaChapterRef[]
+  /** 仅 NO_EVIDENCE 非空（检索有候选章节时）；其他模式为空数组。 */
+  candidateChapters: RuleQaChapterRef[]
+  /** 仅 DEGRADED 为三种降级原因之一。 */
+  degradeReason: RuleQaDegradeReason | null
+  /** 仅 DEGRADED 有值，后端固定话术，界面逐字展示。 */
+  degradeMessage: string | null
+  /** 仅 DEGRADED 非空；与既有 `GET /api/rule-book/search` 结果同形。 */
+  search: RuleBookSearchResult | null
+}
