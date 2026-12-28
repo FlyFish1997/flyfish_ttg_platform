@@ -141,7 +141,7 @@ flyfish_prd/
 .\stop.ps1 -All
 ```
 
-常用参数：`-Demo` 造演示数据；`-Acceptance` 只造验收数据集（隐含 `-Demo`）；`-Smoke` 使用独立库 `backend\data-smoke` 与端口 9091/5174（隐含 `-Demo`）；`-Reset` 先删对应数据目录再启动（仅用于确认空库重建，脚本先做端口占用检查）；`-Port` / `-FrontendPort` 改端口，`-WithFrontend` 时自动设置 Vite 代理目标。详细参数与生产部署见 [部署与启动](docs/部署与启动.md)。
+常用参数：`-Demo` 造演示数据；`-Acceptance` 只造验收数据集（隐含 `-Demo`）；`-Smoke` 使用独立库 `backend\data-smoke` 与端口 9091/5174（隐含 `-Demo`）；`-Reset` 先删对应数据目录再启动（仅用于确认空库重建，脚本先做端口占用检查）；`-Port` / `-FrontendPort` 改端口，`-WithFrontend` 时自动设置 Vite 代理目标。缺少 `.sandbox/settings.xml` 时使用默认 Maven 仓库；缺少前端依赖时 `-WithFrontend` 自动执行 `pnpm install --frozen-lockfile`，安装失败才降级为仅启动后端。详细参数与生产部署见 [部署与启动](docs/部署与启动.md)。
 
 ### 手动启动
 

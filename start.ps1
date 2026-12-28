@@ -75,11 +75,8 @@ if ($Acceptance) {
     $Demo = $true
 }
 $settings = Join-Path $repoRoot '.sandbox\settings.xml'
-
-if (-not (Test-Path $settings)) {
-    Write-Warning "找不到 $settings —— 没有它 Maven 会去公网仓库。若你的环境本来就能联网，可以忽略。"
-    $settings = $null
-}
+# `.sandbox/settings.xml` 只用于本机离线 Maven；缺失时静默使用默认仓库配置。
+if (-not (Test-Path -LiteralPath $settings)) { $settings = $null }
 
 # ---- 0. 预检：目标端口不得已被占用 ----------------------------------------
 # ⚠️ 这一步**必须在删开发库之前**（批次 63 的故障实证，2026-11-01）：
@@ -197,7 +194,7 @@ if ($Acceptance) {
 }
 if ($Smoke) {
     Write-Host "      库形态：**冒烟专用**（库 data-smoke，端口 $Port，前端 $FrontendPort，AI 中心已开）" -ForegroundColor Yellow
-    Write-Host '      冒烟命令：$env:E2E_BASE="http://127.0.0.1:'$FrontendPort'"; node frontend/e2e/smoke.mjs' -ForegroundColor DarkGray
+    Write-Host "      冒烟命令：`$env:E2E_BASE=`"http://127.0.0.1:$FrontendPort`"; node frontend/e2e/smoke.mjs" -ForegroundColor DarkGray
 }
 if ($Demo) { Write-Host '      演示账号：demo_shop / demo_player / demo_player2，密码都是 Demo12345' -ForegroundColor Green }
 
@@ -224,53 +221,53 @@ if ($WithFrontend) {
     }
     if ($listening) {
         Write-Host "      $FrontendPort 已在运行，跳过启动（$frontendUrl）" -ForegroundColor Yellow
-    } elseif (-not (Test-Path (Join-Path $frontendDir 'node_modules'))) {
-        Write-Host '      frontend/node_modules 不存在，跳过前端（后端照常起）。补救：' -ForegroundColor Yellow
-        Write-Host '        cd frontend; pnpm.cmd install' -ForegroundColor Yellow
     } else {
-        # 用 pnpm.cmd：跨 shell 稳定（脚本里写死，不改）
-        $pnpmExe = (Get-Command pnpm.cmd -ErrorAction SilentlyContinue).Source
-        if (-not $pnpmExe) {
-            Write-Host '      PATH 里找不到 pnpm.cmd，跳过前端（后端照常起）。补救：' -ForegroundColor Yellow
-            Write-Host '        cd frontend; pnpm.cmd install' -ForegroundColor Yellow
-        } else {
-            try {
-                if (-not (Test-Path $probeDir)) { New-Item -ItemType Directory -Path $probeDir | Out-Null }
-                $outLog = Join-Path $probeDir 'frontend-dev.out.log'
-                $errLog = Join-Path $probeDir 'frontend-dev.err.log'
-                # `-Port 8002` 这类非 8001 后端：Vite 代理默认仍指 8001 → 界面会静默打错后端。
-                # 子进程**继承**父进程当前环境，所以在 Start-Process 之前设好即可（批次 13 验证者的发现①）。
-                $proxyTarget = "http://127.0.0.1:$Port"
-                $env:VITE_PROXY_TARGET = $proxyTarget
+        try {
+            $nodeCmd = Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $nodeCmd -or -not $nodeCmd.Source) { throw 'PATH 中找不到 node，请先安装 Node.js' }
+            $nodeExe = $nodeCmd.Source
+            $viteEntry = Join-Path $frontendDir 'node_modules\vite\bin\vite.js'
+            if (-not (Test-Path -LiteralPath $viteEntry)) {
+                $pnpmCmd = Get-Command pnpm.cmd -ErrorAction SilentlyContinue | Select-Object -First 1
+                if (-not $pnpmCmd) { $pnpmCmd = Get-Command pnpm.exe -ErrorAction SilentlyContinue | Select-Object -First 1 }
+                if (-not $pnpmCmd) { $pnpmCmd = Get-Command pnpm -ErrorAction SilentlyContinue | Select-Object -First 1 }
+                if (-not $pnpmCmd -or -not $pnpmCmd.Source) { throw 'PATH 中找不到 pnpm，请先安装 pnpm' }
+                Write-Host '      未找到前端依赖，正在安装（pnpm install --frozen-lockfile）……' -ForegroundColor Yellow
+                Push-Location $frontendDir
                 try {
-                    # 直接调 `node node_modules/vite/bin/vite.js`，**不再经 `pnpm run dev` 转发**。
-                    #
-                    # 批次 64 实证：`pnpm run dev -- --port 5174 --strictPort` 在 pnpm 10 上会把
-                    # `--` **原样**传给 vite（实测启动日志 `$ vite "--" "--port" "5174"`），
-                    # vite 忽略这些参数、仍旧起在默认 9090 —— 于是「换了前端端口」这件事静默失败，
-                    # 而表面上一切正常（9090 起来了、代理已指向新后端），极难发现。
-                    # 直接调 vite 既能确定性地传参，也少一层包装进程（停的时候不用 /T 连子进程）。
-                    $nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
-                    if (-not $nodeExe) { throw 'PATH 里找不到 node' }
-                    $viteEntry = Join-Path $frontendDir 'node_modules\vite\bin\vite.js'
-                    if (-not (Test-Path $viteEntry)) { throw "找不到 $viteEntry" }
-                    $fe = Start-Process -FilePath $nodeExe `
-                            -ArgumentList @($viteEntry, '--port', "$FrontendPort", '--strictPort') `
-                            -WorkingDirectory $frontendDir `
-                            -RedirectStandardOutput $outLog -RedirectStandardError $errLog `
-                            -WindowStyle Hidden -PassThru
+                    & $pnpmCmd.Source install --frozen-lockfile
+                    $installExit = $LASTEXITCODE
                 } finally {
-                    Remove-Item Env:\VITE_PROXY_TARGET -ErrorAction SilentlyContinue
+                    Pop-Location
                 }
-                Write-Host "      前端已在后台启动：$frontendUrl（PID $($fe.Id)，首次要几秒才可访问）" -ForegroundColor Green
-                # 关窗口只停后端；把停前端的准确命令直接打在屏幕上，省得去翻文档。
-                Write-Host "      停前端：Stop-Process -Id $($fe.Id) -Force（或按端口：Stop-Process -Id (Get-NetTCPConnection -State Listen -LocalPort $FrontendPort).OwningProcess -Force）" -ForegroundColor DarkGray
-                Write-Host "      代理目标：$proxyTarget" -ForegroundColor DarkGray
-                Write-Host "      日志：$outLog / $errLog" -ForegroundColor DarkGray
-            } catch {
-                Write-Host "      前端启动失败：$($_.Exception.Message)" -ForegroundColor Yellow
-                Write-Host '        （后端照常起；修好后可手动 cd frontend; pnpm.cmd run dev）' -ForegroundColor Yellow
+                if ($installExit -ne 0) { throw "前端依赖安装失败（pnpm 退出码 $installExit）" }
+                if (-not (Test-Path -LiteralPath $viteEntry)) { throw "依赖安装后仍找不到 $viteEntry" }
             }
+            if (-not (Test-Path $probeDir)) { New-Item -ItemType Directory -Path $probeDir | Out-Null }
+            $outLog = Join-Path $probeDir 'frontend-dev.out.log'
+            $errLog = Join-Path $probeDir 'frontend-dev.err.log'
+            # `-Port 8002` 这类非 8001 后端：Vite 代理默认仍指 8001 → 界面会静默打错后端。
+            # 子进程继承父进程当前环境，所以在 Start-Process 之前设好即可。
+            $proxyTarget = "http://127.0.0.1:$Port"
+            $env:VITE_PROXY_TARGET = $proxyTarget
+            try {
+                # 直接调 `node node_modules/vite/bin/vite.js`，保证端口参数原样传给 Vite。
+                $fe = Start-Process -FilePath $nodeExe `
+                        -ArgumentList @($viteEntry, '--port', "$FrontendPort", '--strictPort') `
+                        -WorkingDirectory $frontendDir `
+                        -RedirectStandardOutput $outLog -RedirectStandardError $errLog `
+                        -WindowStyle Hidden -PassThru
+            } finally {
+                Remove-Item Env:\VITE_PROXY_TARGET -ErrorAction SilentlyContinue
+            }
+            Write-Host "      前端已在后台启动：$frontendUrl（PID $($fe.Id)，首次要几秒才可访问）" -ForegroundColor Green
+            # 关窗口只停后端；把停前端的准确命令直接打在屏幕上，省得去翻文档。
+            Write-Host "      停前端：Stop-Process -Id $($fe.Id) -Force（或按端口：Stop-Process -Id (Get-NetTCPConnection -State Listen -LocalPort $FrontendPort).OwningProcess -Force）" -ForegroundColor DarkGray
+            Write-Host "      代理目标：$proxyTarget" -ForegroundColor DarkGray
+            Write-Host "      日志：$outLog / $errLog" -ForegroundColor DarkGray
+        } catch {
+            Write-Host "      前端启动失败：$($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host '        （后端照常启动；修复后重新运行 .\start.ps1 -WithFrontend）' -ForegroundColor Yellow
         }
     }
     Write-Host '      后端在**这个窗口**（前台），前端在**后台**：关掉这个窗口只会停后端。' -ForegroundColor DarkGray
