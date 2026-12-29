@@ -109,7 +109,7 @@ if ($portTaken) {
     Write-Host ''
     Write-Host "✗ 端口 $Port 已被占用，已中止（**没有**删开发库）。" -ForegroundColor Red
     Write-Host "  占用进程：PID $ownerId（$ownerName）" -ForegroundColor Yellow
-    if ($ownerCmd -match 'flyfish|FlyfishPrdApplication') {
+    if ($ownerCmd -match 'flyfish|FlyfishTtgPlatformApplication') {
         Write-Host '  这个进程看起来就是**本项目的后端**（很可能是一个忘了关的旧实例）。' -ForegroundColor Yellow
         Write-Host '  它仍握着开发库；此时加 -Reset 会删掉库文件、再连回它的老库，报错会是' -ForegroundColor Yellow
         Write-Host '  `Column "COVER_URL" not found` 这种看不懂的形式（批改表结构后尤其明显）。' -ForegroundColor Yellow

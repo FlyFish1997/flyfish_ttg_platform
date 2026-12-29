@@ -1,7 +1,7 @@
 {
   "ruleBookId": "RB-0001",
   "bookName": "业务规则书",
-  "bookDesc": "flyfish_prd 现行业务规则手册：按卷分章整理现行有效的规则，供店家与主持人查阅。先看目录，点章节读正文；支持模糊查询。",
+  "bookDesc": "flyfish_ttg_platform 现行业务规则手册：按卷分章整理现行有效的规则，供店家与主持人查阅。先看目录，点章节读正文；支持模糊查询。",
   "edition": "2026-12-18 现行版",
   "volumes": [
     {

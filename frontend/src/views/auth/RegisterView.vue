@@ -109,7 +109,7 @@ onMounted(() => {
   <div class="page">
     <el-card class="card">
       <template #header>
-        <div class="title">flyfish_prd · 注册玩家账号</div>
+        <div class="title">flyfish_ttg_platform · 注册玩家账号</div>
       </template>
 
       <el-form ref="formRef" :model="form" :rules="rules" label-width="80px" @submit.prevent="onSubmit">

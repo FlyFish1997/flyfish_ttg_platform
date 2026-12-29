@@ -1,6 +1,6 @@
 # 表结构设计与生成
 
-PRD 的 H2 表结构以 `designs/*.json` 为设计源，由独立工具 `ctdutil` 生成 `schema.sql`；字典种子、人工约束与文档自动段同步生成。
+flyfish_ttg_platform 的 H2 表结构以 `designs/*.json` 为设计源，由独立工具 `ctdutil` 生成 `schema.sql`；字典种子、人工约束与文档自动段同步生成。
 
 ## 文件
 

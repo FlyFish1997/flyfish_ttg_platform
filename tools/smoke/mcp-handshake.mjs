@@ -140,8 +140,8 @@ const init = await rpc('initialize', {
 }, 1);
 check('带令牌 initialize 成功', init.status === 200, `HTTP ${init.status}`);
 check('握手返回会话ID', Boolean(sessionId), String(sessionId));
-check('服务端自报名（serverInfo.name = flyfish-prd）',
-  init.json?.result?.serverInfo?.name === 'flyfish-prd', JSON.stringify(init.json?.result?.serverInfo));
+check('服务端自报名（serverInfo.name = flyfish-ttg-platform）',
+  init.json?.result?.serverInfo?.name === 'flyfish-ttg-platform', JSON.stringify(init.json?.result?.serverInfo));
 if (init.status !== 200) { console.log('\n握手失败，后续无法继续。'); process.exit(1); }
 
 await rpc('notifications/initialized', undefined, undefined);

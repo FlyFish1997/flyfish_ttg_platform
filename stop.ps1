@@ -8,7 +8,7 @@
     .\stop.ps1 -WhatIf             # 只列出会停哪些进程，**不动手**
 
   只停「本仓库的进程」：
-    - 后端：命令行含 FlyfishPrdApplication，或是 spring-boot:run + 本仓库的 backend/pom.xml
+    - 后端：命令行含 FlyfishTtgPlatformApplication，或是 spring-boot:run + 本仓库的 backend/pom.xml
     - 前端：命令行含本仓库的 node_modules/vite/bin/vite.js
   端口上若蹲着**别的程序**（例如你自己另起的 Vite、或系统服务），一律跳过并打印出来，
   不按端口盲杀——那是按端口停的固有代价，本脚本刻意不付。
@@ -75,7 +75,7 @@ function Test-IsRepoProcess {
     if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $false }
 
     # 后端：Spring Boot 主类，或 spring-boot:run 且指向本仓库 pom
-    if ($CommandLine -match 'com\.flyfish\.prd\.FlyfishPrdApplication') { return $true }
+    if ($CommandLine -match 'com\.flyfish\.prd\.FlyfishTtgPlatformApplication') { return $true }
     if ($CommandLine -match 'spring-boot:run' -and $CommandLine -match 'backend[\\/]pom\.xml') { return $true }
 
     # 前端：本仓库的 vite 入口（路径里带 frontend/node_modules/vite/bin/vite.js）
@@ -146,7 +146,7 @@ foreach ($key in $candidates.Keys) {
     $c = $candidates[$key]
     # 后端有两种进程：Maven 父进程（spring-boot:run）与真正的 Spring Boot JVM。
     # 停后端时两者都要停——只停父进程会留下孤儿 JVM 占着原后端端口。
-    if ($c.Name -eq 'java.exe' -and $c.Cmd -match 'FlyfishPrdApplication') { $role = '后端' }
+    if ($c.Name -eq 'java.exe' -and $c.Cmd -match 'FlyfishTtgPlatformApplication') { $role = '后端' }
     elseif ($c.Name -eq 'java.exe') { $role = '后端（Maven 父进程）' }
     elseif ($c.Name -eq 'node.exe') { $role = '前端' }
     else { $role = '进程' }

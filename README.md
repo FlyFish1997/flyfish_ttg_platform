@@ -1,4 +1,4 @@
-# flyfish_prd
+# flyfish_ttg_platform
 
 flyfish 战棋桌游跑团系统的内容管理与战役运行平台。后端提供 REST 接口、权限与业务规则、AI 托管与规则问答、MCP 工具；前端提供店家/管理员工作台、玩家角色与战役桌面、3D/2D 棋盘。
 
@@ -73,7 +73,7 @@ flyfish 战棋桌游跑团系统的内容管理与战役运行平台。后端提
 
 ### AI 中心集成与 MCP
 
-- AI 中心是独立服务。PRD 通过平台级单行配置 `T_AI_CENTER_ADMIN_CONFIG(admin_id='PLATFORM')` 保存地址、用户 ID 与加密 Bearer Token； worldview/persona 显式同步也复用该连接。
+- AI 中心是独立服务。flyfish_ttg_platform 通过平台级单行配置 `T_AI_CENTER_ADMIN_CONFIG(admin_id='PLATFORM')` 保存地址、用户 ID 与加密 Bearer Token； worldview/persona 显式同步也复用该连接。
 - MCP 端点 `POST /mcp`，Streamable HTTP；共 163 个工具：57 只读、24 非破坏性写、82 改动既有记录写。覆盖内容创作与定义/价格全部店家功能；支持 OAuth 2.1 或手工 Bearer 登录令牌。详见 [MCP 适配层](docs/MCP适配层.md)。
 
 ## 技术栈
@@ -88,7 +88,7 @@ flyfish 战棋桌游跑团系统的内容管理与战役运行平台。后端提
 ## 目录结构
 
 ```text
-flyfish_prd/
+flyfish_ttg_platform/
 ├─ backend/
 │  ├─ pom.xml
 │  └─ src/main/

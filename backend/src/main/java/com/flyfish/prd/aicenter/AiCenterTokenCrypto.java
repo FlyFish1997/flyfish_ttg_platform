@@ -37,6 +37,7 @@ import java.util.Base64;
 public class AiCenterTokenCrypto {
 
     private static final String CIPHER_PREFIX = "v1:";
+    // 密钥派生与 AAD 标签保持既有值，确保项目更名后旧密文仍可解密。
     private static final String KEY_DERIVATION_LABEL = "flyfish-prd:ai-center-token-key:v1";
     private static final String AAD_PREFIX = "flyfish-prd:ai-center-token:v1:";
     private static final int IV_BYTES = 12;

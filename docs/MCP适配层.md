@@ -48,7 +48,7 @@ MCP 工具标注（`tools/list` 的 annotations）与数量：
 | 方式 | 说明 |
 |---|---|
 | **OAuth 2.1（推荐）** | 支持 MCP 2025-06-18 Authorization 的客户端只填 URL：无令牌请求 `/mcp` 得 401 + `WWW-Authenticate` → 读取 `/.well-known/oauth-protected-resource/mcp` → 授权服务器发现 → `/oauth2/register` 动态注册 → `/oauth2/authorize`（强制 PKCE）→ 用户在同意页登录并同意 → `/oauth2/token` 换 access token（默认 15 分钟，RS256）与 refresh token（默认 30 天），自动续期 |
-| **手工令牌（兜底）** | 客户端配置 `Authorization: Bearer <JWT>`；取自 PRD 登录接口 `POST /api/auth/login`，HS256，默认 12 小时有效，过期后重新获取 |
+| **手工令牌（兜底）** | 客户端配置 `Authorization: Bearer <JWT>`；取自 flyfish_ttg_platform 登录接口 `POST /api/auth/login`，HS256，默认 12 小时有效，过期后重新获取 |
 
 - 首次接入需在浏览器登录并点击同意；撤销访问在「我的授权」页解除授权（粒度：一个用户 × 一个客户端），管理员可在「OAuth 客户端」页禁用客户端。
 - 服务端仅保存令牌的 SHA-256 摘要，不保存原文；OAuth 公钥通过 `/oauth2/jwks` 暴露。
@@ -76,7 +76,7 @@ node -e "fetch('http://127.0.0.1:8001/api/auth/login',{method:'POST',headers:{'C
 ```jsonc
 {
   "mcpServers": {
-    "flyfish-prd": {
+    "flyfish-ttg-platform": {
       "type": "http",
       "url": "http://127.0.0.1:8001/mcp",
       "headers": { "Authorization": "Bearer <登录返回的 token>" }
@@ -85,7 +85,7 @@ node -e "fetch('http://127.0.0.1:8001/api/auth/login',{method:'POST',headers:{'C
 }
 ```
 
-支持 OAuth 的宿主只填写 URL `https://<PRD 对外地址>/mcp` 即可发起发现与授权。启动日志应出现 `Registered tools: 163`。
+支持 OAuth 的宿主只填写 URL `https://<flyfish_ttg_platform 对外地址>/mcp` 即可发起发现与授权。启动日志应出现 `Registered tools: 163`。
 
 3. 参数形状以 `tools/list` 返回的 `inputSchema` 为准，有两种形态：
 

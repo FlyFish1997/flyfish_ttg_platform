@@ -3,7 +3,7 @@ server:
 
 spring:
   application:
-    name: flyfish-prd
+    name: flyfish-ttg-platform
 
   datasource:
     # H2 文件模式：库文件落在 backend/data/ 下（已 gitignore）
@@ -53,7 +53,7 @@ spring:
       server:
         # STREAMABLE：WebMVC 下能力最全的传输（SSE 自 2.0.0 起已弃用；STATELESS 不支持回问客户端）
         protocol: STREAMABLE
-        name: flyfish-prd
+        name: flyfish-ttg-platform
         version: 0.1.0
         type: SYNC
         instructions: >

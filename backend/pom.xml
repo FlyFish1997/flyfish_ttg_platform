@@ -12,9 +12,9 @@
   </parent>
 
   <groupId>com.flyfish</groupId>
-  <artifactId>flyfish-prd-backend</artifactId>
+  <artifactId>flyfish-ttg-platform-backend</artifactId>
   <version>0.1.0-SNAPSHOT</version>
-  <name>flyfish-prd-backend</name>
+  <name>flyfish-ttg-platform-backend</name>
   <description>前后端分离系统 —— 后端（Spring Boot + H2 文件模式）</description>
 
   <properties>

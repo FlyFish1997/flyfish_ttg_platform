@@ -277,7 +277,7 @@ function goMyAuthorizations(): void {
     <!-- 全屏桌面（用户 2026-12-12 第 1 条）：命中 route.meta.fullScreen 时整块侧栏不渲染，
          页面自己画「收起桌面」按钮离开。用 v-if 而不是 CSS 隐藏：隐藏后侧栏仍占位，画布算出来的可用高度会偏小。 -->
     <el-aside v-if="!fullScreen" :width="asideWidth" class="aside">
-      <div class="brand">flyfish_prd</div>
+      <div class="brand">flyfish_ttg_platform</div>
       <!-- `data-testid` 给端到端脚本用：`el-sub-menu` 会再渲染出嵌套的 `.el-menu--inline`，
            冒烟里 `page.locator('.el-menu')` 会命中 6 个元素（strict mode 报错），根菜单必须有稳定选择器。 -->
       <!--

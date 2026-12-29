@@ -39,7 +39,7 @@ async function onSubmit(): Promise<void> {
   <div class="page">
     <el-card class="card">
       <template #header>
-        <div class="title">flyfish_prd · 登录</div>
+        <div class="title">flyfish_ttg_platform · 登录</div>
       </template>
 
       <el-form label-width="80px" @submit.prevent="onSubmit">

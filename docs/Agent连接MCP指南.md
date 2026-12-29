@@ -1,6 +1,6 @@
 # Agent 连接 MCP 指南
 
-你是要连接 flyfish_prd MCP 的 Agent。按本指南完成连接与自检，再调用工具。工具范围与安全边界见 [MCP 适配层](MCP适配层.md)。
+你是要连接 flyfish_ttg_platform MCP 的 Agent。按本指南完成连接与自检，再调用工具。工具范围与安全边界见 [MCP 适配层](MCP适配层.md)。
 
 ## 执行清单
 
@@ -8,7 +8,7 @@
 2. 用第 2.1 节探测用户给出的端点。未认证请求必须返回 401。
 3. 用第 2.2 节选择令牌获取方式。`/mcp` 只接受 Bearer 令牌；宿主支持 MCP 授权时用 OAuth 2.1 获取 access token，否则用登录接口换取登录令牌。
 4. 用第 2.3 节配置 MCP 宿主。没有 MCP 宿主时，用第 3.3 节直接发 JSON-RPC 请求。
-5. 用第 3.3 节的自检脚本或 `whoami` 工具确认连接。确认 `serverInfo.name` 为 `flyfish-prd`，工具数为 163，`userType` 为 `SHOP` 或 `ADMIN`。
+5. 用第 3.3 节的自检脚本或 `whoami` 工具确认连接。确认 `serverInfo.name` 为 `flyfish-ttg-platform`，工具数为 163，`userType` 为 `SHOP` 或 `ADMIN`。
 6. 调用工具前读取 `tools/list` 的实时 schema。入参形态与工具名以实时返回为准。
 7. 调用 `destructiveHint=true` 的工具前，先向用户确认。写操作后用 `get_*` 或 `list_*` 读回结果。报告、日志与文件中不得出现令牌或密码。
 
@@ -18,7 +18,7 @@
 |---|---|
 | 端点 | 用户提供的完整 MCP URL；当前实现为 `POST /mcp`，后端默认端口 `8001`。实际主机、端口、路径以用户给出的地址为准 |
 | 传输 | Streamable HTTP；JSON-RPC 2.0；不使用旧版 HTTP+SSE 传输（响应格式仍可以是 `text/event-stream`） |
-| 服务名 | `flyfish-prd`（`initialize` 返回的 `serverInfo.name`） |
+| 服务名 | `flyfish-ttg-platform`（`initialize` 返回的 `serverInfo.name`） |
 | 工具 | 当前版本 **163** 个：57 只读、24 非破坏性写、82 改动既有记录的写；只暴露工具，不提供 MCP resources 与 prompts |
 | 鉴权头 | 只有一种：`Authorization: Bearer <token>`。不接受其他 HTTP 鉴权头，也不接受 query 参数传令牌 |
 | 身份 | 取 Bearer 令牌对应的账号；不接受入参传入的身份字段 |
@@ -116,7 +116,7 @@ $env:FLYFISH_MCP_TOKEN = $login.data.token
 ```jsonc
 {
   "mcpServers": {
-    "flyfish-prd": {
+    "flyfish-ttg-platform": {
       "type": "http",
       "url": "<用户提供的完整 MCP 端点 URL>",
       "headers": { "Authorization": "Bearer <token>" }
@@ -153,10 +153,10 @@ DSH 用 `@deepseek-ai/dsh-mcp-client` 插件连接外部 MCP。当前安装版�
 
 ```yaml
 - insert:
-    - id: flyfish-prd-mcp
+    - id: flyfish-ttg-platform-mcp
       name: '@deepseek-ai/dsh-mcp-client'
         config:
-          serverName: flyfish_prd
+          serverName: flyfish_ttg_platform
           transport: streamable-http
           url: "<用户提供的完整 MCP 端点 URL>"
           toolLoading: on-demand
@@ -170,7 +170,7 @@ DSH 用 `@deepseek-ai/dsh-mcp-client` 插件连接外部 MCP。当前安装版�
 
 2. 你把两个文件写入工作区的独立目录后，交给用户通过 DSH「插件（Plugins）→ 添加插件（Add plugin）」安装。如果你有 `plugin_manager` 工具且有权限，可以调用 `plugin_manager({action:"install_bundle", target:"<包目录的绝对路径>"})`，并检查返回的 `application`。你不得修改用户 profile 的配置文件或启停无关插件。
 3. 宿主进程必须在启动时就有环境变量 `FLYFISH_MCP_TOKEN`。`!!js` 表达式在 DSH Host 中求值；你在 shell 工具里设置的临时环境变量不会传回 Host。若 DSH 已在运行且变量未设置，请用户在宿主环境中设置后重启，再验证连接。不得把真实令牌写入配置包、对话或仓库。
-4. 连接成功后，工具的公开名为 `mcp__flyfish_prd__<原始工具名>`。`toolLoading: on-demand` 让 163 个工具不全部进入每轮请求。先读系统提示中 `On-demand tools from MCP server flyfish_prd` 的清单，再调用 `mcp__flyfish_prd__load_tools`，入参示例：`{"tools":["whoami","list_my_scenarios"]}`。`tools` 只填清单中的原始工具名，不带 `mcp__flyfish_prd__` 前缀。加载成功后调用 `mcp__flyfish_prd__whoami`，入参 `{}`。加载只对当前 Agent 生效；子 Agent 必须自行加载。
+4. 连接成功后，工具的公开名为 `mcp__flyfish_ttg_platform__<原始工具名>`。`toolLoading: on-demand` 让 163 个工具不全部进入每轮请求。先读系统提示中 `On-demand tools from MCP server flyfish_ttg_platform` 的清单，再调用 `mcp__flyfish_ttg_platform__load_tools`，入参示例：`{"tools":["whoami","list_my_scenarios"]}`。`tools` 只填清单中的原始工具名，不带 `mcp__flyfish_ttg_platform__` 前缀。加载成功后调用 `mcp__flyfish_ttg_platform__whoami`，入参 `{}`。加载只对当前 Agent 生效；子 Agent 必须自行加载。
 5. `failOnStartupError: true` 让首次连接失败时插件激活失败。安装前先完成第 2.0 与 2.1 节。后端不可达或令牌无效时先修连接，不要反复重装。工具未出现时，检查配置包中的 URL、宿主环境变量、插件激活状态与 DSH 日志。
 
 ## 3. 直连协议：握手与自检
@@ -270,7 +270,7 @@ const init = await rpc('initialize', {
 }, 1);
 if (init?.error) throw new Error('initialize 失败：' + JSON.stringify(init.error));
 const server = init?.result?.serverInfo;
-if (server?.name !== 'flyfish-prd') throw new Error('目标不是 flyfish-prd：' + JSON.stringify(server));
+if (server?.name !== 'flyfish-ttg-platform') throw new Error('目标不是 flyfish-ttg-platform：' + JSON.stringify(server));
 await rpc('notifications/initialized');
 const list = await rpc('tools/list', {}, 2);
 if (list?.error) throw new Error('tools/list 失败：' + JSON.stringify(list.error));
@@ -291,14 +291,14 @@ if (whoResult?.isError !== false) throw new Error('whoami 工具错误：' + (wh
 if (!whoJson?.userId) throw new Error('whoami 结果缺少 userId：' + JSON.stringify(whoJson));
 if (!['SHOP', 'ADMIN'].includes(whoJson?.userType)) throw new Error('账号角色不是 SHOP 或 ADMIN：' + JSON.stringify(whoJson));
 if (count !== 163) throw new Error(`工具数为 ${count}，当前版本基线为 163；核对后端版本与端点`);
-console.log('OK: flyfish_prd MCP 可用');
+console.log('OK: flyfish_ttg_platform MCP 可用');
 ```
 
 预期输出（值以实际账号为准）：
 
 ```json
 {
-  "server": "flyfish-prd",
+  "server": "flyfish-ttg-platform",
   "tools": 163,
   "whoami": {
     "userId": "...",
@@ -310,13 +310,13 @@ console.log('OK: flyfish_prd MCP 可用');
 ```
 
 ```text
-OK: flyfish_prd MCP 可用
+OK: flyfish_ttg_platform MCP 可用
 ```
 
 判定标准：
 
-- 脚本退出码为 `0`，最后一行是 `OK: flyfish_prd MCP 可用`。
-- `server` 为 `flyfish-prd`，`tools` 为 `163`（当前版本）。数量不同说明后端版本或目标端点不同，先核对版本与地址。
+- 脚本退出码为 `0`，最后一行是 `OK: flyfish_ttg_platform MCP 可用`。
+- `server` 为 `flyfish-ttg-platform`，`tools` 为 `163`（当前版本）。数量不同说明后端版本或目标端点不同，先核对版本与地址。
 - `whoami` 的 `isError` 为 `false`，`userId` 非空，`userType` 为 `SHOP` 或 `ADMIN`。
 
 ### 3.4 仓库自带冒烟脚本（会写数据）
@@ -417,8 +417,8 @@ node tools/smoke/mcp-handshake.mjs
 | 工具返回 `isError=true`，文案含 `40300` | 令牌属于玩家账号 | 换用店家或管理员账号；玩家不能使用 MCP |
 | 工具报错 `未找到所需属性"input"` | `inputSchema.required` 含 `input`，但参数写成扁平形态 | 按第 4.2 节包一层 `{"input": {...}}` |
 | 工具调用成功，但解析结果失败 | 把 `content[0].text` 当对象使用，或未解析 SSE | 先解析 SSE 的 `data:` 行；再对工具文本做 `JSON.parse` |
-| DSH 工具列表中没有 `mcp__flyfish_prd__*` | 配置包中的 URL 未替换为用户给出的地址、宿主环境变量未生效、后端不可达，或插件激活失败 | 核对配置包 `url` 与用户给出的 URL 一致；请用户在 DSH Host 环境设置 `FLYFISH_MCP_TOKEN` 并重启；检查宿主日志与插件激活结果；不要反复重装 |
-| DSH 只能看到 `mcp__flyfish_prd__load_tools` | 开启了 `toolLoading: on-demand`，工具尚未加载 | 用 `mcp__flyfish_prd__load_tools` 按原始工具名加载；子 Agent 必须自行加载 |
+| DSH 工具列表中没有 `mcp__flyfish_ttg_platform__*` | 配置包中的 URL 未替换为用户给出的地址、宿主环境变量未生效、后端不可达，或插件激活失败 | 核对配置包 `url` 与用户给出的 URL 一致；请用户在 DSH Host 环境设置 `FLYFISH_MCP_TOKEN` 并重启；检查宿主日志与插件激活结果；不要反复重装 |
+| DSH 只能看到 `mcp__flyfish_ttg_platform__load_tools` | 开启了 `toolLoading: on-demand`，工具尚未加载 | 用 `mcp__flyfish_ttg_platform__load_tools` 按原始工具名加载；子 Agent 必须自行加载 |
 | `tools/list` 数量不是 163 | 后端版本不同，或连到了别的端点 | 核对 `serverInfo.name`、后端版本与 URL；以目标环境实际返回为准 |
 | OAuth 授权失败或令牌无人认 | `APP_OAUTH_ISSUER`、`APP_OAUTH_RESOURCE` 与服务端对外地址不一致，或反向代理漏转路径 | 向用户报告，由部署方把两个变量改为与用户给出的 URL 一致的外部可访问地址；代理覆盖 `/mcp`、`/oauth2/**`、`/.well-known/**` |
 | OAuth 令牌刷新失败 | 用户已撤销授权，或管理员已禁用客户端 | 请用户重新授权；或改用有权限的店家账号手工登录令牌排查 |
