@@ -205,3 +205,4 @@ $env:E2E_BASE='http://127.0.0.1:5174'; node frontend/e2e/smoke.mjs
 - [数据库迁移](docs/数据库迁移.md)：`SchemaMigrator` 机制、迁移脚本、备份、校验与开发流程。
 - [表设计总览](docs/表设计总览.md)：公开表、字段、约束与设计说明。
 - [MCP 适配层](docs/MCP适配层.md)：MCP 接入、163 个工具分类、OAuth/令牌、安全边界与调用示例。
+- [Agent 连接 MCP 指南](docs/Agent连接MCP指南.md)：面向 Agent 的连接步骤、OAuth 与手工令牌、DSH 配置、直连自检、工具调用规则与故障排查。

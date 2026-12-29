@@ -124,4 +124,6 @@ $env:BASE='http://localhost:9091'
 node tools/smoke/mcp-handshake.mjs
 ```
 
+需要把这些步骤交给 Agent 执行时，使用 [Agent 连接 MCP 指南](Agent连接MCP指南.md)：包含令牌获取、DSH 配置、无 SDK 自检脚本、工具调用纪律与故障排查。
+
 接口与错误码总表见 [接口契约](接口契约.md)；OAuth 环境变量与部署见 [部署与启动](部署与启动.md)。
