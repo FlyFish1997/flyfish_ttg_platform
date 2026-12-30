@@ -1,5 +1,7 @@
 # flyfish_ttg_platform
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 flyfish 战棋桌游跑团系统的内容管理与战役运行平台。后端提供 REST 接口、权限与业务规则、AI 托管与规则问答、MCP 工具；前端提供店家/管理员工作台、玩家角色与战役桌面、3D/2D 棋盘。
 
 ## 角色与权限
@@ -206,3 +208,9 @@ $env:E2E_BASE='http://127.0.0.1:5174'; node frontend/e2e/smoke.mjs
 - [表设计总览](docs/表设计总览.md)：公开表、字段、约束与设计说明。
 - [MCP 适配层](docs/MCP适配层.md)：MCP 接入、163 个工具分类、OAuth/令牌、安全边界与调用示例。
 - [Agent 连接 MCP 指南](docs/Agent连接MCP指南.md)：面向 Agent 的连接步骤、OAuth 与手工令牌、DSH 配置、直连自检、工具调用规则与故障排查。
+
+## 许可协议
+
+本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)，SPDX 标识符为 `LicenseRef-MITNC-1.1`。
+
+MITNC-1.1 是源码可用（source-available）许可证，不是 OSI 开源许可证。非排除方的商业使用、修改与再分发按许可证条款允许；排除方及排除用途受第 2 条限制。完整条款以根目录 [LICENSE](LICENSE) 为准。
